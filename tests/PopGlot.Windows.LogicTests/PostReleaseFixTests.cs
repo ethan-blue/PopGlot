@@ -160,6 +160,7 @@ internal static partial class Program
             {
                 new ServicesSection.CliToolRow { ToolId = CliDiscovery.CodexToolId, ToolName = "Codex", EntryPath = "wheel-fixture.exe" },
             };
+            section.CliConnectionsPanel.MinHeight = 900;
             FlushDispatcher(3);
             void Wheel(UIElement target) => target.RaiseEvent(new MouseWheelEventArgs(Mouse.PrimaryDevice, Environment.TickCount, -120)
             { RoutedEvent = Mouse.PreviewMouseWheelEvent });
