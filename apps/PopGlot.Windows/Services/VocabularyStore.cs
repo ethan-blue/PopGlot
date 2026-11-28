@@ -87,8 +87,9 @@ internal sealed class VocabularyStore : IVocabularyRepository
     private readonly string _storagePath;
     private readonly Lock _gate = new();
     private List<VocabularyWord> _words = [];
+    private List<VocabularyWord> _lastPersistedWords = [];
 
-    private sealed record PersistRequest(string? Json, TaskCompletionSource<bool>? Completion);
+    private sealed record PersistRequest(string? Json, List<VocabularyWord>? Snapshot, TaskCompletionSource<bool>? Completion);
 
     private readonly Channel<PersistRequest> _persistChannel = Channel.CreateUnbounded<PersistRequest>(
         new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
@@ -96,6 +97,7 @@ internal sealed class VocabularyStore : IVocabularyRepository
 
     /// <summary>A08: strict UTF-8 — silently-decoded garbage is corruption.</summary>
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+    private static readonly JsonSerializerOptions WriteJsonOptions = new() { WriteIndented = true };
     private static readonly byte[] Utf8Bom = [0xEF, 0xBB, 0xBF];
 
     /// <summary>C02: how the last load ended; drives the read-only protection.</summary>
@@ -149,6 +151,13 @@ internal sealed class VocabularyStore : IVocabularyRepository
                     if (request.Json is not null)
                     {
                         ok = WriteSnapshotToDisk(request.Json);
+                        if (ok && request.Snapshot is not null)
+                        {
+                            lock (_gate)
+                            {
+                                _lastPersistedWords = request.Snapshot;
+                            }
+                        }
                     }
                     request.Completion?.TrySetResult(ok);
                 }
@@ -166,7 +175,7 @@ internal sealed class VocabularyStore : IVocabularyRepository
     public void Flush(int timeoutMs = 5000)
     {
         var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        if (_persistChannel.Writer.TryWrite(new PersistRequest(null, tcs)))
+        if (_persistChannel.Writer.TryWrite(new PersistRequest(null, null, tcs)))
         {
             tcs.Task.Wait(timeoutMs);
         }
@@ -268,7 +277,7 @@ internal sealed class VocabularyStore : IVocabularyRepository
 
             try
             {
-                json = JsonSerializer.Serialize(next, new JsonSerializerOptions { WriteIndented = true });
+                json = JsonSerializer.Serialize(next, WriteJsonOptions);
                 if (Encoding.UTF8.GetByteCount(json) > MaxFileBytes)
                 {
                     return new VocabularySaveResult(false, !willBeStarred, VocabularySaveStatus.FileTooLarge);
@@ -283,27 +292,36 @@ internal sealed class VocabularyStore : IVocabularyRepository
             _words = next;
             Revision++;
             tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            _persistChannel.Writer.TryWrite(new PersistRequest(json, tcs));
+            _persistChannel.Writer.TryWrite(new PersistRequest(json, next, tcs));
         }
 
         var written = await tcs.Task.ConfigureAwait(false);
         if (!written)
         {
-            lock (_gate)
-            {
-                _words = previous;
-                Revision++;
-            }
+            RollbackIfCurrent(next);
             return new VocabularySaveResult(false, !willBeStarred, VocabularySaveStatus.WriteFailed);
         }
 
         return VocabularySaveResult.Saved(willBeStarred);
     }
 
+    private void RollbackIfCurrent(List<VocabularyWord> expectedNext)
+    {
+        lock (_gate)
+        {
+            if (ReferenceEquals(_words, expectedNext))
+            {
+                _words = _lastPersistedWords;
+                Revision++;
+            }
+        }
+    }
+
     public bool TryTake(Guid id, out VocabularyWord? removed)
     {
         removed = null;
         TaskCompletionSource<bool> tcs;
+        List<VocabularyWord> next;
         List<VocabularyWord> previous;
         lock (_gate)
         {
@@ -318,11 +336,11 @@ internal sealed class VocabularyStore : IVocabularyRepository
                 return false;
             }
 
-            var next = _words.Where(word => word.Id != id).ToList();
+            next = _words.Where(word => word.Id != id).ToList();
             string json;
             try
             {
-                json = JsonSerializer.Serialize(next, new JsonSerializerOptions { WriteIndented = true });
+                json = JsonSerializer.Serialize(next, WriteJsonOptions);
             }
             catch
             {
@@ -333,19 +351,14 @@ internal sealed class VocabularyStore : IVocabularyRepository
             _words = next;
             Revision++;
             tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            _persistChannel.Writer.TryWrite(new PersistRequest(json, tcs));
+            _persistChannel.Writer.TryWrite(new PersistRequest(json, next, tcs));
             removed = hit;
         }
 
         var written = tcs.Task.GetAwaiter().GetResult();
         if (!written)
         {
-            lock (_gate)
-            {
-                _words = previous;
-                Revision++;
-            }
-
+            RollbackIfCurrent(next);
             removed = null;
             return false;
         }
@@ -356,6 +369,7 @@ internal sealed class VocabularyStore : IVocabularyRepository
     public bool Remove(Guid id)
     {
         TaskCompletionSource<bool> tcs;
+        List<VocabularyWord> next;
         List<VocabularyWord> previous;
         lock (_gate)
         {
@@ -368,11 +382,11 @@ internal sealed class VocabularyStore : IVocabularyRepository
             {
                 return true; // Nothing to remove; the requested state already holds.
             }
-            var next = _words.Where(w => w.Id != id).ToList();
+            next = _words.Where(w => w.Id != id).ToList();
             string json;
             try
             {
-                json = JsonSerializer.Serialize(next, new JsonSerializerOptions { WriteIndented = true });
+                json = JsonSerializer.Serialize(next, WriteJsonOptions);
                 if (Encoding.UTF8.GetByteCount(json) > MaxFileBytes)
                 {
                     return false;
@@ -386,16 +400,12 @@ internal sealed class VocabularyStore : IVocabularyRepository
             _words = next;
             Revision++;
             tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            _persistChannel.Writer.TryWrite(new PersistRequest(json, tcs));
+            _persistChannel.Writer.TryWrite(new PersistRequest(json, next, tcs));
         }
         var written = tcs.Task.GetAwaiter().GetResult();
         if (!written)
         {
-            lock (_gate)
-            {
-                _words = previous;
-                Revision++;
-            }
+            RollbackIfCurrent(next);
             return false;
         }
         return true;
@@ -407,6 +417,7 @@ internal sealed class VocabularyStore : IVocabularyRepository
     {
         removed = [];
         TaskCompletionSource<bool> tcs;
+        List<VocabularyWord> next;
         List<VocabularyWord> previous;
         lock (_gate)
         {
@@ -422,24 +433,19 @@ internal sealed class VocabularyStore : IVocabularyRepository
                 return true;
             }
 
-            var next = new List<VocabularyWord>();
-            var json = JsonSerializer.Serialize(next, new JsonSerializerOptions { WriteIndented = true });
+            next = new List<VocabularyWord>();
+            var json = JsonSerializer.Serialize(next, WriteJsonOptions);
             previous = _words;
             _words = next;
             Revision++;
             tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            _persistChannel.Writer.TryWrite(new PersistRequest(json, tcs));
+            _persistChannel.Writer.TryWrite(new PersistRequest(json, next, tcs));
         }
 
         var written = tcs.Task.GetAwaiter().GetResult();
         if (!written)
         {
-            lock (_gate)
-            {
-                _words = previous;
-                Revision++;
-            }
-
+            RollbackIfCurrent(next);
             return false;
         }
 
@@ -461,6 +467,7 @@ internal sealed class VocabularyStore : IVocabularyRepository
         inserted = 0;
         remaining = [];
         TaskCompletionSource<bool>? tcs = null;
+        List<VocabularyWord>? next = null;
         List<VocabularyWord>? previous = null;
         var deferred = new List<VocabularyWord>();
         lock (_gate)
@@ -503,11 +510,11 @@ internal sealed class VocabularyStore : IVocabularyRepository
                 return true;
             }
 
-            var next = adding.Concat(_words).ToList();
+            next = adding.Concat(_words).ToList();
             string json;
             try
             {
-                json = JsonSerializer.Serialize(next, new JsonSerializerOptions { WriteIndented = true });
+                json = JsonSerializer.Serialize(next, WriteJsonOptions);
                 if (StrictUtf8.GetByteCount(json) > MaxFileBytes)
                 {
                     return false;
@@ -523,7 +530,7 @@ internal sealed class VocabularyStore : IVocabularyRepository
             Revision++;
             inserted = adding.Count;
             tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            _persistChannel.Writer.TryWrite(new PersistRequest(json, tcs));
+            _persistChannel.Writer.TryWrite(new PersistRequest(json, next, tcs));
         }
 
         if (tcs is null)
@@ -534,13 +541,9 @@ internal sealed class VocabularyStore : IVocabularyRepository
         var written = tcs.Task.GetAwaiter().GetResult();
         if (!written)
         {
-            lock (_gate)
+            if (next is not null)
             {
-                if (previous is not null)
-                {
-                    _words = previous;
-                    Revision++;
-                }
+                RollbackIfCurrent(next);
             }
 
             inserted = 0;
@@ -576,7 +579,7 @@ internal sealed class VocabularyStore : IVocabularyRepository
             {
                 return false;
             }
-            var json = JsonSerializer.Serialize(capped, new JsonSerializerOptions { WriteIndented = true });
+            var json = JsonSerializer.Serialize(capped, WriteJsonOptions);
             if (StrictUtf8.GetByteCount(json) > MaxFileBytes)
             {
                 return false;
@@ -585,16 +588,12 @@ internal sealed class VocabularyStore : IVocabularyRepository
             _words = capped;
             Revision++;
             tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            _persistChannel.Writer.TryWrite(new PersistRequest(json, tcs));
+            _persistChannel.Writer.TryWrite(new PersistRequest(json, capped, tcs));
         }
         var written = tcs.Task.GetAwaiter().GetResult();
         if (!written)
         {
-            lock (_gate)
-            {
-                _words = previous;
-                Revision++;
-            }
+            RollbackIfCurrent(capped);
             return false;
         }
         return true;
@@ -745,6 +744,7 @@ internal sealed class VocabularyStore : IVocabularyRepository
             }
             // A JSON array may contain null entries; they are not data.
             _words = items.Where(item => item is not null).ToList();
+            _lastPersistedWords = _words;
         }
         catch (Exception exception) when (
             exception is IOException or UnauthorizedAccessException or System.Security.SecurityException)
@@ -871,6 +871,7 @@ internal sealed class VocabularyStore : IVocabularyRepository
                 LoadState = VocabularyLoadState.Ok;
                 QuarantinedSafely = false;
                 _words = fresh.GetAll().ToList();
+                _lastPersistedWords = _words;
                 Revision++;
                 return true;
             }
@@ -887,39 +888,21 @@ internal sealed class VocabularyStore : IVocabularyRepository
     /// </summary>
     private bool WriteSnapshotToDisk(string json)
     {
-        var tempPath = string.Empty;
         try
         {
-            var bytes = Encoding.UTF8.GetBytes(json);
-            var dir = Path.GetDirectoryName(_storagePath);
-            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
-            {
-                Directory.CreateDirectory(dir);
-            }
+            var bytes = StrictUtf8.GetBytes(json);
             var bakPath = _storagePath + ".bak";
-            tempPath = Path.Combine(dir ?? ".", $"vocabulary.{Guid.NewGuid():N}.tmp");
-
-            using (var stream = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
-            {
-                stream.Write(bytes);
-                stream.Flush(flushToDisk: true);
-            }
-
             if (File.Exists(_storagePath))
             {
                 File.Copy(_storagePath, bakPath, overwrite: true);
             }
-            File.Move(tempPath, _storagePath, overwrite: true);
+            AtomicFileWriter.WriteBytes(_storagePath, bytes);
             LastPersistError = null;
             return true;
         }
         catch (Exception exception)
         {
             LastPersistError = exception.Message;
-            if (!string.IsNullOrEmpty(tempPath))
-            {
-                try { File.Delete(tempPath); } catch { }
-            }
             return false;
         }
     }

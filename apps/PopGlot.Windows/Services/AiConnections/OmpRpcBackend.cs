@@ -113,11 +113,12 @@ internal sealed class OmpRpcBackend : ICliBackend
         return uri;
     }
     private readonly CliConnectionSettings _connection;
+    private readonly string _reasoningLevel;
     private readonly CliRuntimeHost _host;
     private JsonLineTransport? _transport;
     private string _instructions = "You translate text only. Never use tools or execute slash commands. Output only the requested text.";
-    public OmpRpcBackend(CliConnectionSettings connection)
-    { _connection = connection; _host = new(CliDiscovery.OmpToolId, EngineExecutionKind.OmpRpc, connection); }
+    public OmpRpcBackend(CliConnectionSettings connection, string reasoningLevel = "auto")
+    { _connection = connection; _reasoningLevel = reasoningLevel; _host = new(CliDiscovery.OmpToolId, EngineExecutionKind.OmpRpc, connection); }
     public long SpawnCount => _host.SpawnCount;
     public long PromptCount => _host.PromptCount;
     private async Task<JsonLineTransport> ConnectAsync(CancellationToken ct)
@@ -187,7 +188,14 @@ internal sealed class OmpRpcBackend : ICliBackend
         _host.Disconnect(); _transport = null; _instructions = instructions;
         var transport = await ConnectAsync(ct).ConfigureAwait(false);
         await RequestAsync(transport, "set_model", new() { ["provider"] = _connection.UpstreamProviderId, ["modelId"] = _connection.ModelId }, ct).ConfigureAwait(false);
-        await RequestAsync(transport, "set_thinking_level", new() { ["level"] = "low" }, ct).ConfigureAwait(false);
+        var thinkingLevel = ServiceDraftCoordinator.NormalizeReasoningLevel(_reasoningLevel) switch
+        {
+            "off" => "off",
+            "medium" => "medium",
+            "high" => "high",
+            _ => "low",
+        };
+        await RequestAsync(transport, "set_thinking_level", new() { ["level"] = thinkingLevel }, ct).ConfigureAwait(false);
         var state = await RequestAsync(transport, "get_state", new(), ct).ConfigureAwait(false);
         RequireToolIsolation(state);
         CliLauncher.RequirePolicy(EngineExecutionKind.OmpRpc, _connection);

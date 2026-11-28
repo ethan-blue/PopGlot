@@ -88,12 +88,45 @@ internal static class TestIsolation
         // 7. Bind the native core to the isolation directory. Production data
         //    under %LOCALAPPDATA%\PopGlot is never read or written.
         CoreBridge.Initialize(CoreConfigDirectory);
+        _initialCoreSettings = CoreBridge.GetSettings();
 
         // 8. Snapshot the real files (hashes only) so the run can prove it
         //    left them untouched.
         _realFileHashes = SnapshotRealFiles();
 
         _initialized = true;
+    }
+
+
+    private static ProviderSettings? _initialCoreSettings;
+
+    /// <summary>
+    /// Restores the isolated fixture state after a test legitimately rewrote
+    /// it: the demo profile store (the ONLY active profile later tests may
+    /// observe) and the core settings as they were right after
+    /// <see cref="Initialize"/>. Tests that install their own profiles or
+    /// change core settings must call this in a finally block, otherwise the
+    /// next test silently resolves a stale engine.
+    /// </summary>
+    public static void RestoreFixtureState()
+    {
+        ProfileManager.ResetForTests();
+        File.WriteAllText(
+            Path.Combine(Root, "product-config.json"),
+            DemoProductConfig,
+            new UTF8Encoding(false));
+        ProfileManager.ResetForTests();
+        File.WriteAllText(HistoryPath, SyntheticHistory, new UTF8Encoding(false));
+        File.WriteAllText(VocabularyPath, SyntheticVocabulary, new UTF8Encoding(false));
+        if (_initialCoreSettings is { } settings)
+        {
+            CoreBridge.SaveSettings(settings);
+        }
+        FreeTranslateService.ResetTransportStateForTest();
+        FreeTranslateService.ResetRateLimitStateForTest();
+        FreeTranslateService.HttpSenderOverride = GuardedSendAsync;
+        OutboundPolicy.LiveSettingsLoader = null;
+        ShellSettingsStore.InvalidateCache();
     }
 
     /// <summary>

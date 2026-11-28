@@ -586,7 +586,7 @@ internal static partial class CoreBridge
         // The draft is already the selected vision provider's complete
         // settings. Pass its credential as the primary key; never let the
         // text route become the authentication source for this request.
-        var effectiveKey = string.IsNullOrWhiteSpace(visionApiKey) ? "local" : visionApiKey;
+        var effectiveKey = string.IsNullOrWhiteSpace(visionApiKey) ? string.Empty : visionApiKey;
         return RunCancellableAsync(
             () => EnsureSuccess<TranslationResponse>(Invoke(
                 () => NativeMethods.TranslateVisionV3(
@@ -614,7 +614,7 @@ internal static partial class CoreBridge
         ArgumentException.ThrowIfNullOrWhiteSpace(source);
         var reqId = requestId ?? Guid.NewGuid().ToString("N");
         var draftJson = JsonSerializer.Serialize(draftSettings, JsonOptions);
-        var effectiveKey = string.IsNullOrWhiteSpace(apiKey) ? "local" : apiKey;
+        var effectiveKey = string.IsNullOrWhiteSpace(apiKey) ? string.Empty : apiKey;
         return RunCancellableAsync(
             () => EnsureSuccess<TranslationResponse>(Invoke(
                 () => NativeMethods.TranslateTextDraftV1(
@@ -632,7 +632,7 @@ internal static partial class CoreBridge
         ArgumentNullException.ThrowIfNull(draftSettings);
         var reqId = requestId ?? Guid.NewGuid().ToString("N");
         var draftJson = JsonSerializer.Serialize(draftSettings, JsonOptions);
-        var effectiveKey = string.IsNullOrWhiteSpace(apiKey) ? "local" : apiKey;
+        var effectiveKey = string.IsNullOrWhiteSpace(apiKey) ? string.Empty : apiKey;
         return RunCancellableAsync(
             () => EnsureSuccess<TranslationResponse>(Invoke(
                 () => NativeMethods.TestConnectionDraft(draftJson, effectiveKey, reqId))),
@@ -673,7 +673,7 @@ internal static partial class CoreBridge
         {
             throw new InvalidOperationException("请先配置模型服务，再使用要点。");
         }
-        var effectiveKey = string.IsNullOrWhiteSpace(apiKey) ? "local" : apiKey;
+        var effectiveKey = string.IsNullOrWhiteSpace(apiKey) ? string.Empty : apiKey;
         var reqId = requestId ?? $"text-task-stream-{Guid.NewGuid():N}";
         var activeBuffer = buffer ?? new TranslationStreamBuffer(
             sessionId ?? Guid.NewGuid().ToString("N"),
@@ -730,7 +730,7 @@ internal static partial class CoreBridge
                 "尚未配置模型服务；未发送任何请求。可配置 API Key、本地模型地址，或允许内置免费引擎。");
         }
 
-        var effectiveKey = string.IsNullOrWhiteSpace(apiKey) ? "local" : apiKey;
+        var effectiveKey = string.IsNullOrWhiteSpace(apiKey) ? string.Empty : apiKey;
         var reqId = requestId ?? Guid.NewGuid().ToString("N");
         // 无显式锚点时偏好锚点传 null：由 Rust 在请求起点按当前 active 模板
         // 自行解析编译后的偏好文本；C# 永不代传编辑器正文。
@@ -784,7 +784,7 @@ internal static partial class CoreBridge
                 "尚未配置模型服务；未发送任何请求。可配置 API Key、本地模型地址，或允许内置免费引擎。");
         }
 
-        var effectiveKey = string.IsNullOrWhiteSpace(apiKey) ? "local" : apiKey;
+        var effectiveKey = string.IsNullOrWhiteSpace(apiKey) ? string.Empty : apiKey;
         var reqId = requestId ?? Guid.NewGuid().ToString("N");
         var activeBuffer = buffer ?? new TranslationStreamBuffer(
             sessionId ?? Guid.NewGuid().ToString("N"),
@@ -846,7 +846,7 @@ internal static partial class CoreBridge
         ArgumentException.ThrowIfNullOrWhiteSpace(source);
         var reqId = requestId ?? Guid.NewGuid().ToString("N");
         var draftJson = JsonSerializer.Serialize(draftSettings, JsonOptions);
-        var effectiveKey = string.IsNullOrWhiteSpace(apiKey) ? "local" : apiKey;
+        var effectiveKey = string.IsNullOrWhiteSpace(apiKey) ? string.Empty : apiKey;
         var activeBuffer = buffer ?? new TranslationStreamBuffer(
             sessionId ?? Guid.NewGuid().ToString("N"),
             reqId,
@@ -895,7 +895,10 @@ internal static partial class CoreBridge
         string? sessionId = null,
         long epoch = 0,
         TranslationStreamBuffer? buffer = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? style = null,
+        string? promptTemplate = null,
+        string? preferenceNote = null)
     {
         ArgumentNullException.ThrowIfNull(draftSettings);
         ArgumentNullException.ThrowIfNull(image);
@@ -907,19 +910,27 @@ internal static partial class CoreBridge
         var reqId = requestId ?? Guid.NewGuid().ToString("N");
         var draftJson = JsonSerializer.Serialize(draftSettings, JsonOptions);
         var imageBase64 = Convert.ToBase64String(image);
-        var effectiveKey = string.IsNullOrWhiteSpace(visionApiKey) ? "local" : visionApiKey;
+        var effectiveKey = string.IsNullOrWhiteSpace(visionApiKey) ? string.Empty : visionApiKey;
         var activeBuffer = buffer ?? new TranslationStreamBuffer(
             sessionId ?? Guid.NewGuid().ToString("N"),
             reqId,
             epoch);
+        var hasPreference = !string.IsNullOrWhiteSpace(style)
+            || !string.IsNullOrWhiteSpace(promptTemplate)
+            || !string.IsNullOrWhiteSpace(preferenceNote);
 
         unsafe
         {
             var completionTask = ExecuteStreamRequestAsync(
                 activeBuffer,
-                (cb, userData) => NativeMethods.TranslateVisionDraftStreamV1(
-                    effectiveKey, effectiveKey, draftJson, "image/png", imageBase64,
-                    sourceLang, targetLang, reqId, cb, userData),
+                (cb, userData) => hasPreference
+                    ? NativeMethods.TranslateVisionDraftStreamV2(
+                        effectiveKey, effectiveKey, draftJson, "image/png", imageBase64,
+                        sourceLang, targetLang, reqId,
+                        style, promptTemplate, preferenceNote, cb, userData)
+                    : NativeMethods.TranslateVisionDraftStreamV1(
+                        effectiveKey, effectiveKey, draftJson, "image/png", imageBase64,
+                        sourceLang, targetLang, reqId, cb, userData),
                 reqId,
                 cancellationToken);
 
@@ -938,8 +949,14 @@ internal static partial class CoreBridge
         string? sessionId = null,
         long epoch = 0,
         TranslationStreamBuffer? buffer = null,
-        CancellationToken cancellationToken = default) =>
-        TranslateVisionDraftStream(draftSettings, textApiKey, visionApiKey, image, sourceLang, targetLang, requestId, sessionId, epoch, buffer, cancellationToken);
+        CancellationToken cancellationToken = default,
+        string? style = null,
+        string? promptTemplate = null,
+        string? preferenceNote = null) =>
+        TranslateVisionDraftStream(
+            draftSettings, textApiKey, visionApiKey, image, sourceLang, targetLang,
+            requestId, sessionId, epoch, buffer, cancellationToken,
+            style, promptTemplate, preferenceNote);
 
     /// <summary>
     /// Translates already-recognized text (e.g. from local OCR) through the
@@ -972,9 +989,22 @@ internal static partial class CoreBridge
 
     public static void CancelRequest(string requestId)
     {
-        if (!string.IsNullOrWhiteSpace(requestId))
+        _ = TryCancelRequest(requestId);
+    }
+
+    internal static bool TryCancelRequest(string requestId)
+    {
+        if (string.IsNullOrWhiteSpace(requestId))
         {
-            NativeMethods.CancelRequest(requestId);
+            return false;
+        }
+        try
+        {
+            return NativeMethods.CancelRequest(requestId) != 0;
+        }
+        catch (Exception)
+        {
+            return false;
         }
     }
 
@@ -1057,21 +1087,58 @@ internal static partial class CoreBridge
         NativeMethods.CancelActiveRequest();
     }
 
-    private static async Task<T> RunCancellableAsync<T>(
+    private static Task<T> RunCancellableAsync<T>(
         Func<T> blockingWork,
         string requestId,
+        CancellationToken cancellationToken) =>
+        RunCancellableWithProbeAsync(blockingWork, requestId, TryCancelRequest, cancellationToken);
+
+    internal static async Task<T> RunCancellableWithProbeAsync<T>(
+        Func<T> blockingWork,
+        string requestId,
+        Func<string, bool> tryCancel,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        await using var registration = cancellationToken.Register(
-            () => CancelRequest(requestId));
+        var completed = 0;
+        await using var registration = cancellationToken.Register(() =>
+        {
+            if (tryCancel(requestId) || Volatile.Read(ref completed) != 0)
+            {
+                return;
+            }
+            // Cancel can arrive between Task.Run entry and native ACTIVE_REQUESTS
+            // registration; retry briefly until either the request registers or
+            // the blocking call completes so no orphan request runs to completion.
+            _ = Task.Run(async () =>
+            {
+                for (var attempt = 0; attempt < 25 && Volatile.Read(ref completed) == 0; attempt++)
+                {
+                    if (tryCancel(requestId))
+                    {
+                        return;
+                    }
+                    await Task.Delay(attempt < 5 ? 2 : 10).ConfigureAwait(false);
+                }
+            });
+        });
         try
         {
-            return await Task.Run(blockingWork, cancellationToken);
+            var result = await Task.Run(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return blockingWork();
+            }, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            return result;
         }
         catch (Exception) when (cancellationToken.IsCancellationRequested)
         {
             throw new OperationCanceledException(cancellationToken);
+        }
+        finally
+        {
+            Interlocked.Exchange(ref completed, 1);
         }
     }
 
@@ -1296,9 +1363,11 @@ internal static partial class CoreBridge
     {
         "cancelled" => TranslationErrorKind.Cancelled,
         "timeout" => TranslationErrorKind.Timeout,
+        "server" => TranslationErrorKind.ServerError,
         "transport" => TranslationErrorKind.Transport,
         "auth" => TranslationErrorKind.Unauthorized,
         "rate_limit" => TranslationErrorKind.RateLimited,
+        "network_permission" => TranslationErrorKind.NetworkDisabled,
         "offline" => TranslationErrorKind.OfflineOnly,
         "parse" => TranslationErrorKind.ParseError,
         _ => TranslationErrorKind.Unknown,
@@ -1420,6 +1489,10 @@ internal sealed record ProviderSettings(
         }
         if (System.Net.IPAddress.TryParse(host, out var address))
         {
+            if (address.IsIPv4MappedToIPv6)
+            {
+                address = address.MapToIPv4();
+            }
             if (System.Net.IPAddress.IsLoopback(address))
             {
                 return EndpointClass.Loopback;
@@ -1435,8 +1508,8 @@ internal sealed record ProviderSettings(
                         _ => EndpointClass.Internet,
                     };
                 case 16:
-                    // IPv6 unique local addresses: fc00::/7.
-                    if ((octets[0] & 0xFE) == 0xFC)
+                    // IPv6 unique local addresses (fc00::/7) and link-local addresses (fe80::/10).
+                    if ((octets[0] & 0xFE) == 0xFC || address.IsIPv6LinkLocal)
                     {
                         return EndpointClass.PrivateNetwork;
                     }

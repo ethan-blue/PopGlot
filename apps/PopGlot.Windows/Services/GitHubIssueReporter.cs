@@ -49,10 +49,6 @@ internal static partial class GitHubIssueReporter
     /// </summary>
     internal static Func<HttpClient>? TestClientFactory { get; set; }
 
-    // One static client for production: no socket exhaustion across crash
-    // uploads and test sends; it carries no per-request state.
-    private static readonly HttpClient SharedClient = new();
-
     // Once-per-session guard for the crash upload path (Interlocked).
     private static int _crashUploadAttempted;
 
@@ -76,6 +72,13 @@ internal static partial class GitHubIssueReporter
     {
         try
         {
+            var live = OutboundPolicy.TryResolveLiveSettings();
+            if (live is { SafeDevMode: true } || live is { NetworkEnabled: false } ||
+                (TestClientFactory is null && live is null))
+            {
+                return (false, null, "安全离线模式或网络访问已关闭，未上传诊断信息。");
+            }
+
             var pat = CredentialStore.LoadApiKey(CredentialTarget);
             if (string.IsNullOrWhiteSpace(pat))
             {
@@ -172,6 +175,12 @@ internal static partial class GitHubIssueReporter
         }
         try
         {
+            var live = OutboundPolicy.TryResolveLiveSettings();
+            if (live is { SafeDevMode: true } || live is { NetworkEnabled: false } ||
+                (TestClientFactory is null && live is null))
+            {
+                return;
+            }
             if (!ShellSettingsStore.Load().IssueUploadConsent ||
                 !CredentialStore.HasApiKey(CredentialTarget))
             {
@@ -264,7 +273,12 @@ internal static partial class GitHubIssueReporter
         HttpRequestMessage request,
         CancellationToken cancellationToken)
     {
-        var client = TestClientFactory is { } factory ? factory() : SharedClient;
+        var client = TestClientFactory is { } factory
+            ? factory()
+            : ProxyHttpClientFactory.GetClient(
+                ProxyConfig.FromCurrentSettings(),
+                TimeSpan.FromSeconds(5),
+                TimeSpan.FromSeconds(15));
         using var response = await client.SendAsync(request, cancellationToken).ConfigureAwait(false);
         var status = (int)response.StatusCode;
         if (response.IsSuccessStatusCode)

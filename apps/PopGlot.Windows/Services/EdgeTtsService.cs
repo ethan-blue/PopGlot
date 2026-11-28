@@ -41,7 +41,9 @@ internal static class EdgeTtsService
         }
 
         var voice = preferredVoice ?? ResolveDefaultVoice(trimmed);
-        var locale = voice[..voice.LastIndexOf('-', voice.LastIndexOf('-') - 1)];
+        var lastDash = voice.LastIndexOf('-');
+        var secondLastDash = lastDash > 0 ? voice.LastIndexOf('-', lastDash - 1) : -1;
+        var locale = secondLastDash > 0 ? voice[..secondLastDash] : "en-US";
 
         var connectionId = Guid.NewGuid().ToString("N");
         var uri = new Uri($"{Endpoint}?TrustedClientToken={TrustedToken}&ConnectionId={connectionId}");
@@ -134,13 +136,36 @@ internal static class EdgeTtsService
 
     private static async Task<WebSocket> ConnectAsync(Uri uri, CancellationToken cancellationToken)
     {
+        if (!RuntimeGate.NewWorkAllowed)
+        {
+            throw new InvalidOperationException(RuntimeGate.RefusalZh);
+        }
+        if (OutboundPolicy.TryResolveLiveSettings() is not { } live ||
+            live.SafeDevMode || !live.NetworkEnabled)
+        {
+            throw new InvalidOperationException("安全离线模式或网络访问已关闭，未连接云端语音服务。");
+        }
+        if (!ShellSettingsStore.Load().CloudSpeechEnabled)
+        {
+            throw new InvalidOperationException("云端语音朗读未启用，未连接云端语音服务。");
+        }
+
         var ws = new ClientWebSocket();
-        ws.Options.SetRequestHeader("User-Agent", ChromiumUserAgent);
-        ws.Options.SetRequestHeader("Origin", "chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold");
-        ws.Options.SetRequestHeader("Pragma", "no-cache");
-        ws.Options.SetRequestHeader("Cache-Control", "no-cache");
-        await ws.ConnectAsync(uri, cancellationToken);
-        return ws;
+        try
+        {
+            ws.Options.Proxy = ProxyHttpClientFactory.CreateWebProxy(ProxyConfig.FromCurrentSettings());
+            ws.Options.SetRequestHeader("User-Agent", ChromiumUserAgent);
+            ws.Options.SetRequestHeader("Origin", "chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold");
+            ws.Options.SetRequestHeader("Pragma", "no-cache");
+            ws.Options.SetRequestHeader("Cache-Control", "no-cache");
+            await ws.ConnectAsync(uri, cancellationToken);
+            return ws;
+        }
+        catch
+        {
+            ws.Dispose();
+            throw;
+        }
     }
 
     private static async Task SendTextMessageAsync(WebSocket ws, string message, CancellationToken ct)
@@ -158,11 +183,11 @@ internal static class EdgeTtsService
         WebSocket ws, CancellationToken ct)
     {
         using var message = new MemoryStream();
+        var buffer = new byte[16 * 1024];
         WebSocketMessageType type;
         bool endOfMessage;
         do
         {
-            var buffer = new byte[16 * 1024];
             var result = await ws.ReceiveAsync(buffer, ct);
             type = result.MessageType;
             endOfMessage = result.EndOfMessage;

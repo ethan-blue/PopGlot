@@ -5,6 +5,7 @@ using System.Text.Json;
 using PopGlot.Windows;
 using PopGlot.Windows.Services;
 using PopGlot.Windows.Services.AiConnections;
+using Drawing = System.Drawing;
 
 namespace PopGlot.Windows.CliTests;
 
@@ -61,6 +62,7 @@ internal static partial class Program
             Check("offline gate: zero processes/prompts", Offline);
             Check("save, reload, switch, disable", Persistence);
             Check("main translation/history/summary/recognized-text route", CoordinatorRoutes);
+        Check("screenshot: real OCR then CLI text engine, image never leaves", ScreenshotThroughCliTextEngine);
             Check("advisory language warning preserves complete text and remains visible", WrongLanguageFinal);
             Check("lost protected token remains partial through the OMP job bridge", TokenIntegrityFinal);
             Check("segment ToolReportedCompletion follows the real terminal, not warning count", ToolReportedCompletionFollowsRealTerminal);
@@ -86,6 +88,7 @@ internal static partial class Program
             {
                 Check("WPF connection screen and buttons", () => { UiScenario.Run(root); return Task.CompletedTask; });
                 Check("WPF engine hub, discovery, proxy settings, and free routes", () => { ServicesAndProxyUiTests.Run(root); return Task.CompletedTask; });
+                Check("WPF multi-engine comparison tabs and Settings UI", () => { TranslationComparisonUiTests.Run(root); return Task.CompletedTask; });
             }
         }
         finally { DirectTests.Restore(); Environment.SetEnvironmentVariable("POPGLOT_FAKE_PROTOCOL", null); Environment.SetEnvironmentVariable("POPGLOT_FAKE_SCENARIO", null); }
@@ -289,6 +292,64 @@ internal static partial class Program
             profile.ToProviderSettings(settings), null, 0L, null, null, CancellationToken.None })!;
         var recognized = await task;
         Assert(recognized.CliDiagnostics is not null && recognizedSession.TextExecutor == TranslationTextExecutor.CodexAppServer, "recognized OCR text must dispatch CLI");
+    }
+    /// <summary>
+    /// The FULL screenshot path with a CLI text engine: rendered PNG → real
+    /// Windows OCR → coordinator route (Auto/LocalOcr) → recognized text
+    /// dispatched to the fake app-server. Proves the typed text gate lets a
+    /// ready CLI profile through and that nothing is sent to the native HTTP
+    /// stack or the free engine. Skips honestly when no OCR pack is installed.
+    /// </summary>
+    private static async Task ScreenshotThroughCliTextEngine()
+    {
+        if (!WindowsOcrService.IsSupported)
+        {
+            Console.WriteLine("      (no Windows OCR language pack on this machine; screenshot-through-CLI not exercised)");
+            return;
+        }
+        var profile = FakeProfile(EngineExecutionKind.CodexAppServer);
+        ProfileManager.SaveCliProfile(profile, profile.Id, true);
+        var settings = CoreBridge.GetSettings();
+        CoreBridge.SaveSettings(settings with { NetworkEnabled = true, SafeDevMode = false, Mode = TranslationMode.Auto });
+        FreeTranslateService.HttpSenderOverride = (_, _) => throw new InvalidOperationException("the free engine must never receive screenshot text when a CLI engine is the text route");
+        try
+        {
+            var png = RenderCliFixturePng("Hello world from a screenshot");
+            var route = ProfileManager.ResolveRoute(CoreBridge.GetSettings(), WindowsOcrService.IsSupported);
+            Assert(route.ScreenshotPipeline == ScreenshotPipeline.LocalOcr, "Auto + OCR available must choose LocalOcr, got " + route.ScreenshotPipeline + ": " + route.ExplanationZh);
+            var coordinator = new TranslationCoordinator();
+            var session = await coordinator.TranslateScreenshotAsync(png, LanguageCatalog.Auto, "zh").WaitAsync(TimeSpan.FromSeconds(60));
+            Assert(session.Stage == TranslationSessionStage.Completed, "screenshot through CLI failed: " + session.Error?.Message);
+            Assert(session.TextExecutor == TranslationTextExecutor.CodexAppServer, "the text stage must dispatch the CLI, got " + session.TextExecutor);
+            Assert(session.PipelineKind == TranslationPipelineKind.OcrUserText &&
+                session.PipelineLabel is not null &&
+                session.PipelineLabel.StartsWith("本地 OCR", StringComparison.Ordinal) &&
+                session.PipelineLabel.Contains(profile.Name, StringComparison.Ordinal),
+                $"pipeline label must be the local OCR leg with engine name, got: {session.PipelineLabel}");
+            Assert(session.SourceText.Contains("Hello world", StringComparison.OrdinalIgnoreCase), "the real OCR text is the session source: " + session.SourceText);
+            Assert(session.TranslatedText == "你好，世界", "the fake app-server translation must arrive");
+            Assert(!session.ImageSentToProvider && !session.ImageLeftDevice, "a CLI engine never receives the image");
+        }
+        finally
+        {
+            FreeTranslateService.HttpSenderOverride = null;
+            CoreBridge.SaveSettings(settings);
+            ProfileManager.ResetForTests();
+        }
+    }
+    private static byte[] RenderCliFixturePng(string text)
+    {
+        using var bitmap = new Drawing.Bitmap(760, 120);
+        using (var g = Drawing.Graphics.FromImage(bitmap))
+        {
+            g.Clear(Drawing.Color.White);
+            g.TextRenderingHint = Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+            using var font = new Drawing.Font("Segoe UI", 30f, Drawing.FontStyle.Regular, Drawing.GraphicsUnit.Pixel);
+            g.DrawString(text, font, Drawing.Brushes.Black, new Drawing.PointF(12, 36));
+        }
+        using var stream = new MemoryStream();
+        bitmap.Save(stream, Drawing.Imaging.ImageFormat.Png);
+        return stream.ToArray();
     }
     private static async Task DisconnectActive()
     {

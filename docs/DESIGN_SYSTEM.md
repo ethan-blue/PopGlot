@@ -17,49 +17,49 @@
 
 ## 一、色彩体系
 
-PopGlot 采用高对比度、低视觉噪音的暗色与亮色调色盘：中性表面为绝对主体，强调色（深蓝紫 #5562B3/#7C89D9）只出现在主操作、选中态、链接等少数位置；语义状态色（成功/警告/危险）与品牌色分开，互不借用。高对比模式开启时，全部 token 换用系统色（窗口色、窗口文字、高亮、热区），异常状态与交互态一并映射。文本 token 对相邻表面的对比度由测试强制 ≥4.5:1，关键控件边界 ≥3:1（AI-RULES §7.1）。
+PopGlot 采用高对比度、低视觉噪音的暗色与亮色调色盘：中性表面为绝对主体，强调色（钢蓝 #255A9F/#6EA8E5）只出现在主操作、选中态、链接等少数位置；语义状态色（成功/警告/危险）与品牌色分开，互不借用。高对比模式开启时，全部 token 换用系统色（窗口色、窗口文字、高亮、热区），异常状态与交互态一并映射。文本 token 对相邻表面的对比度由测试强制 ≥4.5:1，关键控件边界 ≥3:1（AI-RULES §7.1）。
 
 ### 1.1 Dark Mode 设计令牌（与 ThemeService.cs 逐值一致）
 
 | Token Name | Hex Code | 作用与语义 |
 | :--- | :--- | :--- |
-| `CanvasBrush` | `#101216` | 主窗口底色 |
-| `SidebarBrush` | `#14171E` | 侧边栏与底栏背景 |
-| `SurfaceBrush` | `#181B22` | 卡片容器背景 |
-| `SurfaceMutedBrush` | `#14161D` | 列表背景、只读卡片 |
-| `SurfaceRaisedBrush` | `#20242E` | 下拉浮层、二级悬浮卡片 |
-| `SurfaceHoverBrush` | `#272C38` | 控件悬停态 |
-| `SurfacePressedBrush` | `#353C4D` | 控件按下态 |
-| `InputBrush` | `#181B22` | 文本输入区域底色 |
-| `BorderSubtleBrush` | `#2D3342` | 次级分割线与边框 |
-| `BorderStrongBrush` | `#6B768D` | 输入框与控件外轮廓（≥3:1） |
-| `PrimaryBrush` | `#5562B3` | 主操作按钮底色（深一档品牌蓝，配白字 AA） |
-| `PrimaryHoverBrush` | `#5B69BE` | 主操作按钮悬停 |
-| `PrimaryPressedBrush` | `#4B579F` | 主操作按钮按下 |
-| `PrimaryTextBrush` | `#F7F8FC` | 主操作按钮文字（≥4.5:1，含 hover/pressed） |
-| `AccentBrush` | `#7C89D9` | 品牌高亮/链接/选中（不做按钮底色） |
-| `AccentSoftBrush` | `#20243A` | 徽章/高亮衬底 |
-| `AccentBorderBrush` | `#59649D` | 选中软边框 |
-| `FocusBrush` | `#7C89D9` | 焦点环（对画布/表面 ≥3:1，区别于选中软边框） |
-| `TextPrimaryBrush` | `#EEF0F4` | 一级正文/标题文字 |
-| `TextSecondaryBrush` | `#A8B0BD` | 次级说明/副标题 |
-| `TextTertiaryBrush` | `#939BAA` | 占位符/元数据/时间戳（≥4.5:1） |
-| `TextDisabledBrush` | `#565F6E` | 禁用态文本 |
-| `DangerBrush` | `#FF6B7D` | 危险/删除/报错文字 |
-| `DangerSoftBrush` | `#401C25` | 危险状态衬底 |
-| `DangerHoverBrush` | `#52222E` | 危险按钮悬停底（配 DangerHoverText 红字，暗色不用白字压亮红） |
-| `SuccessBrush` | `#3DD68C` | 成功/健康状态 |
-| `SuccessSoftBrush` | `#143826` | 成功状态衬底 |
-| `WarningBrush` | `#F2B95C` | 警告/未保存修改 |
-| `WarningSoftBrush` | `#3D2D14` | 警告状态衬底 |
+| `CanvasBrush` | `#1B1B1B` | 主窗口底色 |
+| `SidebarBrush` | `#1E1E1E` | 侧边栏与底栏背景 |
+| `SurfaceBrush` | `#242424` | 卡片容器背景 |
+| `SurfaceMutedBrush` | `#202020` | 列表背景、只读卡片 |
+| `SurfaceRaisedBrush` | `#2A2A2A` | 下拉浮层、二级悬浮卡片 |
+| `SurfaceHoverBrush` | `#303030` | 控件悬停态 |
+| `SurfacePressedBrush` | `#3D3D3D` | 控件按下态 |
+| `InputBrush` | `#242424` | 文本输入区域底色 |
+| `BorderSubtleBrush` | `#363636` | 次级分割线与边框 |
+| `BorderStrongBrush` | `#767676` | 输入框与控件外轮廓（≥3:1） |
+| `PrimaryBrush` | `#255A9F` | 主操作按钮底色（深一档品牌蓝，配白字 AA） |
+| `PrimaryHoverBrush` | `#2862AA` | 主操作按钮悬停 |
+| `PrimaryPressedBrush` | `#214E8A` | 主操作按钮按下 |
+| `PrimaryTextBrush` | `#FFFFFF` | 主操作按钮文字（≥4.5:1，含 hover/pressed） |
+| `AccentBrush` | `#6EA8E5` | 品牌高亮/链接/选中（不做按钮底色） |
+| `AccentSoftBrush` | `#263345` | 徽章/高亮衬底 |
+| `AccentBorderBrush` | `#7592B7` | 选中软边框 |
+| `FocusBrush` | `#6EA8E5` | 焦点环（对画布/表面 ≥3:1，区别于选中软边框） |
+| `TextPrimaryBrush` | `#EFEFEF` | 一级正文/标题文字 |
+| `TextSecondaryBrush` | `#B0B0B0` | 次级说明/副标题 |
+| `TextTertiaryBrush` | `#949494` | 占位符/元数据/时间戳（≥4.5:1） |
+| `TextDisabledBrush` | `#6D6D6D` | 禁用态文本 |
+| `DangerBrush` | `#EC9B9E` | 危险/删除/报错文字 |
+| `DangerSoftBrush` | `#3C282A` | 危险状态衬底 |
+| `DangerHoverBrush` | `#483033` | 危险按钮悬停底（配 DangerHoverText 红字，暗色不用白字压亮红） |
+| `SuccessBrush` | `#91BAA0` | 成功/健康状态 |
+| `SuccessSoftBrush` | `#24352B` | 成功状态衬底 |
+| `WarningBrush` | `#D7B583` | 警告/未保存修改 |
+| `WarningSoftBrush` | `#342C22` | 警告状态衬底 |
 
-亮色主题对应值（Canvas `#F6F7F9`、Primary `#5260B5`、Accent `#5563B8` 等）见 `ThemeService.LightTokens`，同样由测试强制对比度。
+亮色主题对应值（Canvas `#F3F5F8`、Primary `#185ABD`、Accent `#185ABD` 等）见 `ThemeService.LightTokens`，同样由测试强制对比度。
 
-> **浅色 AccentBorderBrush（v0.1.6 Wave C）**：`#AAB1D9` → `#737ECB`。输入类控件 hover 边框对白色 InputBackground 的实测对比度由 2.10:1 提升到 **3.77:1**（对 AccentSoft `#EEF0FA` 为 3.31:1），达到 WCAG 非文本 ≥3:1；仍浅于 AccentBrush `#5563B8`（5.44:1），hover 弱于 focus 的层级不变。暗色 `#59649D`（3.06:1）与深蓝 Primary 不变；SurfaceHover 等背景差异不适用 3:1 边界规则，未被强行拉高。
+> **输入边框与焦点**：输入边框与选中衬底维持至少 3∶1 的非文本对比度。焦点环使用独立的颜色令牌。
 > **滚动条（Wave C）**：轨道加宽为 12 DIP 透明命中区，可见滑条保持 5 DIP 细条，静息不透明度 0.4 → 0.55。
 > **窗口样式（Wave C）**：隐式 `Window` 样式唯一权威在 `App.xaml`（含环境色 `TextElement.Foreground`）；合并字典里的第二个 Window 样式会被直接条目遮蔽成死代码，禁止再添加。
 
-> 历史：v0.1.1 文档曾记录另一套 `#0A0B0F / #2563EB / #4D9FFF`（亮蓝大强调）配色，与当时实现即不一致；当前方向在 v0.1.3 整改中锁定为上表并纳入自动化审计。
+> 当前调色盘采用 v3 原型的炭灰、冷灰和钢蓝组合，并保留系统高对比度映射。
 
 ---
 
@@ -146,4 +146,12 @@ PopGlot 采用高对比度、低视觉噪音的暗色与亮色调色盘：中性
 - 快捷键统一 28 DIP 高的录制框和行底分隔线；可用宽度低于 560 DIP 时由两组并列改为顺序单列，只有外层页面滚动。
 - 页面导航已说明上下文时不重复大标题。资料库搜索框高 28 DIP、总预算不超过 240 DIP，与历史/生词切换及图标操作同行。
 - 输入与正文边框用于真实交互，分组不再层层套框；只读提示词按内容高度显示，上限 140 DIP，超出才内部滚动。
+
+### 5.4 图标优先（LobeHub / Cherry Studio 的做法）
+
+- **两层图标体系**：UI 图标统一使用 PopGlot 同一套 24×24 约 1.6px 轮廓几何（`Themes/Controls.xaml` 中的 `Icon*`）；品牌与翻译线路图标单独一层（`IconBrand*` / `IconRoute*`，带品牌色）。两类不混用。
+- **按钮一律图标优先**：`Button` 模板在设置 `local:Ui.Icon` 时渲染「13px 图标（`GhostButton` / `IconButton` 为 12px）+ 6 DIP 间距 + 文字」，`Content` 为空时只渲染图标（方形点击区），未设置图标时不预留图标位。默认 / `PrimaryButton` / `GhostButton` / `DangerButton` 共用这一规则；文字按钮里的 `←`、`+`、`✕` 等字符前缀一律换成图标。
+- **设置行**：标题前放 15px `TextTertiaryBrush` 图标（`RowIcon` 样式，搭配两列 `Grid` 保证窄窗换行），标题 + 灰阶提示两行；分组标题用 `SectionTitle`（12px SemiBold 灰阶），页面标题最响、行标题次之、分组标题最轻。
+- **导航行**：40 DIP 行高、16px 图标、左侧 3px 高亮轨（`NavButton`），与 LobeHub 的设置侧栏一致。
+- **模型/引擎输出**一律经 `MarkdownPresenter` 渲染（译文与解释同源，`MarkdownText` 控件），列表摘要去掉行内标记。
 

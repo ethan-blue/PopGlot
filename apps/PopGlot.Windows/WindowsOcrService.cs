@@ -43,12 +43,30 @@ internal static class WindowsOcrService
 
     internal const int MaxScaleFactor = 4;
 
-    private static readonly AsyncLocal<OcrRunTrace?> LastTraceFlow = new();
+    private sealed class TraceHolder
+    {
+        public OcrRunTrace? Value;
+    }
+
+    private static readonly AsyncLocal<TraceHolder?> LastTraceFlow = new();
+    private static OcrRunTrace? _lastTraceGlobal;
 
     /// <summary>Trace of the most recent recognition on this async flow; null before the first run.</summary>
-    internal static OcrRunTrace? LastTrace => LastTraceFlow.Value;
+    internal static OcrRunTrace? LastTrace => LastTraceFlow.Value?.Value ?? Volatile.Read(ref _lastTraceGlobal);
 
     public static bool IsSupported => OcrEngine.AvailableRecognizerLanguages.Count > 0;
+
+    internal static bool HasEnglishOcrInstalled() =>
+        OcrEngine.AvailableRecognizerLanguages.Any(language =>
+            language.LanguageTag.Equals("en", StringComparison.OrdinalIgnoreCase) ||
+            language.LanguageTag.StartsWith("en-", StringComparison.OrdinalIgnoreCase) ||
+            language.LanguageTag.StartsWith("en_", StringComparison.OrdinalIgnoreCase));
+
+    private static bool HasChineseOcrInstalled() =>
+        OcrEngine.AvailableRecognizerLanguages.Any(language =>
+            language.LanguageTag.Equals("zh", StringComparison.OrdinalIgnoreCase) ||
+            language.LanguageTag.StartsWith("zh-", StringComparison.OrdinalIgnoreCase) ||
+            language.LanguageTag.StartsWith("zh_", StringComparison.OrdinalIgnoreCase));
 
     public static IReadOnlyList<string> AvailableLanguageTags =>
         OcrEngine.AvailableRecognizerLanguages.Select(language => language.LanguageTag).ToList();
@@ -82,20 +100,57 @@ internal static class WindowsOcrService
     /// </summary>
     /// <param name="imageBytes">Encoded image (PNG from the capture path).</param>
     /// <param name="sourceLanguageTag">The user's chosen source language, or "auto".</param>
-    public static async Task<string> RecognizeTextAsync(
+    public static Task<string> RecognizeTextAsync(
         byte[] imageBytes,
         string? sourceLanguageTag = null,
         CancellationToken cancellationToken = default)
     {
-        var (text, _) = await RecognizeTracedAsync(imageBytes, sourceLanguageTag, cancellationToken).ConfigureAwait(false);
+        var holder = EnsureTraceHolder();
+        return RecognizeTextFromHolderAsync(imageBytes, sourceLanguageTag, holder, cancellationToken);
+    }
+
+    private static async Task<string> RecognizeTextFromHolderAsync(
+        byte[] imageBytes,
+        string? sourceLanguageTag,
+        TraceHolder holder,
+        CancellationToken cancellationToken)
+    {
+        // Language resolution, image decoding and the row scan may all execute
+        // before the first WinRT await. Keep that work off the caller's dispatcher.
+        var (text, _) = await Task.Run(
+            () => RecognizeTracedCoreAsync(imageBytes, sourceLanguageTag, holder, cancellationToken),
+            cancellationToken).ConfigureAwait(false);
         return text;
     }
 
     /// <summary>Same recognition, returning the run trace for diagnostics.</summary>
-    internal static async Task<(string Text, OcrRunTrace Trace)> RecognizeTracedAsync(
+    internal static Task<(string Text, OcrRunTrace Trace)> RecognizeTracedAsync(
         byte[] imageBytes,
         string? sourceLanguageTag = null,
         CancellationToken cancellationToken = default)
+    {
+        var holder = EnsureTraceHolder();
+        return Task.Run(
+            () => RecognizeTracedCoreAsync(imageBytes, sourceLanguageTag, holder, cancellationToken),
+            cancellationToken);
+    }
+
+    private static TraceHolder EnsureTraceHolder()
+    {
+        var holder = LastTraceFlow.Value;
+        if (holder is null)
+        {
+            holder = new TraceHolder();
+            LastTraceFlow.Value = holder;
+        }
+        return holder;
+    }
+
+    private static async Task<(string Text, OcrRunTrace Trace)> RecognizeTracedCoreAsync(
+        byte[] imageBytes,
+        string? sourceLanguageTag,
+        TraceHolder holder,
+        CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(imageBytes);
@@ -105,6 +160,7 @@ internal static class WindowsOcrService
         }
 
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        var normalized = LanguageCatalog.Normalize(sourceLanguageTag);
         var (engine, fellBack) = ResolveEngine(sourceLanguageTag);
         if (engine is null)
         {
@@ -123,64 +179,327 @@ internal static class WindowsOcrService
             // Analysis is best-effort: an unreadable bitmap runs pass 1 at 1x.
         }
 
+        var candidates = ScaleCandidates(lineHeight, width, height);
+        using var bitmapPool = new OcrBitmapPool(imageBytes);
+        var (bestText, usedScale, attempts) = await RunEngineWithUpscaleAsync(
+            engine, bitmapPool, candidates, lineHeight, cancellationToken).ConfigureAwait(false);
+        var usedEngineTag = engine.RecognizerLanguage.LanguageTag;
+        var bestScore = Score(bestText);
+
+        // When source is auto and both Chinese and English OCR packs are installed,
+        // retry with English OCR if the primary result looks empty, too short, or
+        // contains fragmented/garbled Latin misreads while the image shows text bands.
+        if (normalized == LanguageCatalog.Auto &&
+            !IsEnglishTag(usedEngineTag) &&
+            ShouldTryEnglishOcr(bestText, bestScore, lineHeight) &&
+            HasChineseOcrInstalled() &&
+            HasEnglishOcrInstalled())
+        {
+            var enEngine = TryCreateForTag("en");
+            if (enEngine is not null &&
+                !string.Equals(enEngine.RecognizerLanguage.LanguageTag, usedEngineTag, StringComparison.OrdinalIgnoreCase))
+            {
+                var (enText, enScale, enAttempts) = await RunEngineWithUpscaleAsync(
+                    enEngine, bitmapPool, candidates, lineHeight, cancellationToken).ConfigureAwait(false);
+                attempts += enAttempts;
+                var enScore = Score(enText);
+                if (IsCandidateBetter(enText, enScore, bestText, bestScore))
+                {
+                    bestText = enText;
+                    bestScore = enScore;
+                    usedScale = enScale;
+                    usedEngineTag = enEngine.RecognizerLanguage.LanguageTag;
+                }
+            }
+        }
+        else if (normalized != LanguageCatalog.Auto &&
+                 ShouldFallbackForExplicitSource(bestText, bestScore, lineHeight))
+        {
+            foreach (var fallbackEngine in EnumerateFallbackEngines(usedEngineTag))
+            {
+                if (cancellationToken.IsCancellationRequested) break;
+                var (altText, altScale, altAttempts) = await RunEngineWithUpscaleAsync(
+                    fallbackEngine, bitmapPool, candidates, lineHeight, cancellationToken).ConfigureAwait(false);
+                attempts += altAttempts;
+                var altScore = Score(altText);
+                if (IsCandidateBetter(altText, altScore, bestText, bestScore))
+                {
+                    bestText = altText;
+                    bestScore = altScore;
+                    usedScale = altScale;
+                    usedEngineTag = fallbackEngine.RecognizerLanguage.LanguageTag;
+                    fellBack = true;
+                    if (IsCleanRead(altText) && altScore >= 6)
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+
+        stopwatch.Stop();
+        var collapsed = CollapseCjkAdjacentSpaces(bestText);
+        var normalizedText = MergeUnnaturalLineBreaks(collapsed);
+        var trace = new OcrRunTrace(
+            usedEngineTag,
+            fellBack,
+            usedScale,
+            attempts,
+            lineHeight,
+            CountLines(normalizedText),
+            (int)stopwatch.Elapsed.TotalMilliseconds);
+        holder.Value = trace;
+        Volatile.Write(ref _lastTraceGlobal, trace);
+        return (normalizedText, trace);
+    }
+
+    private static async Task<(string Text, int UsedScale, int Attempts)> RunEngineWithUpscaleAsync(
+        OcrEngine engine,
+        OcrBitmapPool bitmapPool,
+        int[] candidates,
+        double? lineHeight,
+        CancellationToken cancellationToken)
+    {
         var attempts = 0;
         var usedScale = 1;
 
-        // Pass 1: original scale.
-        var text = await RecognizeCoreAsync(engine, imageBytes, cancellationToken).ConfigureAwait(false);
+        // Pass 1: original scale (decoded once via WinRT BitmapDecoder).
+        var baseBitmap = await bitmapPool.GetScaledBitmapAsync(1, cancellationToken).ConfigureAwait(false);
+        var text = await RecognizeBitmapAsync(engine, baseBitmap, cancellationToken).ConfigureAwait(false);
         attempts++;
 
-        var candidates = ScaleCandidates(lineHeight, width, height);
         if (string.IsNullOrWhiteSpace(text))
         {
             // Empty at 1x: first non-empty upscaled attempt wins.
             foreach (var factor in candidates)
             {
                 if (cancellationToken.IsCancellationRequested) break;
-                text = await RecognizeCoreAsync(
-                    engine, Upscale(imageBytes, factor), cancellationToken).ConfigureAwait(false);
+                var scaledBitmap = await bitmapPool.GetScaledBitmapAsync(factor, cancellationToken).ConfigureAwait(false);
+                text = await RecognizeBitmapAsync(engine, scaledBitmap, cancellationToken).ConfigureAwait(false);
                 attempts++;
                 usedScale = factor;
                 if (!string.IsNullOrWhiteSpace(text)) break;
             }
-        }
-        else
-        {
-            // Non-empty at 1x: upscaled runs can still read more (small Latin is
-            // often invisible to the engine at 1x-but-not-empty, and ClearType
-            // fringing fragments mid-size text). Score by recognized glyph count
-            // discounted by fragmentation; the 1x result wins ties so a solid
-            // capture is never displaced by noise of similar length.
-            var bestText = text;
-            var bestScore = Score(text);
-            foreach (var factor in candidates)
-            {
-                if (cancellationToken.IsCancellationRequested) break;
-                var attempt = await RecognizeCoreAsync(
-                    engine, Upscale(imageBytes, factor), cancellationToken).ConfigureAwait(false);
-                attempts++;
-                var score = Score(attempt);
-                if (score > bestScore)
-                {
-                    bestScore = score;
-                    bestText = attempt;
-                    usedScale = factor;
-                }
-            }
-            text = bestText;
+            return (text, usedScale, attempts);
         }
 
-        stopwatch.Stop();
-        var collapsed = CollapseCjkAdjacentSpaces(text);
-        var trace = new OcrRunTrace(
-            engine.RecognizerLanguage.LanguageTag,
-            fellBack,
-            usedScale,
-            attempts,
-            lineHeight,
-            CountLines(collapsed),
-            (int)stopwatch.Elapsed.TotalMilliseconds);
-        return (collapsed, trace);
+        // Non-empty at 1x: upscaled runs can still read more (small Latin is
+        // often invisible to the engine at 1x-but-not-empty, and ClearType
+        // fringing fragments mid-size text). Score by recognized glyph count
+        // discounted by fragmentation; the 1x result wins ties so a solid
+        // capture is never displaced by noise of similar length.
+        var bestText = text;
+        var bestScore = Score(text);
+        foreach (var factor in candidates)
+        {
+            if (cancellationToken.IsCancellationRequested) break;
+            var scaledBitmap = await bitmapPool.GetScaledBitmapAsync(factor, cancellationToken).ConfigureAwait(false);
+            var attempt = await RecognizeBitmapAsync(engine, scaledBitmap, cancellationToken).ConfigureAwait(false);
+            attempts++;
+            // Two matching clean reads of a near-normal-size line are enough.
+            // Small or fragmented text still gets the full recovery sequence.
+            if (lineHeight >= 24 && string.Equals(attempt, text, StringComparison.Ordinal) && IsCleanRead(text))
+            {
+                break;
+            }
+            var score = Score(attempt);
+            if (score > bestScore)
+            {
+                bestScore = score;
+                bestText = attempt;
+                usedScale = factor;
+                if (IsCleanRead(attempt))
+                {
+                    break;
+                }
+            }
+        }
+        return (bestText, usedScale, attempts);
+    }
+
+    /// <summary>
+    /// Decodes a PNG once via WinRT <see cref="BitmapDecoder"/> and caches
+    /// cubic-scaled <see cref="SoftwareBitmap"/> instances across scale factors
+    /// and multi-language OCR retries, eliminating GDI+ upscaling and intermediate
+    /// PNG re-compression.
+    /// </summary>
+    internal sealed class OcrBitmapPool(byte[] imageBytes) : IDisposable
+    {
+        private readonly byte[] _imageBytes = imageBytes;
+        private IRandomAccessStream? _stream;
+        private BitmapDecoder? _decoder;
+        private readonly Dictionary<int, SoftwareBitmap> _cache = new();
+        private bool _disposed;
+
+        internal int DecodeCount { get; private set; }
+
+        internal async Task<SoftwareBitmap> GetScaledBitmapAsync(int factor, CancellationToken cancellationToken)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            var normalizedFactor = Math.Max(1, factor);
+            if (_cache.TryGetValue(normalizedFactor, out var cached))
+            {
+                return cached;
+            }
+
+            if (_decoder is null)
+            {
+                _stream ??= new MemoryStream(_imageBytes, writable: false).AsRandomAccessStream();
+                _stream.Seek(0);
+                _decoder = await BitmapDecoder.CreateAsync(_stream).AsTask(cancellationToken).ConfigureAwait(false);
+            }
+
+            var targetW = (ulong)_decoder.PixelWidth * (ulong)normalizedFactor;
+            var targetH = (ulong)_decoder.PixelHeight * (ulong)normalizedFactor;
+            var clampedW = (uint)Math.Min(targetW, uint.MaxValue);
+            var clampedH = (uint)Math.Min(targetH, uint.MaxValue);
+            var size = FitDimensions(clampedW, clampedH, OcrEngine.MaxImageDimension);
+
+            var transform = new BitmapTransform
+            {
+                ScaledWidth = size.Width,
+                ScaledHeight = size.Height,
+                InterpolationMode = normalizedFactor > 1
+                    ? BitmapInterpolationMode.Cubic
+                    : BitmapInterpolationMode.Fant,
+            };
+            var bitmap = await _decoder.GetSoftwareBitmapAsync(
+                BitmapPixelFormat.Bgra8,
+                BitmapAlphaMode.Premultiplied,
+                transform,
+                ExifOrientationMode.IgnoreExifOrientation,
+                ColorManagementMode.DoNotColorManage).AsTask(cancellationToken).ConfigureAwait(false);
+            DecodeCount++;
+            _cache[normalizedFactor] = bitmap;
+            return bitmap;
+        }
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            foreach (var bitmap in _cache.Values)
+            {
+                try { bitmap.Dispose(); } catch { }
+            }
+            _cache.Clear();
+            _decoder = null;
+            if (_stream is not null)
+            {
+                try { _stream.Dispose(); } catch { }
+                _stream = null;
+            }
+        }
+    }
+
+    private static async Task<string> RecognizeBitmapAsync(
+        OcrEngine engine,
+        SoftwareBitmap softwareBitmap,
+        CancellationToken cancellationToken)
+    {
+        var result = await engine.RecognizeAsync(softwareBitmap).AsTask(cancellationToken).ConfigureAwait(false);
+        if (result is null || result.Lines.Count == 0)
+        {
+            return string.Empty;
+        }
+
+        var builder = new StringBuilder();
+        foreach (var line in result.Lines)
+        {
+            var lineText = line.Text.Trim();
+            if (lineText.Length > 0)
+            {
+                builder.AppendLine(lineText);
+            }
+        }
+        return builder.ToString().TrimEnd();
+    }
+
+    private static bool IsEnglishTag(string tag) =>
+        tag.Equals("en", StringComparison.OrdinalIgnoreCase) ||
+        tag.StartsWith("en-", StringComparison.OrdinalIgnoreCase) ||
+        tag.StartsWith("en_", StringComparison.OrdinalIgnoreCase);
+
+    private static bool ShouldTryEnglishOcr(string primaryText, double primaryScore, double? lineHeight)
+    {
+        if (string.IsNullOrWhiteSpace(primaryText))
+        {
+            return lineHeight is not null;
+        }
+        var glyphs = GlyphCount(primaryText);
+        if (lineHeight is not null && glyphs <= 6)
+        {
+            return true;
+        }
+        if (!IsCleanRead(primaryText))
+        {
+            return true;
+        }
+        if (glyphs > 0 && primaryScore < glyphs * 0.85)
+        {
+            return true;
+        }
+        // Check for mixed CJK misreads alongside ASCII letters (e.g. zh-Hans misreading English words as CJK chars).
+        var hasAscii = primaryText.Any(ch => ch is >= 'a' and <= 'z' or >= 'A' and <= 'Z');
+        if (hasAscii)
+        {
+            var words = primaryText.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            if (words.Length > 0 && words.Any(w => w.Length <= 2 && w.Any(IsCjk)))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool ShouldFallbackForExplicitSource(string primaryText, double primaryScore, double? lineHeight) =>
+        string.IsNullOrWhiteSpace(primaryText) ||
+        primaryScore < 3 ||
+        (lineHeight is not null && GlyphCount(primaryText) <= 3);
+
+    private static bool IsCandidateBetter(string candidateText, double candidateScore, string currentText, double currentScore)
+    {
+        if (string.IsNullOrWhiteSpace(candidateText))
+        {
+            return false;
+        }
+        if (string.IsNullOrWhiteSpace(currentText))
+        {
+            return true;
+        }
+        if (IsCleanRead(candidateText) && !IsCleanRead(currentText) && candidateScore >= currentScore * 0.8)
+        {
+            return true;
+        }
+        return candidateScore > currentScore;
+    }
+
+    private static IEnumerable<OcrEngine> EnumerateFallbackEngines(string alreadyTriedTag)
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { alreadyTriedTag };
+        var profile = OcrEngine.TryCreateFromUserProfileLanguages();
+        if (profile is not null && seen.Add(profile.RecognizerLanguage.LanguageTag))
+        {
+            yield return profile;
+        }
+        foreach (var tag in new[] { "en", "zh-CN", "zh-TW" })
+        {
+            var engine = TryCreateForTag(tag);
+            if (engine is not null && seen.Add(engine.RecognizerLanguage.LanguageTag))
+            {
+                yield return engine;
+            }
+        }
+        foreach (var lang in OcrEngine.AvailableRecognizerLanguages)
+        {
+            if (!seen.Add(lang.LanguageTag)) continue;
+            var engine = OcrEngine.TryCreateFromLanguage(lang);
+            if (engine is not null)
+            {
+                yield return engine;
+                break;
+            }
+        }
     }
 
 
@@ -259,9 +578,18 @@ internal static class WindowsOcrService
     }
 
     /// <summary>
-    /// Recognition quality score: glyph count discounted by fragmentation —
-    /// the share of one/two-character Latin tokens ("T h e requested" reads as
-    /// garbage despite many tokens). CJK text without spaces scores full.
+    /// Recognition quality score: glyph count discounted by fragmentation.
+    /// Fragmentation is the share of words that sit in an ADJACENT RUN of two
+    /// or more SUSPICIOUS short tokens — the signature of a word split by
+    /// upscaling or ClearType fringing: "Th e", "awa it", "姹 r", "3 〔 匚 0".
+    /// A short token is suspicious unless it is ordinary English ("is a",
+    /// "in it", "to be" are real prose, not fragments), an isolated operator
+    /// ("=", "+") or a number; a lone CJK character counts only on a
+    /// Latin-dominant line, where the zh-Hans pack reading English is the
+    /// common misread. The old per-word rule let a clean 1x read that had
+    /// silently DROPPED "a" and "is" outrank the complete 2x read of the
+    /// same line (measured on a 14 px fixture), so users translated a lossy
+    /// transcription. CJK text without spaces scores its full glyph count.
     /// </summary>
     internal static double Score(string text)
     {
@@ -274,9 +602,88 @@ internal static class WindowsOcrService
         {
             return GlyphCount(text);
         }
-        var fragmented = words.Count(word => word.Length <= 2);
+        var latinDominant = words.Count(ContainsAsciiLetter) * 2 > words.Length;
+        var fragmented = CountWordsInShortRuns(words, latinDominant);
         var fragmentation = (double)fragmented / words.Length;
         return GlyphCount(text) * (1 - fragmentation);
+    }
+
+    /// <summary>Number of words that belong to a run of 2+ consecutive suspicious short tokens (see <see cref="Score"/>).</summary>
+    internal static int CountWordsInShortRuns(string[] words, bool latinDominant = true)
+    {
+        var fragmented = 0;
+        var run = 0;
+        foreach (var word in words)
+        {
+            if (IsSuspiciousShortToken(word, latinDominant))
+            {
+                run++;
+                continue;
+            }
+            if (run >= 2)
+            {
+                fragmented += run;
+            }
+            run = 0;
+        }
+        if (run >= 2)
+        {
+            fragmented += run;
+        }
+        return fragmented;
+    }
+
+    /// <summary>A read with no fragmented runs of short tokens (see <see cref="Score"/>).</summary>
+    internal static bool IsCleanRead(string text) =>
+        !string.IsNullOrWhiteSpace(text) &&
+        CountWordsInShortRuns(text.Split(' ', StringSplitOptions.RemoveEmptyEntries), latinDominant: true) == 0;
+
+    private static bool ContainsAsciiLetter(string token) => token.Any(character => character is >= 'a' and <= 'z' or >= 'A' and <= 'Z');
+
+    /// <summary>
+    /// Two-letter English words and common abbreviations. Anything else of
+    /// one or two characters that is not punctuation or a number is treated
+    /// as a fragment candidate.
+    /// </summary>
+    private static readonly HashSet<string> CommonShortWords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        // English function words and very common short words.
+        "a", "an", "as", "at", "am", "be", "by", "do", "go", "he", "hi", "if", "in", "is", "it",
+        "me", "my", "no", "of", "oh", "on", "or", "so", "to", "up", "us", "we", "ok", "vs", "ex",
+        "re", "ii", "vi", "mr", "ms", "dr", "st", "mt",
+        // Units, country codes and tech abbreviations seen in real screenshots.
+        "kg", "km", "mb", "gb", "kb", "cm", "mm", "db", "ft", "id", "ip", "ui", "ai", "os", "io",
+        "tv", "pc", "uk", "un", "eu", "cn", "jp", "de", "fr", "es", "ru",
+    };
+
+    internal static bool IsSuspiciousShortToken(string token, bool latinDominant)
+    {
+        if (token.Length > 2)
+        {
+            return false;
+        }
+        if (token.Any(IsCjk))
+        {
+            // CJK words (and fullwidth/CJK punctuation such as 〔) are
+            // naturally short; a lone CJK glyph only signals a misread when
+            // the rest of the line is Latin — the zh-Hans pack reading an
+            // English screenshot.
+            return latinDominant;
+        }
+        if (token.All(character => !char.IsLetterOrDigit(character)))
+        {
+            // Isolated ASCII operators and punctuation are normal code, not a split word.
+            return false;
+        }
+        if (token.All(char.IsDigit))
+        {
+            return false;
+        }
+        if (token.TrimEnd('.', ',', ';', ':', '!', '?') is { Length: <= 2 } bare && CommonShortWords.Contains(bare))
+        {
+            return false;
+        }
+        return true;
     }
 
 
@@ -286,9 +693,10 @@ internal static class WindowsOcrService
     /// gaps are lines. Returns null when no banded structure is found
     /// (photos, blank captures) — those stay at 1x.
     /// </summary>
-    internal static double? EstimateLineHeightPx(byte[] png, out uint width, out uint height)
+    internal static unsafe double? EstimateLineHeightPx(byte[] png, out uint width, out uint height)
     {
-        using var bitmap = new Bitmap(new MemoryStream(png), useIcm: false);
+        using var stream = new MemoryStream(png, writable: false);
+        using var bitmap = new Bitmap(stream, useIcm: false);
         width = (uint)bitmap.Width;
         height = (uint)bitmap.Height;
         if (width < 6 || height < 6)
@@ -301,7 +709,6 @@ internal static class WindowsOcrService
             ImageLockMode.ReadOnly,
             PixelFormat.Format24bppRgb);
         var stride = data.Stride;
-        var rowBytes = new byte[stride];
         var runs = new List<int>();
         var runStart = -1;
         var prev = false;
@@ -309,7 +716,7 @@ internal static class WindowsOcrService
         {
             for (var y = 0; y < data.Height; y++)
             {
-                System.Runtime.InteropServices.Marshal.Copy(new IntPtr(data.Scan0.ToInt64() + y * stride), rowBytes, 0, stride);
+                var rowBytes = (byte*)data.Scan0 + y * stride;
                 byte min = 255, max = 0;
                 for (var x = 0; x < data.Width; x++)
                 {
@@ -317,6 +724,7 @@ internal static class WindowsOcrService
                     var luminance = (byte)((rowBytes[offset] * 30 + rowBytes[offset + 1] * 59 + rowBytes[offset + 2] * 11) / 100);
                     if (luminance < min) min = luminance;
                     if (luminance > max) max = luminance;
+                    if (max - min > 60) break;
                 }
                 var isTextRow = max - min > 60;
                 if (isTextRow && !prev)
@@ -386,6 +794,136 @@ internal static class WindowsOcrService
         }
         return builder.ToString();
     }
+
+    /// <summary>
+    /// Merges unnatural Western/Latin hard line breaks inside OCR paragraphs while
+    /// preserving blank lines, list items, indentation, and code lines.
+    /// </summary>
+    internal static string MergeUnnaturalLineBreaks(string text)
+    {
+        if (string.IsNullOrEmpty(text) || (!text.Contains('\n') && !text.Contains('\r')))
+        {
+            return text;
+        }
+
+        var rawLines = text.Replace("\r\n", "\n", StringComparison.Ordinal)
+                           .Replace('\r', '\n')
+                           .Split('\n');
+        var result = new List<string>(rawLines.Length);
+        foreach (var rawLine in rawLines)
+        {
+            var line = rawLine.TrimEnd();
+            if (string.IsNullOrWhiteSpace(line))
+            {
+                result.Add(string.Empty);
+                continue;
+            }
+
+            if (result.Count > 0 &&
+                !string.IsNullOrWhiteSpace(result[^1]) &&
+                ShouldMergeOcrLines(result[^1], line))
+            {
+                result[^1] = result[^1] + " " + line.TrimStart();
+            }
+            else
+            {
+                result.Add(line);
+            }
+        }
+        return string.Join("\n", result);
+    }
+
+    private static bool ShouldMergeOcrLines(string prev, string curr)
+    {
+        if (curr.Length > 0 && char.IsWhiteSpace(curr[0]))
+        {
+            return false; // Indented line (code / block)
+        }
+        if (IsListItemLine(prev) || IsListItemLine(curr) ||
+            LooksLikeCodeLine(prev) || LooksLikeCodeLine(curr))
+        {
+            return false;
+        }
+
+        var prevTrimmed = prev.TrimEnd();
+        var currTrimmed = curr.TrimStart();
+        if (prevTrimmed.Length == 0 || currTrimmed.Length == 0)
+        {
+            return false;
+        }
+
+        var lastChar = prevTrimmed[^1];
+        if (lastChar is '.' or '!' or '?' or ':' or ';' or '。' or '！' or '？' or '：' or '；' or '…')
+        {
+            return false;
+        }
+
+        var firstChar = currTrimmed[0];
+        var prevEndsLatinContinuation = IsAsciiLetterOrDigit(lastChar) || lastChar is ',' or '-' or ')' or '"' or '\'';
+        var currStartsLatinWord = IsAsciiLetterOrDigit(firstChar) || firstChar is '(' or '"' or '\'';
+        if (!prevEndsLatinContinuation || !currStartsLatinWord)
+        {
+            return false;
+        }
+
+        // Avoid merging independent 1-word UI labels/headings unless the next word starts lowercase or prev ends with comma/hyphen.
+        var prevHasSpace = prevTrimmed.Contains(' ');
+        var currStartsLower = firstChar is >= 'a' and <= 'z';
+        return prevHasSpace || currStartsLower || lastChar is ',' or '-';
+    }
+
+    private static bool IsListItemLine(string line)
+    {
+        var trimmed = line.TrimStart();
+        if (trimmed.Length < 2)
+        {
+            return false;
+        }
+        if (trimmed[0] is '-' or '*' or '+' or '•' or '·' && char.IsWhiteSpace(trimmed[1]))
+        {
+            return true;
+        }
+        var digits = 0;
+        while (digits < trimmed.Length && char.IsDigit(trimmed[digits]))
+        {
+            digits++;
+        }
+        if (digits > 0 && digits + 1 < trimmed.Length &&
+            trimmed[digits] is '.' or ')' &&
+            char.IsWhiteSpace(trimmed[digits + 1]))
+        {
+            return true;
+        }
+        return false;
+    }
+
+    private static bool LooksLikeCodeLine(string line)
+    {
+        var trimmed = line.Trim();
+        if (trimmed.Length == 0)
+        {
+            return false;
+        }
+        if (trimmed.StartsWith("//", StringComparison.Ordinal) ||
+            trimmed.StartsWith("/*", StringComparison.Ordinal) ||
+            trimmed.StartsWith("#", StringComparison.Ordinal) ||
+            trimmed.StartsWith("@", StringComparison.Ordinal))
+        {
+            return true;
+        }
+        var last = trimmed[^1];
+        if (last is '{' or '}' or ';')
+        {
+            return true;
+        }
+        return trimmed.Contains("=>", StringComparison.Ordinal) ||
+               trimmed.Contains("::", StringComparison.Ordinal) ||
+               trimmed.Contains("==", StringComparison.Ordinal) ||
+               trimmed.Contains("!=", StringComparison.Ordinal);
+    }
+
+    private static bool IsAsciiLetterOrDigit(char ch) =>
+        ch is (>= 'a' and <= 'z') or (>= 'A' and <= 'Z') or (>= '0' and <= '9');
 
     internal static bool IsCjk(char c) =>
         c is >= '⺀' and <= '鿿'      // CJK blocks, Kangxi radicals, kana
@@ -461,6 +999,14 @@ internal static class WindowsOcrService
     }
 
     /// <summary>High-quality bicubic upscale, re-encoded as PNG for the OCR decoder.</summary>
+    /// <summary>Diagnostic seams for the LiveChecks OCR probe; never used by production code.</summary>
+    internal static byte[] UpscaleForProbe(byte[] png, int factor) => Upscale(png, factor);
+
+    internal static Task<string> RecognizeCoreForProbe(global::Windows.Media.Ocr.OcrEngine engine, byte[] imageBytes) =>
+        RecognizeCoreAsync(engine, imageBytes, CancellationToken.None);
+
+    internal static global::Windows.Media.Ocr.OcrEngine? EngineForProbe(string tag) => TryCreateForTag(tag);
+
     private static byte[] Upscale(byte[] png, int factor)
     {
         using var source = new Bitmap(new MemoryStream(png), useIcm: false);

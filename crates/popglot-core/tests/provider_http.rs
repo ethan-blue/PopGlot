@@ -1882,3 +1882,39 @@ async fn gemini_illegal_endpoint_fails_with_configuration_error() {
     assert_eq!(err.kind, ProviderErrorKind::Configuration);
     assert_eq!(server.requests().len(), 0);
 }
+
+#[tokio::test]
+async fn empty_api_key_on_local_runtime_omits_auth_headers() {
+    let payload = format!(r#"{{"choices":[{{"message":{{"content":"{STRUCTURED_RESULT}"}}}}]}}"#);
+    let server = MockServer::start(vec![MockResponse::ok(payload)]);
+    let config = ProviderSettings {
+        api_base_url: server.base_url.clone(),
+        text_model: "llama3.2".to_owned(),
+        network_enabled: false,
+        safe_dev_mode: true,
+        ..ProviderSettings::default()
+    };
+
+    let response = client()
+        .execute(
+            provider_for(ProviderType::OpenAiCompatible).as_ref(),
+            &config,
+            "",
+            "local-empty-key",
+            &TranslationRequest::text("hello", LanguagePair::new("auto", "zh-CN")),
+            &CancellationToken::new(),
+        )
+        .await
+        .expect("local loopback with empty key succeeds");
+    assert_eq!(response.result.translated_text, "连接测试");
+    let raw_request = &server.requests()[0];
+    let headers = raw_request
+        .split("\r\n\r\n")
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    assert!(
+        !headers.contains("\r\nauthorization:"),
+        "empty key must not emit blank Authorization header: {headers}"
+    );
+}

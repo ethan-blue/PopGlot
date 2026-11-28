@@ -96,23 +96,38 @@ jobs:
       - run: dotnet run --project tests/PopGlot.Windows.CliTests/PopGlot.Windows.CliTests.csproj --configuration Release -- --ui
 
       - name: Publish portable build
-        run: >
-          dotnet publish apps/PopGlot.Windows/PopGlot.Windows.csproj
-          --configuration Release --runtime win-x64
-          --self-contained true
-          --output dist/release
-          /p:DebugType=None /p:DebugPortablePdb=false
-          /p:ContinuousIntegrationBuild=true
-
-      # The csproj copies the Rust core into the build output only, so the
-      # publish folder needs the native dll shipped explicitly.
-      - name: Ship the Rust core with the app
         shell: pwsh
         run: |
-          Copy-Item 'target\release\popglot_ffi.dll' 'dist\release\popglot_ffi.dll'
+          if (Test-Path 'dist/release') {
+            Remove-Item 'dist/release' -Recurse -Force
+          }
+          dotnet publish apps/PopGlot.Windows/PopGlot.Windows.csproj `
+            --configuration Release --runtime win-x64 `
+            --self-contained true `
+            --output dist/release `
+            /p:DebugType=None /p:DebugPortablePdb=false `
+            /p:ContinuousIntegrationBuild=true
+          if ($LASTEXITCODE -ne 0) {
+            throw "dotnet publish failed (exit code $LASTEXITCODE)."
+          }
+
+      # Verify CopyRustCoreToPublish delivered popglot_ffi.dll into the fresh publish folder.
+      - name: Verify Rust core in publish output
+        shell: pwsh
+        run: |
           if (-not (Test-Path 'dist\release\popglot_ffi.dll')) {
             throw 'popglot_ffi.dll is missing from the publish output.'
           }
+
+      - name: Sign published binaries (optional)
+        shell: pwsh
+        env:
+          POPGLOT_SIGN_CERTIFICATE_PATH: ${{ secrets.POPGLOT_SIGN_CERTIFICATE_PATH }}
+          POPGLOT_SIGN_CERTIFICATE_PASSWORD: ${{ secrets.POPGLOT_SIGN_CERTIFICATE_PASSWORD }}
+          POPGLOT_SIGN_CERTIFICATE_THUMBPRINT: ${{ secrets.POPGLOT_SIGN_CERTIFICATE_THUMBPRINT }}
+          POPGLOT_SIGN_TIMESTAMP_URL: ${{ secrets.POPGLOT_SIGN_TIMESTAMP_URL }}
+        run: |
+          ./scripts/sign-artifacts.ps1 -Path 'dist/release/PopGlot.exe', 'dist/release/popglot_ffi.dll'
 
       # Exercise the actual self-contained package before anything is public.
       # The manifest lets downloaded assets be checked against this tag/commit.
@@ -134,6 +149,11 @@ jobs:
 
       - name: Build Windows installer
         shell: pwsh
+        env:
+          POPGLOT_SIGN_CERTIFICATE_PATH: ${{ secrets.POPGLOT_SIGN_CERTIFICATE_PATH }}
+          POPGLOT_SIGN_CERTIFICATE_PASSWORD: ${{ secrets.POPGLOT_SIGN_CERTIFICATE_PASSWORD }}
+          POPGLOT_SIGN_CERTIFICATE_THUMBPRINT: ${{ secrets.POPGLOT_SIGN_CERTIFICATE_THUMBPRINT }}
+          POPGLOT_SIGN_TIMESTAMP_URL: ${{ secrets.POPGLOT_SIGN_TIMESTAMP_URL }}
         run: |
           $iscc = @(
             "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"

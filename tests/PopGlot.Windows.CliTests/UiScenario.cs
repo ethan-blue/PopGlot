@@ -37,7 +37,13 @@ internal static class UiScenario
             window.Show(); Pump(); Console.WriteLine("UI window ready");
             Button Find(string name) => (Button)section.FindName(name);
             void Click(string name) { Find(name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); Pump(); }
-            Click("AddEngineHeaderButton");
+            void ClickPreset(string tag)
+            {
+                var btn = section.PresetsPanel.Children.OfType<Button>().First(b => Equals(b.Tag, tag));
+                btn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Pump();
+            }
+            ClickPreset("codex");
             Click("DetectCliToolsButton");
             Until(() => Find("DetectCliToolsButton").IsEnabled, "explicit source discovery completes off the UI thread");
             var list = (ListBox)section.FindName("CliToolsListBox");
@@ -92,8 +98,6 @@ internal static class UiScenario
             Program.Assert(!Find("CliSaveUseButton").IsEnabled && ProfileManager.Load().TryGetActiveProfile()?.ExecutionFacts.TextCapable == false,
                 "disconnected UI and saved profile must both be disabled");
             var directProfile = DirectTests.UiProfile();
-            Click("BackToListHeaderButton");
-            Click("AddEngineHeaderButton");
             Click("ChatGptSourceButton");
             var accountCombo = (ComboBox)section.FindName("ChatGptAccountCombo");
             var fixtureAccount = accountCombo.Items.OfType<ChatGptAccount>()
@@ -150,8 +154,7 @@ internal static class UiScenario
                 $"failed logout removes only the local registration and refreshes the account selector (removed={remainingAccounts.All(account => account.Id != loggedOutAccountId)}, items={accountSelector.Items.Count}, stored={remainingAccounts.Count}, selected={selectedAccount?.Id})");
             DirectTests.Restore();
             Environment.SetEnvironmentVariable("POPGLOT_FAKE_PROTOCOL", "omp");
-            Click("BackToListHeaderButton");
-            Click("AddEngineHeaderButton");
+            ClickPreset("omp");
             Environment.SetEnvironmentVariable("POPGLOT_FAKE_SCENARIO", "login_input");
             list.ItemsSource = new[] { new ServicesSection.CliToolRow { ToolId = "omp", ToolName = "oh-my-pi", EntryPath = Environment.ProcessPath! } };
             list.SelectedIndex = 0;
@@ -214,7 +217,7 @@ internal static class UiScenario
             section.BeginAddEngineFlow();
         }
         Program.Assert(section.PresetsPanel.Visibility == Visibility.Visible && section.CliConnectionsPanel.Visibility == Visibility.Collapsed,
-            "resolving the guard must land on the unified source catalogue, not the stale connection editor");
+            "resolving the guard must land on the unified custom editor, not the stale connection editor");
         ((Button)section.FindName("CustomPresetButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         ((TextBox)section.FindName("ServiceNameTextBox")).Text = "API edit regression";
         var address = (TextBox)section.FindName("BaseUrlTextBox");

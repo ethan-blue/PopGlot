@@ -17,8 +17,76 @@ internal static class TextRouteMenu
 
     private static readonly object CacheGate = new();
     private static int _cacheRevision = -1;
+    private static int _cacheCustomRevision = -1;
     private static ShellSettings? _cacheShell;
     private static (string Label, string Detail, ProviderProfile? Profile, bool IsFree, StatusTone Tone) _cache;
+
+    internal static (string Label, string Detail, bool IsComparison, int ComparisonCount, StatusTone Tone) ReadGlobalSummary()
+    {
+        var shell = ShellSettingsStore.Load();
+        var comparison = ComparisonSettings.NormalizeOrEmpty(shell.TranslationComparison);
+        if (comparison.IsComparisonActive)
+        {
+            var engines = comparison.Engines ?? [];
+            var count = engines.Count;
+            var config = ProfileManager.Load();
+            var customApis = CustomTranslationApi.LoadAll();
+            var names = new List<string>(count);
+            var anyUnavailable = false;
+            foreach (var entry in engines)
+            {
+                switch (entry.Kind)
+                {
+                    case ComparisonEngineKind.Profile:
+                        var profile = config.Profiles.FirstOrDefault(p =>
+                            string.Equals(p.Id, entry.Id, StringComparison.Ordinal));
+                        if (profile is null || !profile.IsEnabled || !profile.SupportsText)
+                        {
+                            anyUnavailable = true;
+                        }
+                        names.Add(profile is not null ? ShortName(profile) : entry.Id);
+                        break;
+
+                    case ComparisonEngineKind.FreeProvider:
+                        if (Enum.TryParse<FreeEngineProvider>(entry.Id, true, out var fp) &&
+                            ComparisonEngineRef.IsSupportedFreeProvider(fp))
+                        {
+                            if (shell.IsFreeRouteDisabled(fp))
+                            {
+                                anyUnavailable = true;
+                            }
+                            names.Add(EngineWording.NameFor(fp));
+                        }
+                        else
+                        {
+                            anyUnavailable = true;
+                            names.Add(entry.Id);
+                        }
+                        break;
+
+                    case ComparisonEngineKind.CustomApi:
+                        var custom = customApis.FirstOrDefault(c =>
+                            string.Equals(c.Id, entry.Id, StringComparison.Ordinal));
+                        if (custom is null || !custom.IsEnabled)
+                        {
+                            anyUnavailable = true;
+                        }
+                        names.Add(custom is { Name.Length: > 0 } ? custom.Name : entry.Id);
+                        break;
+                }
+            }
+            var detail = names.Count > 0
+                ? $"多引擎对比：{string.Join(" · ", names)}"
+                : $"多引擎对比（{count} 路）";
+            return ($"对比 · {count} 路", detail, true, count, anyUnavailable ? StatusTone.Warning : StatusTone.Info);
+        }
+
+        var current = ReadCurrent();
+        return (current.Label, current.Detail, false, 0, current.Tone);
+    }
+
+    internal static (string Label, string Detail, bool IsComparison, int ComparisonCount, StatusTone Tone) ReadActiveRouteDisplay() =>
+        ReadGlobalSummary();
 
     /// <summary>
     /// Repaint-hot route snapshot. Keyed on the monotonic profile revision
@@ -31,7 +99,9 @@ internal static class TextRouteMenu
         var shell = ShellSettingsStore.Load();
         lock (CacheGate)
         {
-            if (_cacheRevision == ProfileManager.Revision && ReferenceEquals(shell, _cacheShell))
+            if (_cacheRevision == ProfileManager.Revision &&
+                _cacheCustomRevision == CustomTranslationApi.Revision &&
+                ReferenceEquals(shell, _cacheShell))
             {
                 return _cache;
             }
@@ -40,6 +110,7 @@ internal static class TextRouteMenu
         lock (CacheGate)
         {
             _cacheRevision = ProfileManager.Revision;
+            _cacheCustomRevision = CustomTranslationApi.Revision;
             _cacheShell = shell;
             _cache = snapshot;
         }
@@ -101,6 +172,15 @@ internal static class TextRouteMenu
         }
 
         // For free engine, tone reflects probed reachability evidence.
+        if (shell.FreeEngineProvider == FreeEngineProvider.Custom)
+        {
+            var custom = CustomTranslationApi.LoadActive(shell.ActiveCustomTranslationApiId);
+            var label = string.IsNullOrWhiteSpace(custom.Name) ? FreeName(FreeEngineProvider.Custom) : custom.Name;
+            var host = Uri.TryCreate(custom.Endpoint, UriKind.Absolute, out var uri) ? uri.Host : FreeDetail(FreeEngineProvider.Custom);
+            var detail = $"自定义翻译 API · {host}";
+            return (label, detail, null, true, StatusTone.Info);
+        }
+
         var freeTone = StatusTone.Info;
         if (FreeTranslateService.HasHealthResultFor(shell.FreeEngineProvider))
         {
@@ -173,10 +253,14 @@ internal static class TextRouteMenu
     };
 
 
-    internal static ContextMenu Create(Action<string> selectProfile, Func<FreeEngineProvider, Task> selectFree, Action manage)
+    internal static ContextMenu Create(
+        Action<string> selectProfile,
+        Func<FreeEngineProvider, Task> selectFree,
+        Action manage,
+        Func<string, Task>? selectCustomApi = null)
     {
         var menu = new ContextMenu { MinWidth = 172, MaxWidth = 300, MaxHeight = 420 };
-        AddTextChoices(menu, selectProfile, selectFree);
+        AddTextChoices(menu, selectProfile, selectFree, selectCustomApi);
         menu.Items.Add(new Separator());
         var settings = new MenuItem { Header = ActionRow("IconSettings", "管理引擎") };
         System.Windows.Automation.AutomationProperties.SetName(settings, "管理引擎");
@@ -185,14 +269,18 @@ internal static class TextRouteMenu
         return menu;
     }
 
-    internal static void AddTextChoices(ContextMenu menu, Action<string> selectProfile, Func<FreeEngineProvider, Task> selectFree)
+    internal static void AddTextChoices(
+        ContextMenu menu,
+        Action<string> selectProfile,
+        Func<FreeEngineProvider, Task> selectFree,
+        Func<string, Task>? selectCustomApi = null)
     {
         var config = ProfileManager.Load();
         var current = ReadCurrent();
         var activeId = current.Profile?.Id;
         var shell = ShellSettingsStore.Load();
         menu.Items.Add(Header("模型"));
-        foreach (var profile in config.Profiles.Where(profile => profile.SupportsText))
+        foreach (var profile in config.Profiles.Where(profile => profile.SupportsText && profile.IsEnabled))
         {
             var id = profile.Id;
             var item = ProfileItem(profile, ModelName(profile), id == activeId);
@@ -213,10 +301,13 @@ internal static class TextRouteMenu
             FreeEngineProvider.Youdao,
             FreeEngineProvider.MyMemory,
             FreeEngineProvider.Yandex,
-            FreeEngineProvider.Custom,
         };
         foreach (var provider in providers)
         {
+            if (shell.IsFreeRouteDisabled(provider) && !(freeSelected && shell.FreeEngineProvider == provider))
+            {
+                continue;
+            }
             var selected = provider;
             var active = freeSelected && shell.FreeEngineProvider == provider;
             var item = new MenuItem
@@ -234,15 +325,73 @@ internal static class TextRouteMenu
             };
             menu.Items.Add(item);
         }
+
+        var isComparisonActive = shell.TranslationComparison?.IsComparisonActive == true;
+        var customEntries = CustomTranslationApi.LoadAll();
+        if (customEntries.Count > 0)
+        {
+            var activeCustomId = CustomTranslationApi.LoadActive(shell.ActiveCustomTranslationApiId).Id;
+            foreach (var entry in customEntries.Where(x => x.IsEnabled || (freeSelected && shell.FreeEngineProvider == FreeEngineProvider.Custom && x.Id == activeCustomId)))
+            {
+                var entryId = entry.Id;
+                var active = freeSelected && shell.FreeEngineProvider == FreeEngineProvider.Custom && string.Equals(entryId, activeCustomId, StringComparison.Ordinal);
+                var host = Uri.TryCreate(entry.Endpoint, UriKind.Absolute, out var uri) ? uri.Host : "JSON POST";
+                var item = new MenuItem
+                {
+                    Header = CheckRow(entry.Name, host, active),
+                    ToolTip = $"{entry.Name}\n{entry.Endpoint}",
+                    FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal,
+                    Tag = entryId,
+                };
+                System.Windows.Automation.AutomationProperties.SetName(item, entry.Name);
+                item.Click += async (_, _) =>
+                {
+                    if (active && !isComparisonActive) return;
+                    if (selectCustomApi is not null)
+                    {
+                        await selectCustomApi(entryId);
+                    }
+                    else
+                    {
+                        ShellSettingsStore.Update(s => s with { ActiveCustomTranslationApiId = entryId });
+                        await selectFree(FreeEngineProvider.Custom);
+                    }
+                };
+                menu.Items.Add(item);
+            }
+        }
+        else if (!shell.IsFreeRouteDisabled(FreeEngineProvider.Custom) || (freeSelected && shell.FreeEngineProvider == FreeEngineProvider.Custom))
+        {
+            var active = freeSelected && shell.FreeEngineProvider == FreeEngineProvider.Custom;
+            var fallbackItem = new MenuItem
+            {
+                Header = CheckRow(FreeName(FreeEngineProvider.Custom), FreeMenuHint(FreeEngineProvider.Custom), active),
+                ToolTip = FreeDetail(FreeEngineProvider.Custom),
+                FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal,
+                Tag = FreeEngineProvider.Custom,
+            };
+            System.Windows.Automation.AutomationProperties.SetName(fallbackItem, EngineWording.DisplayNameFor(FreeEngineProvider.Custom));
+            fallbackItem.Click += async (_, _) =>
+            {
+                if (!IsCurrentChoice(null, FreeEngineProvider.Custom))
+                    await selectFree(FreeEngineProvider.Custom);
+            };
+            menu.Items.Add(fallbackItem);
+        }
     }
 
     private static bool IsCurrentChoice(string? profileId, FreeEngineProvider? provider = null)
     {
         try
         {
+            var shell = ShellSettingsStore.Load();
+            if (shell.TranslationComparison?.IsComparisonActive == true)
+            {
+                return false;
+            }
             var current = ReadCurrent();
             return provider is { } free
-                ? current.IsFree && ShellSettingsStore.Load().FreeEngineProvider == free
+                ? current.IsFree && shell.FreeEngineProvider == free
                 : current.Profile?.Id == profileId;
         }
         catch (Exception)
@@ -384,7 +533,7 @@ internal static class TextRouteMenu
         FreeEngineProvider.Yandex => "免配置 · 仅文字；发送至 translate.yandex.net；需手动选择，不参与自动优选；不区分中文简繁，繁体目标不可用。",
         FreeEngineProvider.Custom => "自定义 JSON 翻译接口 · 仅文字\n仅发给你配置的地址，不参与自动优选。可在设置中修改请求模板与译文字段。",
         FreeEngineProvider.Auto => "免配置 · 仅文字\n按健康度与输入形态择一路由（Google / Bing / 有道 / MyMemory）；每次只发给一条。",
-        FreeEngineProvider.Bing => "免配置 · 仅文字\n发送至 cn.bing.com；匿名接口可能拒绝访问，仅测速成功后参与自动优选。",
+        FreeEngineProvider.Bing => "免配置 · 仅文字\n发送至 edge.microsoft.com；匿名接口可能拒绝访问，仅测速成功后参与自动优选。",
         FreeEngineProvider.Youdao => "有道词典（词句最佳）· 免配置 · 仅文字\n发送至 dict.youdao.com（国内可直连，仅支持中英单词与短语）。",
         FreeEngineProvider.MyMemory => "免配置 · 仅文字\n发送至 api.mymemory.translated.net（单次 ≤500 字节）；需先授权。",
         _ => "免配置 · 仅文字\n发送至 translate.google.com / translate.googleapis.com / clients5.google.com；需先授权。",

@@ -9,8 +9,7 @@ use popglot_domain::prompt::{
     PromptTemplate,
 };
 use serde::{Deserialize, Serialize};
-use std::fs::{self, File};
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 const PROMPT_FILE_NAME: &str = "prompt-templates.json";
@@ -355,20 +354,8 @@ impl PromptStore {
             fs::create_dir_all(parent)?;
         }
 
-        let temp_path = self.path.with_extension("tmp");
         let bak_path = self.path.with_extension("bak");
-
-        {
-            let mut file = File::create(&temp_path)?;
-            file.write_all(json.as_bytes())?;
-            file.sync_all()?;
-        }
-
-        if self.path.exists() {
-            let _ = fs::copy(&self.path, &bak_path);
-        }
-
-        fs::rename(&temp_path, &self.path)?;
+        crate::write_atomic_with_backup(&self.path, Some(&bak_path), json.as_bytes())?;
         Ok(())
     }
 }

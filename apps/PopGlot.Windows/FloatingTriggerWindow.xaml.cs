@@ -38,6 +38,47 @@ public partial class FloatingTriggerWindow : Window
     // DPI transitions reposition exactly once, at ApplicationIdle.
     private bool _dpiRepositionPending;
 
+    internal nint Handle { get; private set; }
+
+    internal bool ContainsScreenPixel(Point screenPixel)
+    {
+        if (_isClosing || !IsVisible)
+        {
+            return false;
+        }
+        var scale = ScreenGeometry.ScaleOfMonitorAtPixel(_screenPos);
+        var scaleX = scale.X > 0 ? scale.X : 1.0;
+        var scaleY = scale.Y > 0 ? scale.Y : 1.0;
+        var leftPx = Left * scaleX;
+        var topPx = Top * scaleY;
+        var widthPx = (ActualWidth > 0 ? ActualWidth : Width) * scaleX;
+        var heightPx = (ActualHeight > 0 ? ActualHeight : Height) * scaleY;
+        return screenPixel.X >= leftPx && screenPixel.X <= leftPx + widthPx &&
+               screenPixel.Y >= topPx && screenPixel.Y <= topPx + heightPx;
+    }
+
+    internal void DismissImmediately()
+    {
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(DismissImmediately);
+            return;
+        }
+        if (_isClosing)
+        {
+            return;
+        }
+        _isClosing = true;
+        _autoHideTimer.Stop();
+        try
+        {
+            Close();
+        }
+        catch (InvalidOperationException)
+        {
+        }
+    }
+
     public FloatingTriggerWindow(Point screenPos, Action onTrigger)
     {
         _screenPos = screenPos;
@@ -110,6 +151,7 @@ public partial class FloatingTriggerWindow : Window
     {
         base.OnSourceInitialized(e);
         var handle = new WindowInteropHelper(this).Handle;
+        Handle = handle;
         if (handle != 0)
         {
             try

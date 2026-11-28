@@ -132,8 +132,8 @@ internal static partial class SecretRedactor
         RegexOptions.IgnoreCase)]
     private static partial Regex KeyValueRegex();
 
-    // https://user:password@host/
-    [GeneratedRegex(@"(https?://[^\s:/@]+):[^\s/@]+@([^\s/]+)", RegexOptions.IgnoreCase)]
+    // https://user:password@host/ or socks5://user:password@host/
+    [GeneratedRegex(@"((?:https?|socks5h?)://[^\s:/@]+):[^\s/@]+@([^\s/]+)", RegexOptions.IgnoreCase)]
     private static partial Regex UrlCredentialRegex();
 
     // ?key=... &token=... &sig=...

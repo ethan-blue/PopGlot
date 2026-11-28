@@ -455,12 +455,34 @@ pub(crate) fn glm_thinking_config(model: &str) -> Option<Value> {
     ];
     if SWITCHABLE
         .iter()
-        .any(|known| model.eq_ignore_ascii_case(known))
+        .any(|known| strip_known_model_prefix(model).eq_ignore_ascii_case(known))
     {
         Some(json!({"type": "disabled"}))
     } else {
         None
     }
+}
+
+pub(crate) fn strip_known_model_prefix(model: &str) -> &str {
+    let trimmed = model.trim();
+    for prefix in [
+        "openai/",
+        "anthropic/",
+        "google/",
+        "deepseek/",
+        "qwen/",
+        "zhipu/",
+        "z-ai/",
+    ] {
+        // Every prefix above is pure ASCII, so a case-insensitive byte prefix
+        // match guarantees `prefix.len()` sits on a valid UTF-8 char boundary.
+        if trimmed.len() > prefix.len()
+            && trimmed.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
+        {
+            return &trimmed[prefix.len()..];
+        }
+    }
+    trimmed
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -732,6 +754,38 @@ pub struct ProviderClient {
     bypass_local: bool,
 }
 
+struct StreamAttemptFailure {
+    error: ProviderError,
+    retry_after: Option<Duration>,
+}
+
+impl From<ProviderError> for StreamAttemptFailure {
+    fn from(error: ProviderError) -> Self {
+        Self {
+            error,
+            retry_after: None,
+        }
+    }
+}
+
+fn apply_auth_header(
+    builder: reqwest::RequestBuilder,
+    provider_type: ProviderType,
+    api_key: &str,
+) -> reqwest::RequestBuilder {
+    let trimmed = api_key.trim();
+    if trimmed.is_empty() {
+        return builder;
+    }
+    match provider_type {
+        ProviderType::AnthropicMessages => builder.header("x-api-key", trimmed),
+        ProviderType::GeminiGenerateContent => builder.header("x-goog-api-key", trimmed),
+        ProviderType::OpenAiCompatible | ProviderType::OpenAiResponses => {
+            builder.bearer_auth(trimmed)
+        }
+    }
+}
+
 impl ProviderClient {
     /// Creates a reusable direct (`.no_proxy()`) client with a bounded
     /// connection timeout and no cookies.
@@ -926,18 +980,12 @@ impl ProviderClient {
                 proxy_mode = ?self.proxy_mode,
                 "provider request started"
             );
-            let mut builder = http_client
+            let builder = http_client
                 .post(url.clone())
                 .headers(headers.clone())
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
                 .body(body.clone());
-            builder = match prepared.provider_type {
-                ProviderType::AnthropicMessages => builder.header("x-api-key", api_key),
-                ProviderType::GeminiGenerateContent => builder.header("x-goog-api-key", api_key),
-                ProviderType::OpenAiCompatible | ProviderType::OpenAiResponses => {
-                    builder.bearer_auth(api_key)
-                }
-            };
+            let builder = apply_auth_header(builder, prepared.provider_type, api_key);
 
             let response = tokio::select! {
                 () = cancellation.cancelled() => return Err(cancelled_error()),
@@ -1085,12 +1133,15 @@ impl ProviderClient {
                         response.diagnostics.elapsed_ms = elapsed_millis(started);
                         return Ok(response);
                     }
-                    Err(error)
-                        if !emitted && error.retryable && attempt <= self.limits.max_retries =>
+                    Err(failure)
+                        if !emitted
+                            && failure.error.retryable
+                            && attempt <= self.limits.max_retries =>
                     {
-                        self.wait_before_retry(None, cancellation).await?;
+                        self.wait_before_retry(failure.retry_after, cancellation)
+                            .await?;
                     }
-                    Err(error) => return Err(error),
+                    Err(failure) => return Err(failure.error),
                 }
             }
         };
@@ -1114,28 +1165,26 @@ impl ProviderClient {
         prompt: &StreamPrompt,
         on_delta: &mut F,
         emitted: &mut bool,
-    ) -> Result<TranslationResponse, ProviderError>
+    ) -> Result<TranslationResponse, StreamAttemptFailure>
     where
         F: FnMut(&str),
     {
-        let mut builder = http_client
+        let builder = http_client
             .post(url)
             .headers(headers)
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .body(body);
-        builder = match prepared.provider_type {
-            ProviderType::AnthropicMessages => builder.header("x-api-key", api_key),
-            ProviderType::GeminiGenerateContent => builder.header("x-goog-api-key", api_key),
-            ProviderType::OpenAiCompatible | ProviderType::OpenAiResponses => {
-                builder.bearer_auth(api_key)
-            }
-        };
-        let response = tokio::select! { () = cancellation.cancelled() => return Err(cancelled_error()), response = builder.send() => response };
+        let builder = apply_auth_header(builder, prepared.provider_type, api_key);
+        let response = tokio::select! { () = cancellation.cancelled() => return Err(cancelled_error().into()), response = builder.send() => response };
         let response = response.map_err(|error| stream_send_error(&error))?;
         let status = response.status();
         if !status.is_success() {
+            let delay = retry_after(&response);
             let error_bytes = read_bounded(response, 64 * 1024, cancellation).await?;
-            return Err(classify_http_error(status.as_u16(), &error_bytes));
+            return Err(StreamAttemptFailure {
+                error: classify_http_error(status.as_u16(), &error_bytes),
+                retry_after: delay,
+            });
         }
         if !is_sse_content_type(&response) {
             let bytes =
@@ -1149,7 +1198,7 @@ impl ProviderClient {
                 *emitted = true;
             }
             if cancellation.is_cancelled() {
-                return Err(cancelled_error());
+                return Err(cancelled_error().into());
             }
             return Ok(TranslationResponse {
                 result,
@@ -1163,7 +1212,7 @@ impl ProviderClient {
         let mut stream = response.bytes_stream();
         loop {
             let next = tokio::select! {
-                () = cancellation.cancelled() => return Err(cancelled_error()),
+                () = cancellation.cancelled() => return Err(cancelled_error().into()),
                 next = tokio::time::timeout(self.limits.stream_idle_timeout, stream.next()) => match next {
                     Ok(polled) => polled,
                     Err(_) => return Err(ProviderError::new(
@@ -1172,7 +1221,7 @@ impl ProviderClient {
                             "流式响应超过 {} 秒未收到新数据，已中断。",
                             self.limits.stream_idle_timeout.as_secs()
                         ),
-                    )),
+                    ).into()),
                 },
             };
             let Some(chunk) = next else { break };
@@ -1185,7 +1234,8 @@ impl ProviderClient {
                 return Err(ProviderError::new(
                     ProviderErrorKind::InvalidResponse,
                     "Provider 流式响应超过大小上限。",
-                ));
+                )
+                .into());
             }
             for event in decoder
                 .push(&chunk)
@@ -1205,7 +1255,7 @@ impl ProviderClient {
                 }
             }
             if cancellation.is_cancelled() {
-                return Err(cancelled_error());
+                return Err(cancelled_error().into());
             }
             if completion.completed {
                 break;
@@ -1610,7 +1660,7 @@ fn parse_openai_responses_stream_event(
     if event_type == "response.failed" || event_type == "error" {
         return Ok(Some(ProviderStreamEvent::ProviderError(
             openai_stream_error(&value)
-                .unwrap_or_else(|| invalid_response("Responses 流式请求失败。")),
+                .unwrap_or_else(|| invalid_response("Responses 上游流式请求失败。")),
         )));
     }
     if event_type == "response.incomplete" {
@@ -1666,7 +1716,7 @@ fn parse_anthropic_stream_event(
             .and_then(Value::as_str)
             .unwrap_or("Anthropic 流式请求失败。");
         return Ok(Some(ProviderStreamEvent::ProviderError(
-            stream_upstream_error("Provider 流式错误", message),
+            stream_upstream_error("Provider 上游流式错误", message),
         )));
     }
     if event_type == "message_delta"
@@ -1722,7 +1772,7 @@ fn parse_gemini_stream_event(data: &str) -> Result<Option<ProviderStreamEvent>, 
         }
         if reason != "STOP" {
             return Ok(Some(ProviderStreamEvent::ProviderError(invalid_response(
-                format!("Gemini 流式请求以 {reason} 结束，未完成翻译。"),
+                format!("Gemini 上游流式请求以 {reason} 结束，未完成翻译。"),
             ))));
         }
     }
@@ -1817,7 +1867,7 @@ fn openai_stream_error(value: &Value) -> Option<ProviderError> {
         .get("message")
         .and_then(Value::as_str)
         .unwrap_or("Provider 流式请求失败。");
-    Some(stream_upstream_error("Provider 流式错误", message))
+    Some(stream_upstream_error("Provider 上游流式错误", message))
 }
 
 fn configured_capabilities(settings: &ProviderSettings) -> ProviderCapabilities {
@@ -2325,29 +2375,79 @@ fn retry_after(response: &reqwest::Response) -> Option<Duration> {
         .map(Duration::from_secs)
 }
 
-fn classify_http_error(status: u16, _response: &[u8]) -> ProviderError {
-    // Never surface the upstream body: gateways sometimes echo request data or
-    // credentials in error messages. Keep it bounded for connection reuse, then
-    // classify only from the HTTP status.
+/// The single message field an upstream error body may contribute to a
+/// classified error. Only well-known string fields are read (`error.message`,
+/// `message`, `error`, `detail`, `error_description`, `msg`, `title`); the
+/// rest of the body — which may echo request data — is never surfaced. The
+/// value is redacted and capped with the SAME policy as streaming upstream
+/// errors (`stream_upstream_error`), so a relay's "model not found" or
+/// "quota exceeded" reaches the user instead of a bare "HTTP 404".
+fn upstream_error_detail(body: &[u8]) -> Option<String> {
+    const FIELDS: [&str; 7] = [
+        "/error/message",
+        "/message",
+        "/error",
+        "/detail",
+        "/error_description",
+        "/msg",
+        "/title",
+    ];
+    let Ok(value) = serde_json::from_slice::<Value>(body) else {
+        return None;
+    };
+    for pointer in FIELDS {
+        let Some(text) = value.pointer(pointer).and_then(Value::as_str) else {
+            continue;
+        };
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let redacted = crate::benchmark::sanitize_error_string(trimmed);
+        let capped: String = redacted.chars().take(300).collect();
+        let capped = capped.trim();
+        if capped.is_empty() {
+            continue;
+        }
+        return Some(capped.to_owned());
+    }
+    None
+}
+
+fn classify_http_error(status: u16, response: &[u8]) -> ProviderError {
+    // Only the extracted message field (redacted + capped) may accompany the
+    // status; the raw body never enters the envelope. Classification itself
+    // still comes from the HTTP status alone.
+    let detail = upstream_error_detail(response);
+    let with_detail = |kind: ProviderErrorKind, text: String| {
+        let mut error = ProviderError::new(kind, text);
+        if let Some(detail) = detail.as_deref() {
+            // Base messages end with "。"; fold it so the result reads
+            // "…（HTTP 404）：model not found。" rather than "。。：…".
+            let stem = error.message.trim_end_matches('。');
+            error.message = format!("{stem}：{detail}。");
+        }
+        error
+    };
     match status {
-        401 | 403 => ProviderError::new(
+        401 | 403 => with_detail(
             ProviderErrorKind::Authentication,
             format!("Provider 鉴权失败（HTTP {status}）。"),
         )
         .with_status(status),
-        429 => ProviderError::new(
+        429 => with_detail(
             ProviderErrorKind::RateLimited,
-            "Provider 请求受限（HTTP 429）。",
+            "Provider 请求受限（HTTP 429）。".to_owned(),
         )
         .with_status(status)
         .retryable(),
-        408 | 500 | 502 | 503 | 504 => ProviderError::new(
+        408 | 500 | 502 | 503 | 504 => with_detail(
             ProviderErrorKind::Server,
             format!("Provider 暂时不可用（HTTP {status}）。"),
         )
         .with_status(status)
         .retryable(),
-        _ => ProviderError::new(
+        _ => with_detail(
             ProviderErrorKind::Transport,
             format!("Provider 拒绝请求（HTTP {status}）。"),
         )
@@ -3315,6 +3415,68 @@ mod tests {
         assert_eq!(error.kind, ProviderErrorKind::RateLimited);
         assert!(error.retryable);
         assert_eq!(error.status_code, Some(429));
+        // The extracted message field accompanies the status so the user sees
+        // WHY the relay refused instead of a bare "HTTP 429".
+        assert_eq!(error.message, "Provider 请求受限（HTTP 429）：slow down。");
+    }
+
+    #[test]
+    fn upstream_error_detail_reads_common_fields_and_redacts() {
+        // OpenAI / Gemini style nested message.
+        assert_eq!(
+            upstream_error_detail(br#"{"error":{"message":"models/foo not found"}}"#).as_deref(),
+            Some("models/foo not found")
+        );
+        // Flat message (many relays).
+        assert_eq!(
+            upstream_error_detail(br#"{"message":"quota exceeded"}"#).as_deref(),
+            Some("quota exceeded")
+        );
+        // Anthropic style.
+        assert_eq!(
+            upstream_error_detail(
+                br#"{"type":"error","error":{"type":"not_found_error","message":"x"}}"#
+            )
+            .as_deref(),
+            Some("x")
+        );
+        // String-valued error field.
+        assert_eq!(
+            upstream_error_detail(br#"{"error":"invalid_argument"}"#).as_deref(),
+            Some("invalid_argument")
+        );
+        // Secret-looking values are redacted; the body itself is never echoed.
+        let redacted = upstream_error_detail(
+            br#"{"error":{"message":"bad key sk-abcdefghijklmnopqrstuvw supplied"}}"#,
+        )
+        .expect("detail");
+        assert!(!redacted.contains("sk-abcdefghijklmnopqrstuvw"));
+        assert!(redacted.contains("[KEY_REDACTED]"));
+        // Oversized messages are capped to the same 300-char budget as streams.
+        let long = "x".repeat(5_000);
+        let capped = upstream_error_detail(format!("{{\"message\":\"{long}\"}}").as_bytes())
+            .expect("detail");
+        assert_eq!(capped.chars().count(), 300);
+        // Nothing usable: non-JSON, empty, or only unknown fields.
+        assert_eq!(upstream_error_detail(b"<html>502 Bad Gateway</html>"), None);
+        assert_eq!(
+            upstream_error_detail(br#"{"error":{"message":"  "}}"#),
+            None
+        );
+        assert_eq!(upstream_error_detail(br#"{"code":42}"#), None);
+        assert_eq!(upstream_error_detail(b""), None);
+    }
+
+    #[test]
+    fn classified_errors_without_detail_keep_their_plain_message() {
+        let error = classify_http_error(404, b"not json");
+        assert_eq!(error.message, "Provider 拒绝请求（HTTP 404）。");
+        let error = classify_http_error(401, br#"{"error":{"message":"Incorrect API key"}}"#);
+        assert_eq!(error.kind, ProviderErrorKind::Authentication);
+        assert_eq!(
+            error.message,
+            "Provider 鉴权失败（HTTP 401）：Incorrect API key。"
+        );
     }
 
     #[test]

@@ -11,10 +11,10 @@ internal static class CliTranslationExecutor
         foreach (var job in Active.Values.Where(job => job.ProfileId == profileId))
             try { job.Cancellation.Cancel(); } catch (ObjectDisposedException) { }
     }
-    public static ICliBackend CreateBackend(EngineExecutionKind kind, CliConnectionSettings connection) => kind switch
+    public static ICliBackend CreateBackend(EngineExecutionKind kind, CliConnectionSettings connection, string reasoningLevel = "auto") => kind switch
     {
-        EngineExecutionKind.CodexAppServer => new CodexAppServerBackend(connection),
-        EngineExecutionKind.OmpRpc => new OmpRpcBackend(connection),
+        EngineExecutionKind.CodexAppServer => new CodexAppServerBackend(connection, reasoningLevel),
+        EngineExecutionKind.OmpRpc => new OmpRpcBackend(connection, reasoningLevel),
         _ => throw new InvalidOperationException("无法识别本机工具连接。"),
     };
 
@@ -42,7 +42,8 @@ internal static class CliTranslationExecutor
                 if (!snapshot.ExecutionFacts.TextCapable) throw new InvalidOperationException("连接未配置完整，请重新连接并选择模型。");
                 var connection = snapshot.CliConnection;
                 backend = snapshot.ResolvedExecutionKind == EngineExecutionKind.ChatGptDirect
-                    ? new ChatGptDirectBackend(snapshot.DirectConnection!) : CreateBackend(snapshot.ResolvedExecutionKind, connection!);
+                    ? new ChatGptDirectBackend(snapshot.DirectConnection!, snapshot.ReasoningLevel)
+                    : CreateBackend(snapshot.ResolvedExecutionKind, connection!, snapshot.ReasoningLevel);
                 RequirePolicy(snapshot, enforceSavedState);
                 var settings = CoreBridge.GetSettings();
                 job = CoreBridge.PrepareTextJob(new(source, sourceLanguage, targetLanguage, Task: task,

@@ -47,7 +47,9 @@
 //! No level is ever silently compressed or downgraded: an unsupported
 //! combination is a `Configuration` error with an actionable message.
 
-use crate::provider::{ProviderError, ProviderErrorKind, glm_thinking_config};
+use crate::provider::{
+    ProviderError, ProviderErrorKind, glm_thinking_config, strip_known_model_prefix,
+};
 use popglot_domain::{ProviderSettings, ProviderType, ReasoningLevel};
 use serde_json::{Value, json};
 
@@ -233,7 +235,7 @@ enum OpenAiFamily {
 }
 
 fn openai_family(model: &str) -> OpenAiFamily {
-    let lower = model.to_ascii_lowercase();
+    let lower = strip_known_model_prefix(model).to_ascii_lowercase();
     let gpt_major = lower
         .strip_prefix("gpt-")
         .and_then(|rest| rest.split(['.', '-']).next())
@@ -269,7 +271,7 @@ fn is_o_series(lower: &str) -> bool {
 }
 
 fn openai_supports_none(model: &str) -> bool {
-    let lower = model.to_ascii_lowercase();
+    let lower = strip_known_model_prefix(model).to_ascii_lowercase();
     let Some(version) = lower.strip_prefix("gpt-").and_then(|v| v.split('-').next()) else {
         return false;
     };
@@ -439,7 +441,7 @@ enum ClaudeFamily {
 /// `claude-sonnet-4-5-…`, `claude-opus-4-1`, `claude-sonnet-5-…`,
 /// `claude-4.5`. Date-stamp segments (>= 100) are ignored.
 fn claude_version(model: &str) -> Option<(u32, u32)> {
-    let lower = model.to_ascii_lowercase();
+    let lower = strip_known_model_prefix(model).to_ascii_lowercase();
     let rest = lower.strip_prefix("claude-")?;
     let mut major: Option<u32> = None;
     for token in rest.split('-') {
@@ -561,7 +563,7 @@ enum GeminiFamily {
 }
 
 fn gemini_family(model: &str) -> GeminiFamily {
-    let lower = model.to_ascii_lowercase();
+    let lower = strip_known_model_prefix(model).to_ascii_lowercase();
     let Some(rest) = lower.strip_prefix("gemini-") else {
         return GeminiFamily::Unrecognized;
     };
@@ -1511,5 +1513,72 @@ mod tests {
         assert!(manual_budget(ReasoningLevel::Low) >= MIN_ANTHROPIC_THINKING_BUDGET);
         assert!(manual_budget(ReasoningLevel::Medium) >= MIN_ANTHROPIC_THINKING_BUDGET);
         assert!(manual_budget(ReasoningLevel::High) >= MIN_ANTHROPIC_THINKING_BUDGET);
+    }
+
+    #[test]
+    fn aggregator_model_prefixes_resolve_underlying_family() {
+        let mut body = openai_body();
+        apply_generation_policy(
+            &settings(
+                ProviderType::OpenAiCompatible,
+                "openai/gpt-5",
+                ReasoningLevel::Low,
+                0,
+            ),
+            "openai/gpt-5",
+            2_000,
+            &mut body,
+        )
+        .unwrap();
+        assert_eq!(body["reasoning_effort"], "low");
+        assert_eq!(body["max_completion_tokens"].as_u64(), Some(2_000));
+
+        let mut body = anthropic_body();
+        apply_generation_policy(
+            &settings(
+                ProviderType::AnthropicMessages,
+                "anthropic/claude-sonnet-4-5",
+                ReasoningLevel::Low,
+                9_000,
+            ),
+            "anthropic/claude-sonnet-4-5",
+            9_000,
+            &mut body,
+        )
+        .unwrap();
+        assert_eq!(body["thinking"]["type"], "enabled");
+
+        let mut body = gemini_body();
+        apply_generation_policy(
+            &settings(
+                ProviderType::GeminiGenerateContent,
+                "google/gemini-2.5-flash",
+                ReasoningLevel::Off,
+                0,
+            ),
+            "google/gemini-2.5-flash",
+            2_000,
+            &mut body,
+        )
+        .unwrap();
+        assert_eq!(
+            body["generationConfig"]["thinkingConfig"]["thinkingBudget"].as_u64(),
+            Some(0)
+        );
+
+        // Multi-byte UTF-8 model names longer than ASCII prefixes must never panic on slicing.
+        let mut body = openai_body();
+        let outcome = apply_generation_policy(
+            &settings(
+                ProviderType::OpenAiCompatible,
+                "中文自定义模型名称-v1",
+                ReasoningLevel::Auto,
+                0,
+            ),
+            "中文自定义模型名称-v1",
+            2_000,
+            &mut body,
+        );
+        assert!(outcome.is_ok());
     }
 }

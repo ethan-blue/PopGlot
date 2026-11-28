@@ -30,9 +30,86 @@ internal sealed record LibraryRow(
     /// newlines (OCR output, pasted paragraphs) which a plain TextBlock
     /// happily renders as multiple lines — flatten and trim them here.
     /// </summary>
-    public string TitleOneLine => OneLine(Title);
+    // Computed once: the virtualized list binds each of these twice (Text +
+    // ToolTip) and MarkdownPresenter.ToPlainText runs regexes per call, which
+    // used to repeat on every measure pass while scrolling.
+    private string? _titleOneLine;
+    private string? _detailOneLine;
 
-    public string DetailOneLine => OneLine(MarkdownPresenter.ToPlainText(Detail));
+    public string TitleOneLine => _titleOneLine ??= OneLine(Title);
+
+    public string EngineName => History?.EngineName ?? string.Empty;
+
+    public Visibility EngineBadgeVisibility => string.IsNullOrWhiteSpace(EngineName)
+        ? Visibility.Collapsed
+        : Visibility.Visible;
+
+    public string RowBadgeLabel => History is not null
+        ? (string.IsNullOrWhiteSpace(History.EngineName) ? History.SourceKind : History.EngineName)
+        : "生词";
+
+    public System.Windows.Media.Geometry RowIcon
+    {
+        get
+        {
+            var key = History is not null ? ResolveEngineIconKey(History.EngineName) : "IconBookmark";
+            return Application.Current?.TryFindResource(key) as System.Windows.Media.Geometry
+                ?? Application.Current?.TryFindResource("IconTranslate") as System.Windows.Media.Geometry
+                ?? System.Windows.Media.Geometry.Empty;
+        }
+    }
+
+    public string CompactPairLabel
+    {
+        get
+        {
+            var src = History?.SourceLanguage ?? Word?.SourceLanguage ?? "auto";
+            var tgt = History?.TargetLanguage ?? Word?.TargetLanguage ?? "zh-CN";
+            return $"{ShortLang(src)} → {ShortLang(tgt)}";
+        }
+    }
+
+    public string RowPrimaryActionLabel => "重开";
+
+    public string RowPrimaryActionTip => "载入工作台 (Enter)";
+
+    private static string ShortLang(string code) => code.ToLowerInvariant() switch
+    {
+        "auto" => "AUTO",
+        "zh-cn" or "zh" => "ZH",
+        "zh-tw" => "TW",
+        "en" or "en-us" or "en-gb" => "EN",
+        "ja" => "JA",
+        "ko" => "KO",
+        "fr" => "FR",
+        "de" => "DE",
+        "es" => "ES",
+        "ru" => "RU",
+        _ => code.Length > 4 ? code[..4].ToUpperInvariant() : code.ToUpperInvariant(),
+    };
+
+    private static string ResolveEngineIconKey(string? engineName)
+    {
+        if (string.IsNullOrWhiteSpace(engineName)) return "IconTranslate";
+        if (engineName.Contains("deepseek", StringComparison.OrdinalIgnoreCase)) return "IconBrandDeepSeek";
+        if (engineName.Contains("claude", StringComparison.OrdinalIgnoreCase)) return "IconBrandClaude";
+        if (engineName.Contains("gemini", StringComparison.OrdinalIgnoreCase)) return "IconBrandGemini";
+        if (engineName.Contains("openai", StringComparison.OrdinalIgnoreCase) || engineName.Contains("gpt", StringComparison.OrdinalIgnoreCase)) return "IconBrandOpenAi";
+        if (engineName.Contains("ollama", StringComparison.OrdinalIgnoreCase)) return "IconBrandOllama";
+        if (engineName.Contains("bing", StringComparison.OrdinalIgnoreCase)) return "IconRouteBing";
+        if (engineName.Contains("google", StringComparison.OrdinalIgnoreCase)) return "IconRouteGoogle";
+        if (engineName.Contains("youdao", StringComparison.OrdinalIgnoreCase) || engineName.Contains("有道", StringComparison.Ordinal)) return "IconRouteYoudao";
+        return "IconProvider";
+    }
+
+    // Inline emphasis/code markers are display syntax, not content: a list
+    // summary reads "bold detail", never "**bold** detail" or "`pkg`".
+    public string DetailOneLine => _detailOneLine ??= OneLine(StripInlineMarkdown(MarkdownPresenter.ToPlainText(Detail)));
+
+    private static string StripInlineMarkdown(string text) =>
+        text.Replace("**", string.Empty, StringComparison.Ordinal)
+            .Replace("__", string.Empty, StringComparison.Ordinal)
+            .Replace("`", string.Empty, StringComparison.Ordinal);
 
     private static string OneLine(string text)
     {
@@ -47,10 +124,20 @@ internal sealed record LibraryRow(
 
 public partial class LibrarySection : System.Windows.Controls.UserControl
 {
+    public static readonly DependencyProperty TabCountTextProperty = DependencyProperty.RegisterAttached(
+        "TabCountText",
+        typeof(string),
+        typeof(LibrarySection),
+        new PropertyMetadata(string.Empty));
+
+    public static string GetTabCountText(DependencyObject obj) => (string)obj.GetValue(TabCountTextProperty);
+    public static void SetTabCountText(DependencyObject obj, string value) => obj.SetValue(TabCountTextProperty, value);
+
     private enum LibraryMode
     {
         History,
         Vocabulary,
+        Glossary,
     }
 
     private HistoryStore _history = null!;
@@ -62,9 +149,10 @@ public partial class LibrarySection : System.Windows.Controls.UserControl
     private readonly ICollectionView _rowsView;
 
     private Guid? _undoTicketId;
+    private IReadOnlyList<GlossaryEntry>? _glossaryUndoItems;
+    private DateTime? _glossaryUndoExpiresUtc;
     private string? _exportPath;
-    private bool _narrowLibrary;
-    private bool _narrowShowDetail;
+    private bool _showLibraryDetail;
     private readonly System.Windows.Threading.DispatcherTimer _undoTimer;
     /// <summary>P03: the store revisions whose data the visible rows already
     /// reflect. A refresh whose revision matches rebuilds nothing — identical
@@ -90,12 +178,31 @@ public partial class LibrarySection : System.Windows.Controls.UserControl
             Interval = TimeSpan.FromSeconds(1),
         };
         _undoTimer.Tick += (_, _) => RefreshUndoBar();
+        // Typing in the search box re-filters the whole ICollectionView; do it
+        // after a short pause instead of on every keystroke (and never while an
+        // IME is still composing the current candidate).
+        _searchDebounce = new System.Windows.Threading.DispatcherTimer
+        {
+            Interval = TimeSpan.FromMilliseconds(150),
+        };
+        _searchDebounce.Tick += (_, _) =>
+        {
+            // An IME composition in progress keeps the filter waiting: the
+            // committed text raises one more TextChanged when it lands.
+            if (Ui.GetIsComposing(LibrarySearchBox))
+            {
+                return;
+            }
+            _searchDebounce.Stop();
+            ApplyFilter();
+        };
         _clearConfirm = ConfirmButton.Attach(ClearCurrentButton, "确认清空？", ClearCurrent);
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
         IsVisibleChanged += (_, _) => { if (IsVisible) RefreshHotkeyHints(); };
         RefreshHotkeyHints();
     }
+    private readonly System.Windows.Threading.DispatcherTimer _searchDebounce;
     private ConfirmButton _clearConfirm = null!;
 
     private void OnLoaded(object sender, RoutedEventArgs e)
@@ -103,11 +210,19 @@ public partial class LibrarySection : System.Windows.Controls.UserControl
         TtsService.SpeakingStateChanged += OnTtsSpeakingStateChanged;
         RefreshHotkeyHints();
         PaintSpeakButtonState(TtsService.IsSpeaking);
+        if (ModeGlossary?.IsChecked == true)
+        {
+            _mode = LibraryMode.Glossary;
+            SyncModeChrome();
+            ReloadGlossary();
+            ApplyFilter();
+        }
     }
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
         TtsService.SpeakingStateChanged -= OnTtsSpeakingStateChanged;
+        _searchDebounce.Stop();
     }
 
     private void OnTtsSpeakingStateChanged(object? sender, bool isSpeaking)
@@ -132,15 +247,29 @@ public partial class LibrarySection : System.Windows.Controls.UserControl
         CardSpeakIcon?.SetResourceReference(
             System.Windows.Shapes.Shape.FillProperty,
             isSpeaking ? "AccentBrush" : "TextSecondaryBrush");
+        CardSpeakSourceIcon?.SetResourceReference(
+            System.Windows.Shapes.Shape.FillProperty,
+            isSpeaking ? "AccentBrush" : "TextSecondaryBrush");
+        if (CardSpeakText is not null)
+        {
+            CardSpeakText.Text = isSpeaking ? "停止朗读" : "朗读译文";
+        }
         if (CardSpeakButton is not null)
         {
-            var action = isSpeaking ? "停止朗读" : "朗读";
+            var action = isSpeaking ? "停止朗读" : "朗读译文";
             CardSpeakButton.ToolTip = InterfaceKeys.SpeakHotkey.IsValid
                 ? $"{action} ({InterfaceKeys.SpeakHotkey.DisplayName})"
                 : action;
             System.Windows.Automation.AutomationProperties.SetName(
                 CardSpeakButton,
-                isSpeaking ? "停止朗读" : "朗读所选记录");
+                isSpeaking ? "停止朗读" : "朗读译文");
+        }
+        if (CardSpeakSourceButton is not null)
+        {
+            CardSpeakSourceButton.ToolTip = isSpeaking ? "停止朗读" : "朗读原文";
+            System.Windows.Automation.AutomationProperties.SetName(
+                CardSpeakSourceButton,
+                isSpeaking ? "停止朗读" : "朗读原文");
         }
     }
 
@@ -163,6 +292,20 @@ public partial class LibrarySection : System.Windows.Controls.UserControl
     {
         _history = history;
         _vocabulary = vocabulary;
+        _allHistory = history.Load();
+        if (vocabulary is not null)
+        {
+            _allVocabulary = vocabulary.GetAll();
+        }
+        ReloadGlossary();
+        RefreshTabCounts();
+    }
+
+    internal void RefreshTabCounts()
+    {
+        if (ModeHistory is not null) SetTabCountText(ModeHistory, _allHistory.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        if (ModeVocabulary is not null) SetTabCountText(ModeVocabulary, _allVocabulary.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        if (ModeGlossary is not null) SetTabCountText(ModeGlossary, _allGlossary.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
     }
 
     // ================= Loading =================
@@ -215,6 +358,7 @@ public partial class LibrarySection : System.Windows.Controls.UserControl
             {
                 _allHistory = _history.Load();
                 _historyRevisionApplied = revision;
+                RefreshTabCounts();
                 if (_mode == LibraryMode.History)
                 {
                     SyncCurrentRows();
@@ -250,6 +394,7 @@ public partial class LibrarySection : System.Windows.Controls.UserControl
             {
                 _allVocabulary = _vocabulary.GetAll();
                 _vocabularyRevisionApplied = revision;
+                RefreshTabCounts();
                 if (_mode == LibraryMode.Vocabulary)
                 {
                     SyncCurrentRows();
@@ -286,23 +431,81 @@ public partial class LibrarySection : System.Windows.Controls.UserControl
     private void Mode_Checked(object sender, RoutedEventArgs e)
     {
         _clearConfirm?.Disarm();
-        if (!IsLoaded)
+        if (_rowsView is null || _clearConfirm is null || !IsInitialized)
         {
             return;
         }
-        _mode = ModeVocabulary.IsChecked == true ? LibraryMode.Vocabulary : LibraryMode.History;
+        _mode = ModeGlossary?.IsChecked == true
+            ? LibraryMode.Glossary
+            : ModeVocabulary.IsChecked == true
+                ? LibraryMode.Vocabulary
+                : LibraryMode.History;
+        SyncModeChrome();
         RefreshUndoBar();
+        if (_mode == LibraryMode.Glossary)
+        {
+            ReloadGlossary();
+            ApplyFilter();
+            return;
+        }
         if (_mode == LibraryMode.Vocabulary)
         {
-            ReloadVocabulary();
+            if (_vocabulary is not null)
+            {
+                ReloadVocabulary();
+            }
         }
-        else
+        else if (_history is not null)
         {
             ReloadHistory();
         }
         SyncCurrentRows();
         ApplyFilter();
         SelectLatestRowOrNothing();
+    }
+
+    private void SyncModeChrome()
+    {
+        var isGlossary = _mode == LibraryMode.Glossary;
+        if (LibrarySplitGrid is not null)
+        {
+            LibrarySplitGrid.Visibility = isGlossary ? Visibility.Collapsed : Visibility.Visible;
+        }
+        if (GlossarySurface is not null)
+        {
+            GlossarySurface.Visibility = isGlossary ? Visibility.Visible : Visibility.Collapsed;
+        }
+        if (ImportGlossaryButton is not null)
+        {
+            ImportGlossaryButton.Visibility = isGlossary ? Visibility.Visible : Visibility.Collapsed;
+        }
+        if (GlossaryImportBar is not null && !isGlossary)
+        {
+            GlossaryImportBar.Visibility = Visibility.Collapsed;
+        }
+        if (RetryVocabularyButton is not null && isGlossary)
+        {
+            RetryVocabularyButton.Visibility = Visibility.Collapsed;
+        }
+        if (LibrarySearchBox is not null)
+        {
+            Ui.SetPlaceholder(LibrarySearchBox, isGlossary ? "搜索术语原文或译法…" : "筛选词条、释义或译文…");
+        }
+        if (ListHeaderCol1 is not null && ListHeaderCol2 is not null && ListHeaderCol3 is not null)
+        {
+            if (_mode == LibraryMode.Vocabulary)
+            {
+                ListHeaderCol1.Text = "来源";
+                ListHeaderCol2.Text = "词条";
+                ListHeaderCol3.Text = "核心释义";
+            }
+            else
+            {
+                ListHeaderCol1.Text = "引擎";
+                ListHeaderCol2.Text = "原文";
+                ListHeaderCol3.Text = "译文";
+            }
+        }
     }
 
     private void SyncCurrentRows()
@@ -358,6 +561,11 @@ public partial class LibrarySection : System.Windows.Controls.UserControl
 
     private void ApplyFilter()
     {
+        if (_mode == LibraryMode.Glossary)
+        {
+            ApplyGlossaryFilter();
+            return;
+        }
         _rowsView.Refresh();
         var query = LibrarySearchBox?.Text?.Trim() ?? string.Empty;
         var visibleCount = _rowsView.Cast<LibraryRow>().Count();
@@ -410,7 +618,11 @@ public partial class LibrarySection : System.Windows.Controls.UserControl
         }
     }
 
-    private void LibrarySearch_TextChanged(object sender, TextChangedEventArgs e) => ApplyFilter();
+    private void LibrarySearch_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        _searchDebounce.Stop();
+        _searchDebounce.Start();
+    }
 
     // ================= Detail pane =================
 
@@ -420,16 +632,12 @@ public partial class LibrarySection : System.Windows.Controls.UserControl
     {
         if (SelectedRow() is { } row)
         {
-            if (_narrowLibrary)
-            {
-                _narrowShowDetail = true;
-            }
             ShowDetail(row);
             ApplyLibraryLayout();
         }
         else
         {
-            _narrowShowDetail = false;
+            _showLibraryDetail = false;
             DetailPlaceholder.Visibility = Visibility.Visible;
             DetailScroll.Visibility = Visibility.Collapsed;
             ApplyLibraryLayout();
@@ -444,6 +652,9 @@ public partial class LibrarySection : System.Windows.Controls.UserControl
 
         DetailKind.Text = $"{row.Kind} · {row.FullTimestamp}";
         DetailLanguagePair.Text = row.LanguagePair;
+        DetailEngineText.Text = row.EngineName;
+        DetailEngineDivider.Visibility = row.EngineBadgeVisibility;
+        DetailEngineRow.Visibility = row.EngineBadgeVisibility;
         DetailSource.Text = row.Source;
         try
         {
@@ -468,7 +679,12 @@ public partial class LibrarySection : System.Windows.Controls.UserControl
 
     private void LibraryList_KeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key == Key.Enter)
+        if (e.Key == Key.Space && Keyboard.Modifiers == ModifierKeys.None)
+        {
+            e.Handled = true;
+            ShowLibraryDetails_Click(sender, e);
+        }
+        else if (e.Key == Key.Enter)
         {
             e.Handled = true;
             if (SelectedRow() is { } row)
@@ -504,6 +720,10 @@ public partial class LibrarySection : System.Windows.Controls.UserControl
 
     internal bool HandleSectionShortcut(System.Windows.Input.Key key, ModifierKeys modifiers)
     {
+        if (_mode == LibraryMode.Glossary)
+        {
+            return false;
+        }
         if (key == System.Windows.Input.Key.C && (modifiers & (ModifierKeys.Control | ModifierKeys.Shift)) == (ModifierKeys.Control | ModifierKeys.Shift))
         {
             CardCopy_Click(this, new RoutedEventArgs());
@@ -518,6 +738,21 @@ public partial class LibrarySection : System.Windows.Controls.UserControl
     }
     // ================= Detail actions =================
 
+    private void CardSpeakSource_Click(object sender, RoutedEventArgs e)
+    {
+        if (TtsService.IsSpeaking)
+        {
+            TtsService.Stop();
+            return;
+        }
+        if (SelectedRow() is { } row)
+        {
+            TtsService.Speak(
+                row.Source,
+                row.History?.SourceLanguage ?? row.Word?.SourceLanguage ?? "auto");
+        }
+    }
+
     private void CardSpeak_Click(object sender, RoutedEventArgs e)
     {
         if (TtsService.IsSpeaking)
@@ -528,10 +763,8 @@ public partial class LibrarySection : System.Windows.Controls.UserControl
         if (SelectedRow() is { } row)
         {
             TtsService.Speak(
-                _mode == LibraryMode.Vocabulary ? row.Source : MarkdownPresenter.ToPlainText(row.Translation),
-                _mode == LibraryMode.Vocabulary
-                    ? row.Word?.SourceLanguage ?? "auto"
-                    : row.History?.TargetLanguage ?? "zh-CN");
+                MarkdownPresenter.ToPlainText(row.Translation),
+                row.History?.TargetLanguage ?? row.Word?.TargetLanguage ?? "zh-CN");
         }
     }
 
@@ -601,6 +834,26 @@ public partial class LibrarySection : System.Windows.Controls.UserControl
     {
         if (SelectedRow() is { } row)
         {
+            DeleteRowNow(row);
+        }
+    }
+
+    private void RowPrimaryAction_Click(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (sender is System.Windows.Controls.Button { Tag: LibraryRow row })
+        {
+            LibraryListBox.SelectedItem = row;
+            LoadRow(row);
+        }
+    }
+
+    private void RowDeleteAction_Click(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (sender is System.Windows.Controls.Button { Tag: LibraryRow row })
+        {
+            LibraryListBox.SelectedItem = row;
             DeleteRowNow(row);
         }
     }
@@ -688,7 +941,12 @@ public partial class LibrarySection : System.Windows.Controls.UserControl
     private void ExportMenuButton_Click(object sender, RoutedEventArgs e)
     {
         var menu = new System.Windows.Controls.ContextMenu();
-        if (_mode == LibraryMode.History)
+        if (_mode == LibraryMode.Glossary)
+        {
+            menu.Items.Add(MakeMenuItem("导出为 CSV", (_, _) => ExportGlossary("csv")));
+            menu.Items.Add(MakeMenuItem("导出为 JSON", (_, _) => ExportGlossary("json")));
+        }
+        else if (_mode == LibraryMode.History)
         {
             menu.Items.Add(MakeMenuItem("导出为 CSV", (_, _) => ExportHistory("csv")));
             menu.Items.Add(MakeMenuItem("导出为 Markdown", (_, _) => ExportHistory("md")));
@@ -767,6 +1025,11 @@ public partial class LibrarySection : System.Windows.Controls.UserControl
 
     private void ClearCurrent()
     {
+        if (_mode == LibraryMode.Glossary)
+        {
+            ClearGlossaryEntries();
+            return;
+        }
         if (_mode == LibraryMode.History)
         {
             if (!_history.TryClear(out var removed))
@@ -818,6 +1081,30 @@ public partial class LibrarySection : System.Windows.Controls.UserControl
             return;
         }
 
+        if (_mode == LibraryMode.Glossary)
+        {
+            if (_glossaryUndoItems is { Count: > 0 } &&
+                _glossaryUndoExpiresUtc is { } expires &&
+                DateTime.UtcNow <= expires)
+            {
+                LibraryUndoText.Text = _glossaryUndoItems.Count == 1
+                    ? "已删除 1 条术语。"
+                    : $"已清空 {_glossaryUndoItems.Count} 条术语。";
+                LibraryUndoBar.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                _glossaryUndoItems = null;
+                _glossaryUndoExpiresUtc = null;
+                LibraryUndoBar.Visibility = Visibility.Collapsed;
+                if (_undoTicketId is null)
+                {
+                    _undoTimer.Stop();
+                }
+            }
+            return;
+        }
+
         var current = _undoTicketId is { } id
             ? LibraryUndoJournal.Current(DateTime.UtcNow)
             : null;
@@ -828,7 +1115,10 @@ public partial class LibrarySection : System.Windows.Controls.UserControl
         {
             _undoTicketId = null;
             LibraryUndoBar.Visibility = Visibility.Collapsed;
-            _undoTimer.Stop();
+            if (_glossaryUndoItems is null)
+            {
+                _undoTimer.Stop();
+            }
         }
         else if (foreignMode)
         {
@@ -842,6 +1132,11 @@ public partial class LibrarySection : System.Windows.Controls.UserControl
 
     private void LibraryUndo_Click(object sender, RoutedEventArgs e)
     {
+        if (_mode == LibraryMode.Glossary)
+        {
+            UndoGlossaryEntries();
+            return;
+        }
         if (_undoTicketId is not { } id)
         {
             RefreshUndoBar();
@@ -913,18 +1208,24 @@ public partial class LibrarySection : System.Windows.Controls.UserControl
 
     private void LibraryBack_Click(object sender, RoutedEventArgs e)
     {
-        _narrowShowDetail = false;
+        _showLibraryDetail = false;
         ApplyLibraryLayout();
         if (LibraryListBox.SelectedItem is not null)
         {
             LibraryListBox.ScrollIntoView(LibraryListBox.SelectedItem);
         }
+        LibraryListBox.Focus();
     }
 
-    /// <summary>
-    /// Wide windows keep the 320 DIP list. Narrow windows show either the list
-    /// or the detail, with a way back that keeps the selection.
-    /// </summary>
+    private void ShowLibraryDetails_Click(object sender, RoutedEventArgs e)
+    {
+        if (SelectedRow() is null) return;
+        _showLibraryDetail = true;
+        ApplyLibraryLayout();
+        LibraryBackButton.Focus();
+    }
+
+    /// <summary>The table fills the workspace until its selected row is opened for reading.</summary>
     private void ApplyLibraryLayout()
     {
         if (LibrarySplitGrid is null || ListColumn is null || DetailColumn is null)
@@ -938,31 +1239,12 @@ public partial class LibrarySection : System.Windows.Controls.UserControl
             return;
         }
 
-        var card = TryFindResource("CardRadius") as CornerRadius? ?? new CornerRadius(10);
-        var r = Math.Max(0, card.TopLeft - 1);
-
-        _narrowLibrary = width < 560;
-        if (!_narrowLibrary)
-        {
-            _narrowShowDetail = false;
-            ListPane.Visibility = Visibility.Visible;
-            DetailPane.Visibility = Visibility.Visible;
-            LibrarySplitter.Visibility = Visibility.Visible;
-            LibraryBackButton.Visibility = Visibility.Collapsed;
-            ListColumn.Width = new GridLength(320);
-            ListColumn.MinWidth = 220;
-            SplitterColumn.Width = new GridLength(8);
-            DetailColumn.Width = new GridLength(1, GridUnitType.Star);
-            MasterSummaryBorder.CornerRadius = new CornerRadius(0, 0, 0, r);
-            DetailPane.CornerRadius = new CornerRadius(0, r, r, 0);
-            DetailFooterBorder.CornerRadius = new CornerRadius(0, 0, r, 0);
-            return;
-        }
+        const double r = 5;
 
         LibrarySplitter.Visibility = Visibility.Collapsed;
         SplitterColumn.Width = new GridLength(0);
         ListColumn.MinWidth = 0;
-        if (_narrowShowDetail && LibraryListBox.SelectedItem is not null)
+        if (_showLibraryDetail && LibraryListBox.SelectedItem is not null)
         {
             ListPane.Visibility = Visibility.Collapsed;
             DetailPane.Visibility = Visibility.Visible;

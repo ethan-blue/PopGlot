@@ -84,27 +84,48 @@ public partial class ServicesSection
         _catalogOperation?.Cancel();
         ShowEditorForm(addMode: false);
         _isAdding = adding;
-        PresetsPanel.Visibility = ConfigFormPanel.Visibility = Visibility.Collapsed;
+        ConfigFormPanel.Visibility = Visibility.Collapsed;
         CliConnectionsPanel.Visibility = Visibility.Visible;
         CliToolConnectionPanel.Visibility = direct ? Visibility.Collapsed : Visibility.Visible;
         ChatGptConnectionPanel.Visibility = direct ? Visibility.Visible : Visibility.Collapsed;
         CliActionRow.Visibility = ChatGptActionRow.Visibility = adding ? Visibility.Visible : Visibility.Collapsed;
-        ChooseAnotherProviderButton.Visibility = adding ? Visibility.Visible : Visibility.Collapsed;
+        CliSaveButton.Visibility = CliSaveUseButton.Visibility = Visibility.Visible;
+        ChatGptSaveButton.Visibility = ChatGptSaveUseButton.Visibility = Visibility.Visible;
+        if (CliEditTestButton is not null)
+        {
+            CliEditTestButton.Visibility = adding ? Visibility.Collapsed : Visibility.Visible;
+        }
+        if (ChatGptEditTestButton is not null)
+        {
+            ChatGptEditTestButton.Visibility = adding ? Visibility.Collapsed : Visibility.Visible;
+        }
+        ChooseAnotherProviderButton.Visibility = Visibility.Collapsed;
         HideDraftGuard();
         EditorActionBar.Visibility = adding ? Visibility.Collapsed : Visibility.Visible;
         if (TestAndSaveButton is not null)
         {
             TestAndSaveButton.Visibility = Visibility.Collapsed;
         }
+        if (SaveAndUseServiceButton is not null)
+        {
+            SaveAndUseServiceButton.Visibility = Visibility.Collapsed;
+        }
+        if (SaveServiceButton is not null && TryFindResource("CompactPrimaryBtn") is Style primaryStyle)
+        {
+            SaveServiceButton.Style = primaryStyle;
+        }
         UpdateSaveButtonLabel();
+        UpdateSplitInspectorHeaders();
         EditorScroll.ScrollToTop();
         UpdateCliButtons();
     }
 
     private void SetCliSourceIdentity(CliToolRow row)
     {
-        ConnectionSourceTitle.Text = row.ToolId == CliDiscovery.CodexToolId ? "Codex" : "OMP";
-        ConnectionSourceDetail.Text = "使用工具管理的账号与额度。连接后选择模型。";
+        var isCodex = row.ToolId == CliDiscovery.CodexToolId;
+        ConnectionSourceTitle.Text = isCodex ? "Codex" : "OMP";
+        ApplyBadgeVisual(ConnectionSourceBadge, ConnectionSourceIcon, ResolveBrandVisual(isCodex ? "codex" : "omp"));
+        ConnectionSourceDetail.Text = "使用工具托管账号，连接后选择模型";
         ConnectionSourceDetail.ToolTip = "内容发送到工具配置的提供方。PopGlot 不导入工具的 OAuth token，不继承工程历史、rules 或 tools；请求可用性需显式测试确认。";
         CliSelectedPathText.Text = row.EntryPath;
         CliSelectedPathText.ToolTip = row.EntryPath;
@@ -113,7 +134,6 @@ public partial class ServicesSection
     private async void DetectCliTools_Click(object sender, RoutedEventArgs e)
     {
         if (_cliOperation is not null) return;
-        if (PresetsPanel.Visibility != Visibility.Visible) return;
         using var operation = new CancellationTokenSource();
         _cliOperation = _cliScanOperation = operation;
         CliDetectStatusText.Text = "正在检测本机工具入口…";
@@ -322,7 +342,7 @@ public partial class ServicesSection
         catch (Exception ex)
         {
             if (ex is ProfileActivationException activation)
-            { _cliProfileId = activation.ProfileId; RefreshProfilesList(); EditorEmpty.Visibility = Visibility.Collapsed; ProfileChanged?.Invoke(); }
+            { _cliProfileId = activation.ProfileId; RefreshProfilesList(); RefreshActiveSummaryPill(); UpdateSplitInspectorHeaders(); EditorEmpty.Visibility = Visibility.Collapsed; ProfileChanged?.Invoke(); }
             if (ReferenceEquals(_cliOperation, operation)) CliConnectionStatus.Text = CliFailureText(ex);
             return false;
         }
@@ -343,7 +363,7 @@ public partial class ServicesSection
         {
             if (profileId is { } id) await Task.Run(() => ProfileManager.DisableCliProfile(id));
             _cliConnection = null; _cliTestedModel = null; _cliTestedAt = null; CliModelCombo.ItemsSource = null;
-            RefreshProfilesList(); EditorEmpty.Visibility = Visibility.Collapsed; ProfileChanged?.Invoke();
+            RefreshProfilesList(); RefreshActiveSummaryPill(); UpdateSplitInspectorHeaders(); EditorEmpty.Visibility = Visibility.Collapsed; ProfileChanged?.Invoke();
             if (!ReferenceEquals(_cliOperation, operation)) return;
             CliConnectionStatus.Text = "已断开 PopGlot 的连接。工具自己的登录保留。";
             ClearEditorDirty();
@@ -377,6 +397,10 @@ public partial class ServicesSection
         DetectCliToolsButton.IsEnabled = CliToolsListBox.IsEnabled = CliModelCombo.IsEnabled = !busy;
         CancelCliDetectButton.Visibility = ReferenceEquals(_cliScanOperation, _cliOperation) && busy ? Visibility.Visible : Visibility.Collapsed;
         CliTestButton.IsEnabled = CliSaveButton.IsEnabled = CliSaveUseButton.IsEnabled = ready && !busy;
+        if (CliEditTestButton is not null)
+        {
+            CliEditTestButton.IsEnabled = ready && !busy;
+        }
         CliDisconnectButton.IsEnabled = !busy && (_cliConnection is not null || _cliProfileId is not null);
         CliCancelButton.Visibility = busy && !_cliCommitInProgress ? Visibility.Visible : Visibility.Collapsed;
         BackToListHeaderButton.IsEnabled = !_cliCommitInProgress && !_saveInProgress;
@@ -389,5 +413,26 @@ public partial class ServicesSection
     private static string CliFailureText(Exception ex) => GitHubIssueReporter.SafeError(ex);
 
     /// <summary>来源目录的 OMP/Codex 预设：展开既有检测卡并触发同一次检测。</summary>
-    private void CliPreset_Click(object sender, RoutedEventArgs e) => DetectCliTools_Click(sender, e);
+    private void CliPreset_Click(object sender, RoutedEventArgs e)
+    {
+        if (HasBlockingDraft)
+        {
+            BeginDraftGuard("切换本机工具前请先处理当前草稿。", () => OpenCliPreset((sender as Button)?.Tag as string));
+            return;
+        }
+        OpenCliPreset((sender as Button)?.Tag as string);
+    }
+
+    private void OpenCliPreset(string? toolTag)
+    {
+        if (CliConnectionsPanel.Visibility != Visibility.Visible || CliToolConnectionPanel.Visibility != Visibility.Visible)
+        {
+            ShowConnectionEditor(direct: false, adding: true);
+            ConnectionSourceTitle.Text = string.Equals(toolTag, "codex", StringComparison.OrdinalIgnoreCase) ? "Codex" : "oh-my-pi";
+            ApplyBadgeVisual(ConnectionSourceBadge, ConnectionSourceIcon, ResolveBrandVisual(string.Equals(toolTag, "codex", StringComparison.OrdinalIgnoreCase) ? "codex" : "omp"));
+            ConnectionSourceDetail.Text = "使用本机 CLI 工具托管账号，检测并连接后选择模型";
+            ClearEditorDirty();
+        }
+        DetectCliTools_Click(this, new RoutedEventArgs());
+    }
 }

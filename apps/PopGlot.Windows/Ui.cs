@@ -151,13 +151,37 @@ internal static class Ui
     public static void SetQuietTextSurface(DependencyObject element, bool value) =>
         element.SetValue(QuietTextSurfaceProperty, value);
 
-    /// <summary>Glyph shown ahead of a navigation item's label.</summary>
+    /// <summary>
+    /// Glyph shown ahead of a button's or navigation item's label. The unset
+    /// value is the shared <see cref="Geometry.Empty"/> sentinel rather than
+    /// null: templates collapse the glyph box with a DataTrigger on this exact
+    /// instance, which is reliable where a Value="{x:Null}" trigger is not
+    /// (measured: a null-valued DataTrigger fires even for non-null sources).
+    /// </summary>
     public static readonly DependencyProperty IconProperty =
         DependencyProperty.RegisterAttached(
             "Icon",
             typeof(Geometry),
             typeof(Ui),
-            new FrameworkPropertyMetadata(default(Geometry)));
+            new FrameworkPropertyMetadata(
+                default(Geometry),
+                (element, args) => element.SetValue(HasIconProperty, args.NewValue is Geometry)));
+
+    /// <summary>
+    /// Mirrors <see cref="IconProperty"/> as a plain bool so templates can use an
+    /// ordinary property Trigger ("no icon → collapse the glyph box"). A
+    /// DataTrigger on the geometry itself is not reliable: a Value="{x:Null}"
+    /// trigger fires for non-null sources and a shared-Freezable sentinel does not
+    /// compare equal (both measured on .NET 10 WPF).
+    /// </summary>
+    public static readonly DependencyProperty HasIconProperty =
+        DependencyProperty.RegisterAttached(
+            "HasIcon",
+            typeof(bool),
+            typeof(Ui),
+            new FrameworkPropertyMetadata(false));
+
+    public static bool GetHasIcon(DependencyObject element) => (bool)element.GetValue(HasIconProperty);
 
     public static Geometry? GetIcon(DependencyObject element) =>
         (Geometry?)element.GetValue(IconProperty);
@@ -171,7 +195,7 @@ internal static class Ui
             "IconSize",
             typeof(double),
             typeof(Ui),
-            new FrameworkPropertyMetadata(14.0));
+            new FrameworkPropertyMetadata(13.0));
 
     public static double GetIconSize(DependencyObject element) =>
         (double)element.GetValue(IconSizeProperty);

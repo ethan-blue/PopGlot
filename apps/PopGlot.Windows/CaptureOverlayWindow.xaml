@@ -1,7 +1,7 @@
 <Window x:Class="PopGlot.Windows.CaptureOverlayWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+        WindowStyle="None" Background="Black"
         Topmost="True" ShowInTaskbar="False" ResizeMode="NoResize"
         WindowStartupLocation="Manual" Cursor="Cross" Focusable="True"
         UseLayoutRounding="True" SnapsToDevicePixels="True">
@@ -23,7 +23,7 @@
              stay frozen under the dim scrim while selecting. -->
         <Image x:Name="FrozenDesktopImage" Canvas.Left="0" Canvas.Top="0"
                Stretch="Fill" IsHitTestVisible="False" Visibility="Collapsed"
-               RenderOptions.BitmapScalingMode="HighQuality"
+               RenderOptions.BitmapScalingMode="LowQuality"
                SnapsToDevicePixels="True" UseLayoutRounding="True"
                Width="{Binding ActualWidth, ElementName=SelectionCanvas}"
                Height="{Binding ActualHeight, ElementName=SelectionCanvas}" />
@@ -90,9 +90,6 @@
         <!-- Integrated Size & Mode HUD -->
         <Border x:Name="SizeBadge" Visibility="Collapsed" Padding="8,4" CornerRadius="{StaticResource ControlRadius}"
                 Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource AccentBorderBrush}" BorderThickness="1">
-            <Border.Effect>
-                <DropShadowEffect BlurRadius="12" ShadowDepth="2" Opacity="0.30" Color="{DynamicResource ShadowColor}" />
-            </Border.Effect>
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                 <TextBlock x:Name="SizeText" Foreground="{DynamicResource TextPrimaryBrush}"
                            FontFamily="{StaticResource MonoFontFamily}" FontSize="12" VerticalAlignment="Center" />
@@ -107,9 +104,6 @@
         <!-- Instruction chip, centred on the monitor under the cursor. -->
         <Border x:Name="HintChip" Padding="12,8" CornerRadius="{StaticResource FloatingRadius}"
                 Background="{DynamicResource SurfaceRaisedBrush}" BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1">
-            <Border.Effect>
-                <DropShadowEffect BlurRadius="20" ShadowDepth="4" Opacity="0.35" Color="{DynamicResource ShadowColor}" />
-            </Border.Effect>
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                 <Ellipse x:Name="HintDot" Width="7" Height="7" VerticalAlignment="Center"
                          Fill="{DynamicResource AccentBrush}" Margin="0,0,9,0" />
@@ -154,9 +148,6 @@
              are never visible at the same time (chip swaps at drag start). -->
         <Border x:Name="DragHintChip" Visibility="Collapsed" Padding="12,8" CornerRadius="{StaticResource FloatingRadius}"
                 Background="{DynamicResource SurfaceRaisedBrush}" BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1">
-            <Border.Effect>
-                <DropShadowEffect BlurRadius="20" ShadowDepth="4" Opacity="0.35" Color="{DynamicResource ShadowColor}" />
-            </Border.Effect>
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                 <Ellipse x:Name="DragHintDot" Width="7" Height="7" VerticalAlignment="Center"
                          Fill="{DynamicResource AccentBrush}" Margin="0,0,9,0" />

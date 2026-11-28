@@ -8,11 +8,13 @@ internal sealed class CodexAppServerBackend : ICliBackend
 {
     private readonly CliRuntimeHost _host;
     private readonly CliConnectionSettings _connection;
+    private readonly string _reasoningLevel;
     private JsonLineTransport? _transport;
     private readonly Dictionary<string, object?> _threadConfig = new();
-    public CodexAppServerBackend(CliConnectionSettings connection)
+    public CodexAppServerBackend(CliConnectionSettings connection, string reasoningLevel = "auto")
     {
         _connection = connection;
+        _reasoningLevel = reasoningLevel;
         _host = new(CliDiscovery.CodexToolId, EngineExecutionKind.CodexAppServer, connection);
     }
     public long SpawnCount => _host.SpawnCount;
@@ -101,10 +103,17 @@ internal sealed class CodexAppServerBackend : ICliBackend
         CliLauncher.RequirePolicy(EngineExecutionKind.CodexAppServer, _connection);
         _host.RecordPromptSubmission();
         promptSubmitted?.Invoke();
+        var effort = ServiceDraftCoordinator.NormalizeReasoningLevel(_reasoningLevel) switch
+        {
+            "off" => "minimal",
+            "medium" => "medium",
+            "high" => "high",
+            _ => "low",
+        };
         var turn = await RequestAsync(transport, "turn/start", new
         {
             threadId, input = new[] { new { type = "text", text = payload, text_elements = Array.Empty<object>() } },
-            effort = "low",
+            effort,
         }, ct).ConfigureAwait(false);
         var turnId = turn.GetProperty("turn").GetProperty("id").GetString();
         var received = new HashSet<string>();

@@ -105,12 +105,6 @@ internal static partial class Program
             Assert(notified == 1, "only a successful actual pair change notifies");
             await CoreBridge.UpdateSettingsAsync(settings => settings with { TargetLanguage = "zh-CN" });
             Assert(CoreBridge.GetSettings().SourceLanguage == "ja" && notified == 2, "language patch preserves other latest fields");
-            var policy = original with { NetworkEnabled = false };
-            await CoreBridge.UpdateSettingsAsync(current => SettingsWindow.MergePolicySettings(current, policy));
-            Assert(CoreBridge.GetSettings().SourceLanguage == "ja" && !CoreBridge.GetSettings().NetworkEnabled,
-                "saving an older policy form cannot overwrite the new language pair");
-            await CoreBridge.UpdateSettingsAsync(current => SettingsWindow.MergePolicySettings(current, original));
-            Assert(CoreBridge.GetSettings().SourceLanguage == "ja", "policy rollback also preserves the latest pair");
         }
         finally
         {

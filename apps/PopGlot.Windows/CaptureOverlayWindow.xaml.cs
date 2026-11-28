@@ -42,6 +42,7 @@ public partial class CaptureOverlayWindow : Window
     private double _workLocalWidth;
     private double _workLocalHeight;
     private int _dpiGeneration;
+    private DpiScale _cachedScale = new(1, 1);
     private FrozenDesktopSnapshot? _frozenSnapshot;
     private readonly DispatcherTimer _tinySelectionTimer;
 
@@ -57,6 +58,13 @@ public partial class CaptureOverlayWindow : Window
         {
             FrozenDesktopImage.Source = preview;
             FrozenDesktopImage.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            // Fallback when desktop snapshot is unavailable: transparent layered window
+            // must be configured before the HWND is created on Show().
+            AllowsTransparency = true;
+            Background = System.Windows.Media.Brushes.Transparent;
         }
         // 选区过小的提醒只强调一小段时间，然后自动恢复常规尺寸徽标。
         _tinySelectionTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1.6) };
@@ -128,6 +136,8 @@ public partial class CaptureOverlayWindow : Window
         // Width/Height in WPF units instead leaves gaps on mixed-DPI setups.
         var bounds = ScreenGeometry.VirtualScreenPixels();
         ScreenGeometry.ResizeToPixels(this, bounds);
+        var scale = ScreenGeometry.ScaleOf(this);
+        _cachedScale = new DpiScale(scale.X, scale.Y);
     }
 
     /// <summary>
@@ -142,6 +152,7 @@ public partial class CaptureOverlayWindow : Window
     protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
     {
         base.OnDpiChanged(oldDpi, newDpi);
+        _cachedScale = newDpi;
         if (_closing || _completed)
         {
             return;
@@ -154,6 +165,8 @@ public partial class CaptureOverlayWindow : Window
                 return;
             }
             ScreenGeometry.ResizeToPixels(this, ScreenGeometry.VirtualScreenPixels());
+            var scale = ScreenGeometry.ScaleOf(this);
+            _cachedScale = new DpiScale(scale.X, scale.Y);
             UpdatePreviousRegionOutline();
             if (_dragStart is null)
             {
@@ -170,6 +183,8 @@ public partial class CaptureOverlayWindow : Window
         Activate();
         Focus();
         Keyboard.Focus(this);
+        var scale = ScreenGeometry.ScaleOf(this);
+        _cachedScale = new DpiScale(scale.X, scale.Y);
         PositionHintNearCursor();
         UpdatePreviousRegionOutline();
         UpdateCrosshair(Mouse.GetPosition(this));
@@ -202,11 +217,13 @@ public partial class CaptureOverlayWindow : Window
     {
         base.OnMouseMove(e);
         var position = e.GetPosition(this);
-        UpdateCrosshair(position);
-        if (_dragStart is not null && e.LeftButton == MouseButtonState.Pressed)
+        if (_dragStart is null)
+        {
+            UpdateCrosshair(position);
+        }
+        else if (e.LeftButton == MouseButtonState.Pressed)
         {
             UpdateSelection(position);
-            UpdateDragHint();
         }
     }
 
@@ -400,9 +417,9 @@ public partial class CaptureOverlayWindow : Window
         // the primary source of marquee lag.
         var now = Stopwatch.GetTimestamp();
         var elapsed = Stopwatch.GetElapsedTime(_lastBadgeUpdate, now);
-        var scale = ScreenGeometry.ScaleOf(this);
-        var pixelWidth = (int)Math.Round(rect.Width * scale.X);
-        var pixelHeight = (int)Math.Round(rect.Height * scale.Y);
+        var scale = _cachedScale;
+        var pixelWidth = (int)Math.Round(rect.Width * scale.DpiScaleX);
+        var pixelHeight = (int)Math.Round(rect.Height * scale.DpiScaleY);
         if (_lastBadgeUpdate == 0 || elapsed >= TimeSpan.FromMilliseconds(16))
         {
             _lastBadgeUpdate = now;
@@ -605,12 +622,12 @@ public partial class CaptureOverlayWindow : Window
     private void PositionHintNearCursor()
     {
         var work = ScreenGeometry.WorkAreaForPixel(ScreenGeometry.CursorPixels());
-        var scale = ScreenGeometry.ScaleOf(this);
+        var scale = _cachedScale;
         // Convert the monitor's work area into this window's coordinate space.
         var origin = PointFromScreen(new Point(work.Left, work.Top));
         _workOrigin = origin;
-        _workLocalWidth = work.Width / scale.X;
-        _workLocalHeight = work.Height / scale.Y;
+        _workLocalWidth = work.Width / scale.DpiScaleX;
+        _workLocalHeight = work.Height / scale.DpiScaleY;
         CenterChipOnWorkArea(HintChip, yFraction: 0.12);
     }
 

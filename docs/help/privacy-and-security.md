@@ -9,7 +9,7 @@
 | 文字翻译、要点 | 原文及翻译指令，发给所选引擎。切换模型或风格后，有原文时会重新翻译。 |
 | 本地 OCR | 截图在本机识别；随后翻译识别出的文字时，按所选引擎发送文字。 |
 | 视觉识别、图片直译 | 获得图片上传许可后，截图发给所选视觉模型。 |
-| 公共翻译（默认开启） | 仅发送待译文本至所选线路：`Google`（`translate.googleapis.com` / `clients5.google.com`）、`Bing`（`cn.bing.com`）、`有道词典`（`dict.youdao.com`）、`MyMemory`（`api.mymemory.translated.net`）或 `自动优选`（每次只选单条）。不发送截图、历史或密钥，失败不跨线路重发原文。 |
+| 公共翻译（默认开启） | 仅发送待译文本至所选线路：`Google`（`translate.googleapis.com` / `clients5.google.com`）、`Bing`（`edge.microsoft.com`）、`有道词典`（`dict.youdao.com`）、`MyMemory`（`api.mymemory.translated.net`）或 `自动优选`（每次只选单条）。不发送截图、历史或密钥，失败不跨线路重发原文。 |
 | 云端在线朗读 | 单独开启后，将待朗读文本发送给 Microsoft 在线语音服务；默认使用 Windows 本地语音。 |
 | 获取模型、连接测试 | 访问所配置的服务；测试可能发送短示例并使用少量额度。 |
 | 账号登录与续期 | 访问对应账号服务。Codex / OMP 登录由工具管理，ChatGPT 直连通过浏览器授权。 |

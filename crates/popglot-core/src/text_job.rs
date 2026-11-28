@@ -200,7 +200,7 @@ impl TextJobManager {
                 let terms = protected
                     .tokens
                     .iter()
-                    .map(|token| token.placeholder.clone())
+                    .map(|token| token.original.clone())
                     .collect::<Vec<_>>();
                 (
                     protected.sanitized_text,
@@ -319,29 +319,34 @@ impl TextJobManager {
         // exactly-once integrity findings — a protected token split across
         // the final chunks still round-trips, and any dropped/duplicated
         // placeholder surfaces as an honest warning.
-        let (text, integrity_warnings) = match &mut job.restorer {
-            Some(restorer) => {
-                if !tail.is_empty() {
-                    let _ = restorer.push(&tail);
-                }
-                let outcome = restorer.finish();
-                let mut warnings = Vec::new();
-                if !outcome.dropped_terms.is_empty() {
-                    warnings.push(format!(
-                        "保护词未在译文中出现：{}",
-                        outcome.dropped_terms.join("、")
-                    ));
-                }
-                if !outcome.duplicated_terms.is_empty() {
-                    warnings.push("译文包含重复的保护词。".to_owned());
-                }
-                if !outcome.unknown_placeholders.is_empty() {
-                    warnings.push("译文中出现未知的保护占位符。".to_owned());
-                }
-                (outcome.text, warnings)
+        let mut tail_visible_chars = 0_usize;
+        let (text, integrity_warnings) = if let Some(restorer) = &mut job.restorer {
+            if !tail.is_empty() {
+                let flushed = restorer.push(&tail);
+                tail_visible_chars += flushed.chars().count();
             }
-            None => (assembled.text, Vec::new()),
+            let final_delta = restorer.finish_delta();
+            tail_visible_chars += final_delta.chars().count();
+            let outcome = restorer.finish();
+            let mut warnings = Vec::new();
+            if !outcome.dropped_terms.is_empty() {
+                warnings.push(format!(
+                    "保护词未在译文中出现：{}",
+                    outcome.dropped_terms.join("、")
+                ));
+            }
+            if !outcome.duplicated_terms.is_empty() {
+                warnings.push("译文包含重复的保护词。".to_owned());
+            }
+            if !outcome.unknown_placeholders.is_empty() {
+                warnings.push("译文中出现未知的保护占位符。".to_owned());
+            }
+            (outcome.text, warnings)
+        } else {
+            tail_visible_chars += tail.chars().count();
+            (assembled.text, Vec::new())
         };
+        job.visible_chars += tail_visible_chars;
         let state = match completion {
             TextJobCompletion::Completed if !integrity_warnings.is_empty() => "partial",
             TextJobCompletion::Completed if text.trim().is_empty() => "partial",
@@ -369,20 +374,25 @@ impl TextJobManager {
             warnings,
             visible_char_count: job.visible_chars,
         };
+        drop(job);
         // 复查修复 #3：finish 是终态——任务立即移出注册表（free 之后变
         // 幂等空操作），句柄槽位不可能被已完成任务占满；对已移除句柄的
         // push/finish 会得到「未知的文本任务句柄」错误而非静默空串。
-        if let Ok(mut jobs) = self.jobs.lock() {
-            jobs.remove(handle);
-        }
+        let mut jobs = self
+            .jobs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        jobs.remove(handle);
         Ok(result)
     }
 
     /// Releases a job. Idempotent; safe from any error/cancel/finally path.
     pub fn free(&self, handle: &str) {
-        if let Ok(mut jobs) = self.jobs.lock() {
-            jobs.remove(handle);
-        }
+        let mut jobs = self
+            .jobs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        jobs.remove(handle);
     }
 
     fn lookup(&self, handle: &str) -> Result<Arc<Mutex<LiveJob>>, ProviderError> {

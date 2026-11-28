@@ -27,11 +27,12 @@ function Resolve-RepositoryPath {
 function Find-Iscc {
     $candidates = @(
         (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'),
-        (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe')
+        (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe'),
+        (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe')
     )
 
     foreach ($candidate in $candidates) {
-        if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) {
             return $candidate
         }
     }
@@ -82,16 +83,9 @@ if (-not $iscc) {
 $installerScript = Join-Path $repoRoot 'scripts\installer.iss'
 $isccArguments = @(
     "/DMyAppVersion=$Version",
+    "/DPublishDir=$resolvedPublishDir",
     "/O$resolvedOutputDir"
 )
-
-# 中文界面是可选的：某些 Inno Setup 安装形态（含部分 CI 镜像预装版本）不带
-# Languages\ChineseSimplified.isl。缺它就退化成英文界面，而不是编译失败。
-$chineseLanguage = Join-Path (Split-Path -Parent $iscc) 'Languages\ChineseSimplified.isl'
-if (-not (Test-Path -LiteralPath $chineseLanguage -PathType Leaf)) {
-    $isccArguments += '/DPOPGLOT_NO_ZH_LANG=1'
-    Write-Host "未找到中文语言文件（$chineseLanguage），安装包将只带英文界面。"
-}
 
 $certificatePath = $env:POPGLOT_SIGN_CERTIFICATE_PATH
 $certificateThumbprint = $env:POPGLOT_SIGN_CERTIFICATE_THUMBPRINT
@@ -100,9 +94,9 @@ $signingConfigured = -not [string]::IsNullOrWhiteSpace($certificatePath) -or
 
 if (-not $SkipSignature -and $signingConfigured) {
     $signScript = Join-Path $repoRoot 'scripts\sign-artifacts.ps1'
-    # `$f` is expanded by ISCC to the file being signed. The script path is
-    # passed as-is: it never contains a space in this repository layout.
-    $signToolCommand = "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $signScript -Path `$f"
+    # `$f` is expanded by ISCC to the file being signed. Use Inno Setup's `$q`
+    # quote placeholder so repository paths containing spaces invoke powershell safely.
+    $signToolCommand = "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `$q$signScript`$q -Path `$f"
     $isccArguments += '/DPOPGLOT_SIGNTOOL=1'
     $isccArguments += "/Spopglotsign=$signToolCommand"
     Write-Host '已启用安装包与卸载程序代码签名。'

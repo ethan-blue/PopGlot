@@ -45,6 +45,10 @@ internal static partial class Program
             OpenProfile(section, managedEditor.Id);
             Equal(Visibility.Visible, section.EditorActionBar.Visibility,
                 "editing a saved managed engine must show the shared delete/save footer");
+            Equal(Visibility.Collapsed, section.CliActionRow.Visibility,
+                "editing a saved managed engine must collapse add-only floating action row");
+            Equal(Visibility.Visible, section.CliEditTestButton.Visibility,
+                "editing a saved managed engine must keep edit-mode test button visible");
             Equal(Visibility.Visible, section.EditorForm.Visibility, "the saved-engine editor must remain open");
             Equal(Visibility.Visible, section.DeleteServiceButton.Visibility, "the editor delete action must be enabled in the visual tree");
             True(section.EditorActionBar.IsVisible && section.DeleteServiceButton.IsVisible,
@@ -322,16 +326,18 @@ internal static partial class Program
     private static void DeleteProfileRow(ServicesSection section, Window window, string profileId)
     {
         FlushDispatcher(3);
+        section.ProfilesListBox.SelectedItem = Row(section, profileId);
+        FlushDispatcher(2);
         window.UpdateLayout();
-        var button = FindVisualChildren<Button>(section).FirstOrDefault(candidate =>
-            candidate.Tag?.ToString() == profileId && AutomationProperties.GetName(candidate) == "删除引擎");
-        True(button is not null, "the profile row must expose its delete button");
-        button!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        var button = section.DeleteServiceButton;
+        True(button.Visibility == Visibility.Visible && button.IsVisible,
+            "the selected profile inspector must expose DeleteServiceButton");
+        button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         True(ProfileManager.Load().Profiles.Any(profile => profile.Id == profileId),
-            "the first list-row delete click must only arm confirmation");
+            "the first delete click must only arm confirmation");
         button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         SpinUntil(() => ProfileManager.Load().Profiles.All(profile => profile.Id != profileId),
-            "the second list-row delete click must remove the profile");
+            "the second delete click must remove the profile");
         FlushDispatcher(3);
     }
 

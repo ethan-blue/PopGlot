@@ -1,0 +1,863 @@
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Controls;
+using Microsoft.Web.WebView2.Wpf;
+using PopGlot.Windows.Sections;
+using PopGlot.Windows.Services;
+
+namespace PopGlot.Windows;
+
+public partial class QuickSearchWindow
+{
+    private const double WebUiCompactWidth = 468.0;
+    private WebView2? _webView;
+    private CompactWebUiHost.WebViewIdleSuspender? _webUiIdleSuspender;
+    private CancellationTokenSource? _webUiCts;
+    private readonly bool _webUiEnabled = CompactWebUiHost.ShouldAutoEnableByDefault();
+    private bool _webUiInitializing;
+    private bool _webUiReady;
+    private bool _webUiPageReady;
+    private bool _webUiFailed;
+    private bool _suppressWebUiHeightAdjust;
+    private bool _webUiStreamLayerActive;
+    private double _lastWebUiCompactContentHeight;
+    private long _cachedRecentWordsRevision = -1;
+    private string[] _cachedRecentWords = [];
+    private System.Windows.Controls.ContextMenu? _webUiLangMenu;
+    private static readonly JsonElement EmptyWebUiObjectJson = JsonDocument.Parse("{}").RootElement.Clone();
+
+    internal bool IsWebUiActive => _webUiEnabled && _webUiReady && _webUiPageReady && WebUiHostContainer?.Visibility == Visibility.Visible;
+
+    private void OnWebUiLoaded()
+    {
+        if (_isClosed || _webUiFailed) return;
+
+        if (Application.Current is App && !App.SuppressStartupForTests &&
+            WebUiHostContainer is { Child: null } host)
+        {
+            CompactWebUiHost.ShowSurfaceStatus(host, _webUiEnabled
+                ? "正在打开极速查词…"
+                : "此窗口需要 Microsoft Edge WebView2 Runtime。");
+        }
+        if (!_webUiEnabled)
+        {
+            return;
+        }
+        _ = EnsureWebUiInitializedAsync();
+    }
+
+    private void OnWebUiThemeChanged()
+    {
+        if (_webView is not null)
+        {
+            CompactWebUiHost.SyncPreferredColorScheme(_webView);
+        }
+        PushWebUiSnapshot();
+    }
+
+    private void OnWebUiFocusRequested()
+    {
+        if (!IsWebUiActive || _webView is null || !IsVisible)
+        {
+            return;
+        }
+        _webView.Focusable = true;
+        _webView.Focus();
+        CompactWebUiHost.PostSnapshot(_webView, new { type = "focusInput", selectAll = true });
+    }
+
+    private void OnWebUiVisibilityChanged(bool isVisible)
+    {
+        if (!_webUiEnabled || _isClosed)
+        {
+            return;
+        }
+        _webUiIdleSuspender ??= new CompactWebUiHost.WebViewIdleSuspender(this, () => _webView);
+        _webUiIdleSuspender.OnVisibilityChanged(isVisible);
+    }
+
+    private void DisposeWebUi()
+    {
+        _webUiPageReady = false;
+        _webUiReady = false;
+        _webUiIdleSuspender?.Dispose();
+        _webUiIdleSuspender = null;
+        var cts = _webUiCts;
+        _webUiCts = null;
+        if (cts is not null)
+        {
+            try { cts.Cancel(); } catch (ObjectDisposedException) { }
+            cts.Dispose();
+        }
+        if (WebUiHostContainer is not null)
+        {
+            WebUiHostContainer.Visibility = Visibility.Collapsed;
+            WebUiHostContainer.Child = null;
+        }
+        var view = _webView;
+        _webView = null;
+        if (view is not null && !_webUiInitializing)
+        {
+            try { view.Dispose(); } catch { }
+        }
+    }
+
+    private async Task<bool> EnsureWebUiInitializedAsync()
+    {
+        if (_isClosed || !_webUiEnabled || _webUiFailed || WebUiHostContainer is null)
+        {
+            return false;
+        }
+        if (_webUiReady)
+        {
+            if (_webUiPageReady)
+            {
+                WebUiHostContainer.Visibility = Visibility.Visible;
+                if (_windowMode == QuickSearchWindowMode.Compact)
+                {
+                    SetCompactWindowWidth(WebUiCompactWidth);
+                }
+                PushWebUiSnapshot();
+            }
+            return true;
+        }
+        if (_webUiInitializing)
+        {
+            return false;
+        }
+        if (!CompactWebUiHost.HasSurfaceAssets("quicksearch.html"))
+        {
+            ShowWebUiFailure();
+            return false;
+        }
+
+        _webUiInitializing = true;
+        _webUiCts?.Cancel();
+        _webUiCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        var token = cts.Token;
+        _webUiCts = cts;
+        WebView2? createdView = null;
+
+        try
+        {
+            CompactWebUiHost.EnableRoundedWindowCorners(this);
+            CompactWebUiHost.AttachNonClientMoveTracking(
+                this,
+                onUserMoveStarted: () => _userMoved = true,
+                onCaptionDoubleClick: () =>
+                {
+                    if (!_isClosed && IsWebUiActive)
+                    {
+                        ToggleWindowMode();
+                        if (_windowMode == QuickSearchWindowMode.Compact && _lastWebUiCompactContentHeight > 0)
+                        {
+                            ApplyWebUiCompactLayoutHeight(_lastWebUiCompactContentHeight);
+                        }
+                        PushWebUiSnapshot();
+                    }
+                });
+            createdView = CompactWebUiHost.CreateConfiguredWebView(focusable: true);
+            createdView.Visibility = Visibility.Hidden;
+            _webView = createdView;
+            if (WebUiHostContainer.Child is Grid loading)
+                loading.Children.Add(createdView);
+            else
+                WebUiHostContainer.Child = createdView;
+
+            var ok = await CompactWebUiHost.InitializeSurfaceAsync(
+                createdView,
+                CompactWebUiHost.QuickSearchOrigin,
+                OnWebUiMessage,
+                onNavigationCompleted: () =>
+                {
+                    if (_isClosed || token.IsCancellationRequested) return;
+                    _webUiReady = true;
+                },
+                onSurfaceFailed: () =>
+                {
+                    if (!_isClosed && ReferenceEquals(_webView, createdView))
+                        ShowWebUiFailure();
+                },
+                token);
+
+            if (!ok || _isClosed || token.IsCancellationRequested || !ReferenceEquals(_webView, createdView))
+            {
+                if (!_isClosed && ReferenceEquals(_webView, createdView))
+                {
+                    ShowWebUiFailure();
+                }
+                else
+                {
+                    try { createdView.Dispose(); } catch { }
+                }
+                return false;
+            }
+            return true;
+        }
+        catch
+        {
+            if (!_isClosed && ReferenceEquals(_webView, createdView))
+            {
+                ShowWebUiFailure();
+            }
+            else if (createdView is not null)
+            {
+                try { createdView.Dispose(); } catch { }
+            }
+            return false;
+        }
+        finally
+        {
+            _webUiInitializing = false;
+        }
+    }
+
+    private void ShowWebUiFailure()
+    {
+        _webUiFailed = true;
+        _webUiReady = false;
+        _webUiPageReady = false;
+        _webUiStreamLayerActive = false;
+        if (WebUiHostContainer is { } host)
+            CompactWebUiHost.ShowSurfaceStatus(host, "无法打开极速查词。请检查 Microsoft Edge WebView2 Runtime。");
+        if (_webView is not null)
+        {
+            try { _webView.Dispose(); } catch { }
+            _webView = null;
+        }
+        if (_windowMode == QuickSearchWindowMode.Compact)
+        {
+            SetCompactWindowWidth(CompactWindowWidth);
+        }
+    }
+
+
+    private void PushWebUiSnapshot()
+    {
+        if (_isClosed || !_webUiEnabled || !_webUiPageReady || _webView is null)
+        {
+            return;
+        }
+        _webUiStreamLayerActive = _state.IsResultVisible &&
+                                  !_state.IsDimmingPreviousResult &&
+                                  _state.IsStreamLayerVisible &&
+                                  _state.Stage == QuickSearchUiStage.Streaming;
+        CompactWebUiHost.PostSnapshot(_webView, BuildWebUiSnapshot());
+    }
+
+    private void PushWebUiStreamDelta(string text)
+    {
+        if (_isClosed || !_webUiEnabled || !_webUiPageReady || _webView is null)
+        {
+            return;
+        }
+        CompactWebUiHost.PostSnapshot(_webView, new
+        {
+            type = "streamDelta",
+            text,
+        });
+    }
+
+    private void PostWebUiToast(string message)
+    {
+        if (_isClosed || !_webUiEnabled || !_webUiPageReady || _webView is null || string.IsNullOrWhiteSpace(message))
+        {
+            return;
+        }
+        CompactWebUiHost.PostSnapshot(_webView, new { type = "toast", message });
+    }
+
+    private object BuildWebUiSnapshot()
+    {
+        var core = TryGetCoreSettingsSafely();
+        var sourceTag = _sessionSourceLanguage ?? core?.SourceLanguage ?? LanguageCatalog.Auto;
+        var targetTag = _sessionTargetLanguage ?? core?.TargetLanguage ?? "zh-CN";
+        var isHighContrast = ThemeService.HighContrastTestOverride ?? SystemParameters.HighContrast;
+        var queryText = SearchBox?.Text ?? string.Empty;
+        var trimmedQuery = queryText.Trim();
+
+        object? structuredDict = null;
+        string finalText = _state.FinalRenderedText ?? string.Empty;
+        string? resultTitle = null;
+
+        if (_state.IsRichBoxVisible && !_richRenderFailed && !string.IsNullOrWhiteSpace(finalText) &&
+            TryParseNativeDictionaryEntry(_state.CurrentQuery, finalText, _state.Phonetic, out var dictEntry))
+        {
+            resultTitle = _state.CurrentQuery;
+            structuredDict = new
+            {
+                phoneticLine = dictEntry.PhoneticLine,
+                senses = dictEntry.Senses.Select(s => new { pos = s.Pos, meaning = s.Meaning }).ToArray(),
+                formsLine = dictEntry.FormsLine,
+                examples = dictEntry.Examples.Select(ex => new { source = ex.Source, target = ex.Target }).ToArray(),
+            };
+        }
+        else if (_state.IsResultVisible && !string.IsNullOrWhiteSpace(_state.ResultQuery))
+        {
+            resultTitle = _state.ResultQuery;
+        }
+
+        string? dictBadge = DictionaryModeBadge?.Visibility == Visibility.Visible
+            ? DictionaryModeBadgeText?.Text
+            : null;
+        string? dictBadgeTooltip = DictionaryModeBadge?.Visibility == Visibility.Visible
+            ? DictionaryModeBadge.ToolTip as string
+            : null;
+
+        object? errorObj = ErrorCard?.Visibility == Visibility.Visible
+            ? new
+            {
+                title = ErrorTitle?.Text ?? "需要处理",
+                detail = ErrorDetail?.Text ?? string.Empty,
+            }
+            : null;
+
+        var word = trimmedQuery;
+        var isStarred = false;
+        if (!string.IsNullOrWhiteSpace(word) && HasCurrentResultIdentity)
+        {
+            try
+            {
+                isStarred = _vocabulary.IsStarred(word, sourceTag, targetTag);
+            }
+            catch
+            {
+                isStarred = false;
+            }
+        }
+
+        string[] recentWords = [];
+        if (!_state.IsResultVisible)
+        {
+            try
+            {
+                var rev = _history.Revision;
+                if (rev != _cachedRecentWordsRevision)
+                {
+                    _cachedRecentWords = _history.GetRecent(24)
+                        .Select(h => h.Source?.Trim())
+                        .Where(s => !string.IsNullOrWhiteSpace(s) && s!.Length <= 28 && !s.Contains('\n'))
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .Take(6)
+                        .Cast<string>()
+                        .ToArray();
+                    _cachedRecentWordsRevision = rev;
+                }
+                recentWords = _cachedRecentWords;
+            }
+            catch
+            {
+                recentWords = [];
+            }
+        }
+
+        var statusTone = _state.PendingNotice is not null && _state.IsPendingNoticeError
+            ? "danger"
+            : _state.IsIncompleteBadgeVisible
+                ? (_state.IsPartialWarningTone ? "warn" : "danger")
+                : _state.Stage switch
+                {
+                    QuickSearchUiStage.Failed => "danger",
+                    QuickSearchUiStage.Cancelled or QuickSearchUiStage.Partial => "warn",
+                    QuickSearchUiStage.Streaming or QuickSearchUiStage.Finalizing => "pulse",
+                    QuickSearchUiStage.Completed => "ok",
+                    _ => "dim",
+                };
+
+        return new
+        {
+            type = "snapshot",
+            theme = ThemeService.IsDark ? "dark" : "light",
+            highContrast = isHighContrast,
+            mode = _windowMode == QuickSearchWindowMode.Expanded ? "expanded" : "compact",
+            pinned = PinToggle?.IsChecked == true,
+            engineBrandKey = CompactWebUiHost.MapCompactBrandKey(TranslationPanelWindow.ResolveCurrentSingleBrandKey()),
+            engineLabel = RouteSelectorLabel?.Text ?? "选择模型",
+            engineTooltip = RouteSelectorButton?.ToolTip as string,
+            routeBusy = _switchingRoute,
+            query = queryText,
+            sourceLang = new
+            {
+                tag = sourceTag,
+                @short = CompactWebUiHost.ShortLanguageLabel(sourceTag),
+                name = LanguageCatalog.DisplayName(sourceTag),
+            },
+            targetLang = new
+            {
+                tag = targetTag,
+                @short = CompactWebUiHost.ShortLanguageLabel(targetTag),
+                name = LanguageCatalog.DisplayName(targetTag),
+            },
+            langBadgeText = CompactLangPillText?.Text ?? $"{CompactWebUiHost.ShortLanguageLabel(sourceTag)} → {CompactWebUiHost.ShortLanguageLabel(targetTag)}",
+            styleLabel = StyleSelectorLabel?.Text ?? "准确",
+            styleEnabled = StyleSelectorButton?.IsEnabled ?? true,
+            styleTooltip = StyleSelectorButton?.ToolTip as string ?? TranslationStyleMenu.SupportedToolTip,
+            stage = _state.Stage.ToString().ToLowerInvariant(),
+            isProgressVisible = _state.IsProgressVisible,
+            isResultVisible = _state.IsResultVisible,
+            isDimmingPreviousResult = _state.IsDimmingPreviousResult,
+            isStreamLayerVisible = _state.IsStreamLayerVisible || (_state.IsRichBoxVisible && _richRenderFailed),
+            isStreamIndicatorVisible = _state.IsStreamIndicatorVisible,
+            isIncompleteBadgeVisible = _state.IsIncompleteBadgeVisible,
+            incompleteBadgeText = _state.IncompleteBadgeText,
+            incompleteTone = _state.IsPartialWarningTone ? "warn" : "danger",
+            resultTitle,
+            dictionaryBadge = dictBadge,
+            dictionaryBadgeTooltip = dictBadgeTooltip,
+            phonetic = _state.Phonetic,
+            streamText = _state.IsRichBoxVisible && _richRenderFailed ? finalText : (_state.AccumulatedText ?? string.Empty),
+            finalText,
+            structuredDict,
+            explanation = _state.Explanation,
+            explanationExpanded = _windowMode == QuickSearchWindowMode.Expanded || _isCompactExplanationExpanded,
+            error = errorObj,
+            canCopy = _state.CanCopy && HasCurrentResultIdentity,
+            canSpeak = _state.CanSpeak && HasCurrentResultIdentity,
+            canStar = _state.CanStar && HasCurrentResultIdentity,
+            starred = isStarred,
+            speaking = TtsService.IsSpeaking,
+            recentWords,
+            glossaryHits = CompactWebUiHost.ResolveGlossaryHits(_state.CurrentQuery),
+            footer = new
+            {
+                statusText = FooterStatus?.Text ?? _state.StatusText,
+                statusTone,
+                showEnableAiLivePrompt = EnableAiLiveButton?.Visibility == Visibility.Visible,
+                latencyText = RouteLatencyBadge?.Visibility == Visibility.Visible ? RouteLatencyText?.Text : null,
+                latencyTooltip = RouteLatencyBadge?.ToolTip as string,
+            },
+            hotkeys = CompactWebUiHost.BuildHotkeysSnapshot(),
+        };
+    }
+
+    private void ApplyWebUiCompactLayoutHeight(double contentHeightDip)
+    {
+        if (_isClosed || !IsWebUiActive || _windowMode != QuickSearchWindowMode.Compact || IsInDpiTransition)
+        {
+            return;
+        }
+        if (!double.IsFinite(contentHeightDip) || contentHeightDip <= 0)
+        {
+            return;
+        }
+        _lastWebUiCompactContentHeight = contentHeightDip;
+        var cursor = ScreenGeometry.CursorPixels();
+        var workArea = ScreenGeometry.WorkAreaForPixel(cursor);
+        var scale = ScreenGeometry.ScaleOfMonitorAtPixel(cursor);
+        var scaleY = scale.Y > 0 ? scale.Y : 1.0;
+        var workAreaHeightDip = workArea.Height / scaleY;
+        var maxAllowed = Math.Min(CompactWindowMaxHeight, Math.Max(110, workAreaHeightDip - 40));
+        var targetHeight = Math.Clamp(Math.Ceiling(contentHeightDip) + 2.0, 82.0, maxAllowed);
+        if (SizeToContent == SizeToContent.Manual && Math.Abs(Height - targetHeight) < 1.0)
+        {
+            return;
+        }
+        _suppressWebUiHeightAdjust = true;
+        try
+        {
+            if (SizeToContent == SizeToContent.Height)
+            {
+                SizeToContent = SizeToContent.Manual;
+            }
+            Height = targetHeight;
+        }
+        finally
+        {
+            _suppressWebUiHeightAdjust = false;
+        }
+    }
+
+    private void OnWebUiMessage(string type, JsonElement root) =>
+        _ = OnWebUiMessageSafeAsync(type, root);
+
+    private async Task OnWebUiMessageSafeAsync(string type, JsonElement root)
+    {
+        try
+        {
+            await OnWebUiMessageCoreAsync(type, root);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            _ = DiagnosticsLog.Log(ex, DiagnosticsLog.DiagnosticsStage.Translation);
+        }
+    }
+
+    private async Task OnWebUiMessageCoreAsync(string type, JsonElement root)
+    {
+        if (_isClosed) return;
+
+        switch (type)
+        {
+            case "ready":
+                _webUiReady = true;
+                _webUiPageReady = true;
+                if (_webView is not null) _webView.Visibility = Visibility.Visible;
+                if (WebUiHostContainer?.Child is Grid loading && loading.Children[0] is TextBlock status)
+                    loading.Children.Remove(status);
+                if (WebUiHostContainer is not null && _webUiEnabled)
+                {
+                    WebUiHostContainer.Visibility = Visibility.Visible;
+                }
+                if (_windowMode == QuickSearchWindowMode.Compact)
+                {
+                    SetCompactWindowWidth(WebUiCompactWidth);
+                }
+                PushWebUiSnapshot();
+                OnWebUiFocusRequested();
+                break;
+
+            case "layoutHeight":
+                if (root.TryGetProperty("height", out var hEl) && hEl.TryGetDouble(out var hVal))
+                {
+                    ApplyWebUiCompactLayoutHeight(hVal);
+                }
+                break;
+
+            case "dragWindow":
+                _userMoved = true;
+                CompactWebUiHost.BeginDragWindow(this, root);
+                break;
+
+            case "resizeWindow":
+                _userMoved = true;
+                CompactWebUiHost.BeginResizeWindow(this, root);
+                break;
+
+            case "toggleWindowMode":
+                ToggleWindowMode();
+                if (_windowMode == QuickSearchWindowMode.Compact && _lastWebUiCompactContentHeight > 0)
+                {
+                    ApplyWebUiCompactLayoutHeight(_lastWebUiCompactContentHeight);
+                }
+                PushWebUiSnapshot();
+                break;
+
+            case "togglePin":
+                PinToggle.IsChecked = !(PinToggle.IsChecked == true);
+                PushWebUiSnapshot();
+                break;
+
+            case "closeWindow":
+                Close();
+                break;
+
+            case "queryInput":
+                if (root.TryGetProperty("text", out var qEl) && qEl.ValueKind == JsonValueKind.String)
+                {
+                    var composing = root.TryGetProperty("composing", out var compEl) && compEl.ValueKind == JsonValueKind.True;
+                    Ui.SetIsComposing(SearchBox, composing);
+                    var text = qEl.GetString() ?? string.Empty;
+                    if (!string.Equals(SearchBox.Text, text, StringComparison.Ordinal))
+                    {
+                        SearchBox.Text = text;
+                    }
+                }
+                break;
+
+            case "submitTranslate":
+                if (root.TryGetProperty("text", out var subTxtEl) && subTxtEl.ValueKind == JsonValueKind.String)
+                {
+                    var latestText = subTxtEl.GetString() ?? string.Empty;
+                    if (!string.Equals(SearchBox.Text, latestText, StringComparison.Ordinal))
+                    {
+                        SearchBox.Text = latestText;
+                    }
+                }
+                if (!string.IsNullOrWhiteSpace(SearchBox.Text))
+                {
+                    Ui.SetIsComposing(SearchBox, false);
+                    _debounceTimer.Stop();
+                    _state.OnQueryTextChanged(SearchBox.Text);
+                    await PerformTranslateAsync();
+                }
+                break;
+
+            case "clearQuery":
+                SearchClear_Click(this, new RoutedEventArgs());
+                PushWebUiSnapshot();
+                break;
+
+            case "pickRecent":
+                if (root.TryGetProperty("word", out var wEl) && wEl.ValueKind == JsonValueKind.String)
+                {
+                    var word = wEl.GetString()?.Trim();
+                    if (!string.IsNullOrEmpty(word))
+                    {
+                        SearchBox.Text = word;
+                        _debounceTimer.Stop();
+                        _state.OnQueryTextChanged(word);
+                        await PerformTranslateAsync();
+                    }
+                }
+                break;
+
+            case "swapLang":
+                LangBadgeButton_Click(this, new RoutedEventArgs());
+                PushWebUiSnapshot();
+                break;
+
+            case "openSourceLangMenu":
+                OpenWebUiLanguageMenu(isSource: true, root);
+                break;
+
+            case "openTargetLangMenu":
+                OpenWebUiLanguageMenu(isSource: false, root);
+                break;
+
+            case "openRouteMenu":
+                OpenWebUiRouteMenu(root);
+                break;
+
+            case "openStyleMenu":
+                OpenWebUiStyleMenu(root);
+                break;
+
+            case "openSettings":
+                var page = root.TryGetProperty("page", out var pEl) && pEl.ValueKind == JsonValueKind.String
+                    ? pEl.GetString()
+                    : null;
+                OpenSettings(page);
+                break;
+
+            case "openInMain":
+                OpenInMain_Click(this, new RoutedEventArgs());
+                break;
+
+            case "copySource":
+                if (!string.IsNullOrWhiteSpace(SearchBox.Text))
+                {
+                    var ok = await Helpers.CopyToClipboardAsync(SearchBox.Text);
+                    FooterStatus.Text = ok ? "已复制原文到剪贴板" : "剪贴板被占用，未复制";
+                    PostWebUiToast(FooterStatus.Text);
+                    PushWebUiSnapshot();
+                }
+                break;
+
+            case "copyResult":
+                await CopyResultFromWebAsync();
+                break;
+
+            case "speak":
+                SpeakCurrent();
+                break;
+
+            case "toggleStar":
+                Star_Click(this, new RoutedEventArgs());
+                PostWebUiToast(FooterStatus.Text);
+                PushWebUiSnapshot();
+                break;
+
+            case "toggleExplanation":
+                ExplanationToggle_Click(this, new RoutedEventArgs());
+                PushWebUiSnapshot();
+                break;
+
+            case "retry":
+                await PerformTranslateAsync();
+                break;
+
+            case "enableAiLive":
+                EnableAiLiveButton_Click(this, new RoutedEventArgs());
+                PushWebUiSnapshot();
+                break;
+
+            case "escape":
+                HandleWebUiEscape();
+                break;
+
+            case "hotkey":
+                if (root.TryGetProperty("action", out var actEl) && actEl.ValueKind == JsonValueKind.String)
+                {
+                    await HandleWebUiHotkeyAsync(actEl.GetString()!, root);
+                }
+                break;
+        }
+    }
+
+    private async Task CopyResultFromWebAsync()
+    {
+        if (_isClosed || !_state.CanCopy || !HasCurrentResultIdentity) return;
+        _currentResultAutoTriggered = false;
+        var textToCopy = !string.IsNullOrWhiteSpace(_state.FinalRenderedText)
+            ? _state.FinalRenderedText
+            : _state.AccumulatedText;
+        if (string.IsNullOrWhiteSpace(textToCopy)) return;
+        var clean = MarkdownPresenter.ToPlainText(textToCopy, preserveListStructure: true);
+        var ok = await Helpers.CopyToClipboardAsync(clean);
+        FooterStatus.Text = ok ? "已复制译文到剪贴板" : "剪贴板被占用，未复制";
+        PostWebUiToast(ok ? "已复制译文" : FooterStatus.Text);
+        PushWebUiSnapshot();
+    }
+
+    private void OpenWebUiLanguageMenu(bool isSource, JsonElement root)
+    {
+        if (WebUiHostContainer is null) return;
+        var settings = TryGetCoreSettingsSafely();
+        var current = isSource
+            ? (_sessionSourceLanguage ?? settings?.SourceLanguage ?? LanguageCatalog.Auto)
+            : (_sessionTargetLanguage ?? settings?.TargetLanguage ?? "zh-CN");
+        var options = isSource ? LanguageCatalog.Sources : LanguageCatalog.Targets;
+        var menu = CompactWebUiHost.BuildLanguageContextMenu(options, current, option =>
+        {
+            if (isSource) SourceLangCombo.SelectedItem = option;
+            else TargetLangCombo.SelectedItem = option;
+        });
+        _webUiLangMenu = menu;
+        _openDropDowns++;
+        menu.Closed += (_, _) =>
+        {
+            _openDropDowns = Math.Max(0, _openDropDowns - 1);
+            if (ReferenceEquals(_webUiLangMenu, menu)) _webUiLangMenu = null;
+        };
+        CompactWebUiHost.ShowContextMenuAtWebRect(this, WebUiHostContainer, menu, root);
+    }
+
+    private void OpenWebUiRouteMenu(JsonElement root)
+    {
+        if (_isClosed || WebUiHostContainer is null || !RouteSelectorButton.IsEnabled) return;
+        if (root.ValueKind != JsonValueKind.Object) root = EmptyWebUiObjectJson;
+        if (_routeMenu is { IsOpen: true })
+        {
+            _routeMenu.IsOpen = false;
+            return;
+        }
+        try
+        {
+            var menu = BuildTextRouteMenu();
+            _routeMenu = menu;
+            _openDropDowns++;
+            menu.Closed += (_, _) =>
+            {
+                _openDropDowns = Math.Max(0, _openDropDowns - 1);
+                if (ReferenceEquals(_routeMenu, menu)) _routeMenu = null;
+                OnWebUiFocusRequested();
+            };
+            CompactWebUiHost.ShowContextMenuAtWebRect(this, WebUiHostContainer, menu, root);
+        }
+        catch
+        {
+            _routeMenu = null;
+            _state.PostPendingNotice("无法读取引擎配置，请在设置中检查。", error: true);
+            SyncUiWithState();
+        }
+    }
+
+    private void OpenWebUiStyleMenu(JsonElement root)
+    {
+        if (_isClosed || WebUiHostContainer is null) return;
+        if (root.ValueKind != JsonValueKind.Object) root = EmptyWebUiObjectJson;
+        RefreshStyleSelector();
+        var menu = TranslationStyleMenu.Build(
+            styleChosen: template => _ = ChooseStyleAsync(template),
+            reportStatus: message =>
+            {
+                FooterStatus.Text = message;
+                PushWebUiSnapshot();
+            },
+            managePrompts: () => OpenSettings("Prompt"));
+        if (menu is null) return;
+        _openDropDowns++;
+        menu.Closed += (_, _) => _openDropDowns = Math.Max(0, _openDropDowns - 1);
+        CompactWebUiHost.ShowContextMenuAtWebRect(this, WebUiHostContainer, menu, root);
+    }
+
+    private void HandleWebUiEscape()
+    {
+        if (_webUiLangMenu is { IsOpen: true }) { _webUiLangMenu.IsOpen = false; return; }
+        if (_routeMenu is { IsOpen: true }) { _routeMenu.IsOpen = false; return; }
+        if (_cts is { IsCancellationRequested: false })
+        {
+            CancelRunningRequest();
+            return;
+        }
+        Hide();
+    }
+
+    private async Task HandleWebUiHotkeyAsync(string action, JsonElement root = default)
+    {
+        switch (action)
+        {
+            case "translate":
+                if (root.ValueKind == JsonValueKind.Object &&
+                    root.TryGetProperty("text", out var trTxtEl) &&
+                    trTxtEl.ValueKind == JsonValueKind.String)
+                {
+                    var latestText = trTxtEl.GetString() ?? string.Empty;
+                    if (!string.Equals(SearchBox.Text, latestText, StringComparison.Ordinal))
+                    {
+                        SearchBox.Text = latestText;
+                    }
+                }
+                if (!string.IsNullOrWhiteSpace(SearchBox.Text))
+                {
+                    Ui.SetIsComposing(SearchBox, false);
+                    _debounceTimer.Stop();
+                    _state.OnQueryTextChanged(SearchBox.Text);
+                    await PerformTranslateAsync();
+                }
+                break;
+            case "retry":
+                if (!string.IsNullOrWhiteSpace(SearchBox.Text))
+                {
+                    _debounceTimer.Stop();
+                    _state.OnQueryTextChanged(SearchBox.Text);
+                    await PerformTranslateAsync();
+                }
+                break;
+            case "star":
+                if (_state.CanStar && HasCurrentResultIdentity)
+                {
+                    Star_Click(this, new RoutedEventArgs());
+                    PostWebUiToast(FooterStatus.Text);
+                    PushWebUiSnapshot();
+                }
+                break;
+            case "swap":
+                if (LangBadgeButton.IsEnabled)
+                {
+                    LangBadgeButton_Click(this, new RoutedEventArgs());
+                }
+                break;
+            case "copyResult":
+                await CopyResultFromWebAsync();
+                break;
+            case "speak":
+                if (TtsService.IsSpeaking)
+                {
+                    TtsService.Stop();
+                }
+                else if (_state.CanSpeak && HasCurrentResultIdentity)
+                {
+                    SpeakCurrent();
+                }
+                break;
+            case "model":
+                OpenWebUiRouteMenu(root);
+                break;
+            case "style":
+                if (_windowMode == QuickSearchWindowMode.Expanded && StyleSelectorButton.IsEnabled)
+                {
+                    OpenWebUiStyleMenu(root);
+                }
+                break;
+            case "settings":
+            case "workbench":
+            case "library":
+                if (Application.Current is App app)
+                {
+                    var mapped = action switch
+                    {
+                        "settings" => InterfaceAction.Settings,
+                        "library" => InterfaceAction.Library,
+                        _ => InterfaceAction.Workbench,
+                    };
+                    app.NavigateFromShortcut(mapped);
+                }
+                break;
+        }
+    }
+}

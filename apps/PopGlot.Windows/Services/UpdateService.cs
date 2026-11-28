@@ -1,5 +1,8 @@
+using System.Globalization;
+using System.IO;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Text;
 using System.Text.Json;
 
 namespace PopGlot.Windows.Services;
@@ -24,23 +27,13 @@ internal static class UpdateService
 {
     public const string RepositoryOwner = "ethan-blue";
     public const string RepositoryName = "PopGlot";
+    internal const int MaxResponseBytes = 1024 * 1024;
 
     /// <summary>GitHub Releases API：只读公开信息，不需要任何令牌。</summary>
     internal const string LatestReleaseEndpoint =
         "https://api.github.com/repos/ethan-blue/PopGlot/releases/latest";
 
     internal const string ReleasesPageUrl = "https://github.com/ethan-blue/PopGlot/releases/latest";
-
-    private static readonly HttpClient Http = new()
-    {
-        Timeout = TimeSpan.FromSeconds(10),
-        DefaultRequestHeaders =
-        {
-            // GitHub API 要求 UA；同时只接受 JSON。
-            UserAgent = { new ProductInfoHeaderValue("PopGlot", CurrentVersion) },
-            Accept = { new MediaTypeWithQualityHeaderValue("application/vnd.github+json") },
-        },
-    };
 
     /// <summary>Test seam: replaces the HTTP boundary. Production leaves it null.</summary>
     internal static Func<string, CancellationToken, Task<string?>>? HttpGetOverride { get; set; }
@@ -53,9 +46,16 @@ internal static class UpdateService
         var current = CurrentVersion;
         try
         {
+            var live = OutboundPolicy.TryResolveLiveSettings();
+            if (live is { SafeDevMode: true } || live is { NetworkEnabled: false } ||
+                (HttpGetOverride is null && live is null))
+            {
+                return new UpdateCheckResult(false, true, current, Error: "离线或安全模式下跳过更新检查。");
+            }
+
             var json = HttpGetOverride is { } getter
-                ? await getter(LatestReleaseEndpoint, cancellationToken)
-                : await Http.GetStringAsync(LatestReleaseEndpoint, cancellationToken);
+                ? await getter(LatestReleaseEndpoint, cancellationToken).ConfigureAwait(false)
+                : await FetchLatestReleaseJsonAsync(cancellationToken).ConfigureAwait(false);
             if (string.IsNullOrWhiteSpace(json))
             {
                 return new UpdateCheckResult(false, true, current, Error: "没有读到发布信息。");
@@ -130,29 +130,82 @@ internal static class UpdateService
         return trimmed.Length == 0 ? null : trimmed;
     }
 
+    private static async Task<string> FetchLatestReleaseJsonAsync(CancellationToken cancellationToken)
+    {
+        using var wholeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        wholeCts.CancelAfter(TimeSpan.FromSeconds(10));
+        var ct = wholeCts.Token;
+
+        var client = ProxyHttpClientFactory.GetClient(
+            ProxyConfig.FromCurrentSettings(),
+            TimeSpan.FromSeconds(5),
+            TimeSpan.FromSeconds(10));
+        using var request = new HttpRequestMessage(HttpMethod.Get, LatestReleaseEndpoint);
+        request.Headers.UserAgent.Add(new ProductInfoHeaderValue("PopGlot", CurrentVersion));
+        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
+
+        using var response = await client.SendAsync(
+            request,
+            HttpCompletionOption.ResponseHeadersRead,
+            ct).ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+        if (response.Content.Headers.ContentLength is > MaxResponseBytes)
+        {
+            throw new InvalidOperationException("更新信息响应超过大小上限。");
+        }
+
+        await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        using var payload = new MemoryStream();
+        var buffer = new byte[16384];
+        int read;
+        while ((read = await stream.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
+        {
+            if (payload.Length + read > MaxResponseBytes)
+            {
+                throw new InvalidOperationException("更新信息响应超过大小上限。");
+            }
+            payload.Write(buffer, 0, read);
+        }
+        return Encoding.UTF8.GetString(payload.GetBuffer(), 0, (int)payload.Length);
+    }
+
     /// <summary>
     /// 纯数字点分段比较（忽略 -rc.1 之类的预发布后缀之外的差异）。
     /// 任一侧无法解析时保守返回 false——宁可漏报，不可谎报。
     /// </summary>
     internal static bool IsNewer(string candidate, string current)
     {
-        static int[] Parts(string value)
+        static bool TryParseParts(string value, out int[] parsed)
         {
+            parsed = [];
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                return false;
+            }
             var head = value.Split('-', 2)[0];
             var segments = head.Split('.');
-            var parsed = new int[Math.Max(3, segments.Length)];
+            if (segments.Length == 0)
+            {
+                return false;
+            }
+            var buffer = new int[Math.Max(3, segments.Length)];
             for (var index = 0; index < segments.Length; index++)
             {
-                if (int.TryParse(segments[index], out var number))
+                if (!int.TryParse(segments[index], NumberStyles.None, CultureInfo.InvariantCulture, out var number))
                 {
-                    parsed[index] = number;
+                    return false;
                 }
+                buffer[index] = number;
             }
-            return parsed;
+            parsed = buffer;
+            return true;
         }
 
-        var left = Parts(candidate);
-        var right = Parts(current);
+        if (!TryParseParts(candidate, out var left) || !TryParseParts(current, out var right))
+        {
+            return false;
+        }
+
         var length = Math.Max(left.Length, right.Length);
         for (var index = 0; index < length; index++)
         {

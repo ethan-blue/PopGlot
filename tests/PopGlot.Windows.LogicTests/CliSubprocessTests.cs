@@ -302,9 +302,10 @@ internal static class CliSubprocessTests
             return [];
         };
         // Discovery may inspect entries, but must neither block the dispatcher nor launch a tool.
-        section.AddEngineHeaderButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         True(section.PresetsPanel.Visibility == Visibility.Visible,
-            "adding begins in the unified source catalog");
+            "the unified sidebar always keeps curated presets accessible");
+        var codexPreset = section.PresetsPanel.Children.OfType<Button>().First(b => Equals(b.Tag, "codex"));
+        codexPreset.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         section.DetectCliToolsButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         True(!section.CliTestButton.IsEnabled && !section.CliSaveUseButton.IsEnabled,
             "detection does not claim a connection or enable requests");
@@ -316,10 +317,10 @@ internal static class CliSubprocessTests
         True(section.DetectCliToolsButton.IsEnabled && !section.CliTestButton.IsEnabled,
             "cancelling discovery releases UI without claiming a connection");
         releaseScan.Set();
-        // Returning to the overview restores the standard header actions.
-        section.BackToListHeaderButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        // Returning to overview restores the active route/engine cleanly.
+        section.ShowOverview();
         True(section.CliConnectionsPanel.Visibility == Visibility.Collapsed,
-            "back from the panel restores the engine list");
+            "returning from the panel restores the active inspector");
         True(section.AddEngineHeaderButton.Visibility == Visibility.Visible,
             "the unified add entry is reachable again");
     }

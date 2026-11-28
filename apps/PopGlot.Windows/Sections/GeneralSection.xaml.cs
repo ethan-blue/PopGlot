@@ -34,6 +34,8 @@ public partial class GeneralSection : System.Windows.Controls.UserControl
 
     internal ToggleButton CloseOnFocusLoss => CloseOnFocusLossToggle;
     internal ToggleButton AutoCopy => AutoCopyToggle;
+    internal ToggleButton FloatingTrigger => FloatingTriggerToggle;
+    internal ToggleButton DoubleCopyTranslate => DoubleCopyTranslateToggle;
     internal ToggleButton StartWithWindows => StartWithWindowsToggle;
     internal ToggleButton CloseToTray => CloseToTrayToggle;
     internal ToggleButton IncludeExplanation => IncludeExplanationToggle;
@@ -53,6 +55,13 @@ public partial class GeneralSection : System.Windows.Controls.UserControl
     internal TextBlock ProxyValidationHint => ProxyValidationText;
     internal ToggleButton ProxyBypassLocal => ProxyBypassLocalToggle;
     internal ToggleButton ProxyBypassDomestic => ProxyBypassDomesticToggle;
+
+    internal event Action<string, StatusTone>? StatusChanged;
+    internal event Action<ShellSettings>? ShellSettingsAutoSaved;
+    internal event Action? ShellSettingsAutoSaveFailed;
+    internal event Action<ShellSettings, string, bool>? StartupAutoSaveFailed;
+    internal event Action? StartupAutoSaveSucceeded;
+    internal event Action? PolicySettingsAutoSaved;
 
     internal bool IsLoading
     {
@@ -79,6 +88,8 @@ public partial class GeneralSection : System.Windows.Controls.UserControl
         try
         {
             var settings = ShellSettingsStore.Load();
+            FloatingTriggerToggle.IsChecked = settings.FloatingTriggerEnabled;
+            DoubleCopyTranslateToggle.IsChecked = settings.DoubleCopyTranslateEnabled;
             LiveTranslateToggle.IsChecked = settings.LiveTranslateEnabled;
             Helpers.SelectComboByTag(LiveTranslateDelayCombo, settings.LiveTranslateDelayMs.ToString(System.Globalization.CultureInfo.InvariantCulture));
             Helpers.SelectComboByTag(LiveTranslateScopeCombo, settings.LiveTranslateScope.ToString());
@@ -129,17 +140,152 @@ public partial class GeneralSection : System.Windows.Controls.UserControl
 
         try
         {
-            ShellSettingsStore.Update(current => current with
+            var updated = ShellSettingsStore.Update(current => current with
             {
                 LiveTranslateEnabled = enabled,
                 LiveTranslateDelayMs = delayMs,
                 LiveTranslateScope = scope,
                 QuickSearchWindowMode = mode,
             });
+            ShellSettingsAutoSaved?.Invoke(updated);
         }
         catch (Exception)
         {
             // Keep UI responsive even if disk write transiently fails.
+        }
+    }
+
+    private void ImmediateShellToggle_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_loading || _loadingExtended)
+        {
+            return;
+        }
+
+        var closeOnFocusLoss = CloseOnFocusLossToggle.IsChecked == true;
+        var autoCopy = AutoCopyToggle.IsChecked == true;
+        var closeToTray = CloseToTrayToggle.IsChecked == true;
+        var floatingTrigger = FloatingTriggerToggle.IsChecked == true;
+        var doubleCopy = DoubleCopyTranslateToggle.IsChecked == true;
+        try
+        {
+            var updated = ShellSettingsStore.Update(current => current with
+            {
+                ClosePanelOnFocusLoss = closeOnFocusLoss,
+                CopyTranslationAutomatically = autoCopy,
+                CloseMainWindowToTray = closeToTray,
+                FloatingTriggerEnabled = floatingTrigger,
+                DoubleCopyTranslateEnabled = doubleCopy,
+            });
+            ShellSettingsAutoSaved?.Invoke(updated);
+            StatusChanged?.Invoke("设置已保存，即时生效。", StatusTone.Info);
+        }
+        catch (Exception exception)
+        {
+            ShellSettingsAutoSaveFailed?.Invoke();
+            StatusChanged?.Invoke($"保存设置失败：{exception.Message}", StatusTone.Error);
+        }
+    }
+
+    private async void StartWithWindows_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_loading || _loadingExtended)
+        {
+            return;
+        }
+
+        var desired = StartWithWindowsToggle.IsChecked == true;
+        ShellSettings previousShell;
+        try
+        {
+            previousShell = ShellSettingsStore.Load();
+        }
+        catch
+        {
+            previousShell = ShellSettings.Default;
+        }
+
+        ShellSettings updated;
+        try
+        {
+            updated = ShellSettingsStore.Update(current => current with
+            {
+                StartWithWindows = desired,
+            });
+        }
+        catch (Exception exception)
+        {
+            ShellSettingsAutoSaveFailed?.Invoke();
+            StatusChanged?.Invoke($"保存开机启动设置失败：{exception.Message}", StatusTone.Error);
+            return;
+        }
+
+        StartWithWindowsToggle.IsEnabled = false;
+        try
+        {
+            var startupState = await StartupRegistration.ReadStateAsync(desired);
+            var startupAction = StartupRegistration.PlanSaveAction(startupState);
+            var startupOk = await Task.Run(() => StartupRegistration.ExecuteSaveAction(startupAction));
+            var after = await StartupRegistration.ReadStateAsync(desired);
+            UpdateStartupState(after);
+            if (!startupOk)
+            {
+                var rolledBack = updated with { StartWithWindows = previousShell.StartWithWindows };
+                var rollbackWritten = true;
+                try
+                {
+                    rolledBack = await Task.Run(() => ShellSettingsStore.Update(current => current with
+                    {
+                        StartWithWindows = rolledBack.StartWithWindows,
+                    }));
+                }
+                catch
+                {
+                    rollbackWritten = false;
+                }
+                var (baseline, status, isError) = StartupRegistration.ResolveStartupSaveFailure(
+                    updated, previousShell, rollbackWritten);
+                StartupAutoSaveFailed?.Invoke(baseline, status, isError);
+                return;
+            }
+
+            StartupAutoSaveSucceeded?.Invoke();
+            ShellSettingsAutoSaved?.Invoke(updated);
+            StatusChanged?.Invoke("开机启动设置已保存。", StatusTone.Success);
+        }
+        catch (Exception exception)
+        {
+            ShellSettingsAutoSaveFailed?.Invoke();
+            StatusChanged?.Invoke($"保存开机启动设置失败：{exception.Message}", StatusTone.Error);
+        }
+        finally
+        {
+            StartWithWindowsToggle.IsEnabled = true;
+        }
+    }
+
+    private async void PolicyToggle_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_loading || _loadingExtended)
+        {
+            return;
+        }
+
+        var includeExplanation = IncludeExplanationToggle.IsChecked == true;
+        var protectTokens = ProtectTokensToggle.IsChecked == true;
+        try
+        {
+            await CoreBridge.UpdateSettingsAsync(current => current with
+            {
+                IncludeExplanation = includeExplanation,
+                ProtectCodeTokens = protectTokens,
+            });
+            PolicySettingsAutoSaved?.Invoke();
+            StatusChanged?.Invoke("翻译规则已保存，即时生效。", StatusTone.Info);
+        }
+        catch (Exception exception)
+        {
+            StatusChanged?.Invoke($"保存翻译规则失败：{exception.Message}", StatusTone.Error);
         }
     }
 
@@ -567,12 +713,24 @@ public partial class GeneralSection : System.Windows.Controls.UserControl
         SyncThemeChoices();
         // Load writes the saved value through the combo. A user click does
         // not: ChooseTheme previews even when the combo value does not change.
-        if (_loading)
+        if (_loading || _loadingExtended)
         {
             return;
         }
 
         ApplyThemePreview();
+        var theme = Helpers.SelectedEnum(ThemeComboBox, ThemePreference.System);
+        try
+        {
+            var updated = ShellSettingsStore.Update(current => current with { Theme = theme });
+            ShellSettingsAutoSaved?.Invoke(updated);
+            StatusChanged?.Invoke("主题已切换并保存。", StatusTone.Info);
+        }
+        catch (Exception exception)
+        {
+            ShellSettingsAutoSaveFailed?.Invoke();
+            StatusChanged?.Invoke($"保存主题设置失败：{exception.Message}", StatusTone.Error);
+        }
     }
 
     private void ThemeChoice_Click(object sender, RoutedEventArgs e)
@@ -644,6 +802,8 @@ public partial class GeneralSection : System.Windows.Controls.UserControl
     /// 「重新显示引导」入口：打开首次配置向导并保留当前已保存的选择，
     /// 直接关闭时不覆盖现有设置；点击「打开设置 → 引擎」时跳转到引擎页。
     /// </summary>
+    internal Action? OpenEngineSettings { get; set; }
+
     private void RestartOnboarding_Click(object sender, RoutedEventArgs e)
     {
         var owner = Window.GetWindow(this)
@@ -655,10 +815,7 @@ public partial class GeneralSection : System.Windows.Controls.UserControl
         {
             LoadExtendedSettings();
         }
-        if (wizard.OpenServicesRequested && owner is SettingsWindow settingsWindow)
-        {
-            settingsWindow.ShowPage("Provider");
-        }
+        if (wizard.OpenServicesRequested) OpenEngineSettings?.Invoke();
     }
 
     // C25：离线帮助查看器。纯本机渲染，FindProjectRoot 式回退保证开发与

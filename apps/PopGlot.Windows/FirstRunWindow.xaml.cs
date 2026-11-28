@@ -5,35 +5,38 @@ using PopGlot.Windows.Services;
 namespace PopGlot.Windows;
 
 /// <summary>
-/// 首次配置向导（0.1.35）。
+/// 首次欢迎与基础偏好卡（单页紧凑视图）。
 ///
-/// 隐私选择集中在这里做一次，而不是散落在设置页里一排「允许/不允许」开关：
-/// 内置免费引擎默认开启，用户可以在这一页关掉；关掉的选择会被持久化，
-/// 任何后续升级都不会静默翻回开启。向导只在全新安装（未完成过引导）时
-/// 出现，「设置 → 通用 → 重新显示引导」可以再次打开它。
+/// 全新安装时弹出一次，提供快捷键预览与基础隐私/启动开关；
+/// 「设置 → 通用 → 重新显示引导」可随时重新打开查看，按 Esc 或右上角关闭不会覆盖已有设置。
 /// </summary>
 public partial class FirstRunWindow : Window
 {
-    private const int StepCount = 3;
-    private int _step;
     private bool _alreadyCompletedOnboarding;
+    private readonly string? _hotkeyConflictDetail;
 
-    /// <summary>True when the user asked to jump straight to 设置 → 服务.</summary>
+    /// <summary>True when the user asked to jump straight to 引擎配置.</summary>
     internal bool OpenServicesRequested { get; private set; }
 
-    public FirstRunWindow()
+    public FirstRunWindow() : this(null)
     {
+    }
+
+    internal FirstRunWindow(string? hotkeyConflictDetail = null)
+    {
+        _hotkeyConflictDetail = hotkeyConflictDetail;
         InitializeComponent();
         ThemeService.ApplyWindowChrome(this);
-        // 窗口高度不能超过当前工作区，否则固定高度的向导在小屏/高缩放下会被裁掉。
         MaxHeight = SystemParameters.WorkArea.Height;
         LoadCurrentState();
-        ApplyStep();
+        Dispatcher.BeginInvoke(
+            System.Windows.Threading.DispatcherPriority.Input,
+            new Action(() => FinishButton.Focus()));
     }
 
     /// <summary>
-    /// Esc 关闭、Enter 前进。按钮和开关自己处理 Enter/Space，这里只接住
-    /// 没有被控件消费的 Enter，避免在开关上按 Enter 时误跳到下一步。
+    /// Esc 关闭、Enter 确认开始使用。按钮和开关自己处理 Enter/Space，
+    /// 这里只接住未被控件消费的 Enter。
     /// </summary>
     private void Window_KeyDown(object sender, System.Windows.Input.KeyEventArgs e)
     {
@@ -53,14 +56,7 @@ public partial class FirstRunWindow : Window
             && e.OriginalSource is not System.Windows.Controls.Primitives.ButtonBase)
         {
             e.Handled = true;
-            if (_step < StepCount - 1)
-            {
-                Next_Click(this, new RoutedEventArgs());
-            }
-            else
-            {
-                Finish_Click(this, new RoutedEventArgs());
-            }
+            Finish_Click(this, new RoutedEventArgs());
         }
     }
 
@@ -70,12 +66,12 @@ public partial class FirstRunWindow : Window
         {
             var shell = ShellSettingsStore.Load();
             _alreadyCompletedOnboarding = shell.HasCompletedOnboarding;
-            SelectionShortcutText.Text = $"划词翻译　{shell.SelectionHotkey.DisplayName}";
-            ScreenshotShortcutText.Text = $"截图翻译　{shell.ScreenshotHotkey.DisplayName}";
-            QuickSearchShortcutText.Text = $"极速查词　{shell.QuickSearchHotkey.DisplayName}";
+            SelectionShortcutText.Text = shell.SelectionHotkey.DisplayName;
+            ScreenshotShortcutText.Text = shell.ScreenshotHotkey.DisplayName;
+            QuickSearchShortcutText.Text = shell.QuickSearchHotkey.DisplayName;
             if (shell.HasCompletedOnboarding)
             {
-                // 从「设置 → 通用 → 重新显示引导」再次打开：展示的永远是已保存的真实选择。
+                // 从「设置 → 通用 → 重新显示引导」再次打开：展示已保存的真实选择。
                 FreeEngineToggle.IsChecked = shell.FreeEngineConsent != FreeEngineConsent.Denied;
                 HistoryToggle.IsChecked = shell.HistoryEnabled;
                 StartupToggle.IsChecked = shell.StartWithWindows;
@@ -88,72 +84,14 @@ public partial class FirstRunWindow : Window
             // Keep default onboarding preview if settings cannot be read yet.
         }
 
-        try
+        if (!string.IsNullOrWhiteSpace(_hotkeyConflictDetail))
         {
-            var core = CoreBridge.GetSettings();
-            if (_alreadyCompletedOnboarding)
-            {
-                CloudToggle.IsChecked = core.NetworkEnabled;
-            }
+            HotkeyWarningText.Text = $"快捷键冲突：{_hotkeyConflictDetail}，可在「设置 → 快捷键」调整。";
+            HotkeyWarningBanner.Visibility = Visibility.Visible;
         }
-        catch
+        else
         {
-            // Core settings may not be initialized in standalone test runs.
-        }
-    }
-
-    private void ApplyStep()
-    {
-        WelcomeStep.Visibility = _step == 0 ? Visibility.Visible : Visibility.Collapsed;
-        PrivacyStep.Visibility = _step == 1 ? Visibility.Visible : Visibility.Collapsed;
-        DoneStep.Visibility = _step == 2 ? Visibility.Visible : Visibility.Collapsed;
-
-        BackButton.IsEnabled = _step > 0;
-        NextButton.Visibility = _step < StepCount - 1 ? Visibility.Visible : Visibility.Collapsed;
-        FinishButton.Visibility = _step == StepCount - 1 ? Visibility.Visible : Visibility.Collapsed;
-        StepIndicator.Text = $"第 {_step + 1} / {StepCount} 步";
-        if (_step == StepCount - 1)
-        {
-            DoneSummary.Text = BuildSummary();
-        }
-
-        StepScroller.ScrollToTop();
-        // 每一步都把焦点放到主按钮上，键盘用户直接按 Enter 就能继续。
-        Dispatcher.BeginInvoke(
-            System.Windows.Threading.DispatcherPriority.Input,
-            new Action(() => (_step == StepCount - 1 ? FinishButton : NextButton).Focus()));
-    }
-
-    private string BuildSummary()
-    {
-        var parts = new System.Collections.Generic.List<string>();
-        parts.Add(CloudToggle.IsChecked == true
-            ? "已允许连接云端翻译服务"
-            : "已关闭云端翻译（只使用本机模型）");
-        parts.Add(FreeEngineToggle.IsChecked == true
-            ? "已开启公共翻译（Google / Bing / 有道词典 / MyMemory），边输边译的中间结果不存历史"
-            : "公共翻译已关闭，不会发送任何文本");
-        parts.Add(HistoryToggle.IsChecked == true ? "翻译历史会保存在本机" : "不保存翻译历史");
-        parts.Add(StartupToggle.IsChecked == true ? "开机自动启动" : "开机不自动启动");
-        parts.Add(DiagnosticsToggle.IsChecked == true ? "允许上报脱敏诊断" : "不上报任何诊断");
-        return string.Join("；", parts) + "。";
-    }
-
-    private void Back_Click(object sender, RoutedEventArgs e)
-    {
-        if (_step > 0)
-        {
-            _step--;
-            ApplyStep();
-        }
-    }
-
-    private void Next_Click(object sender, RoutedEventArgs e)
-    {
-        if (_step < StepCount - 1)
-        {
-            _step++;
-            ApplyStep();
+            HotkeyWarningBanner.Visibility = Visibility.Collapsed;
         }
     }
 
@@ -197,11 +135,10 @@ public partial class FirstRunWindow : Window
 
     /// <summary>
     /// Writes the choices once. Nothing here may throw into a closing window:
-    /// a failed write only means the wizard may appear again.
+    /// a failed write only means the welcome card may appear again.
     /// </summary>
     private void Persist()
     {
-        var cloud = CloudToggle.IsChecked == true;
         var freeEngine = FreeEngineToggle.IsChecked == true;
         var history = HistoryToggle.IsChecked == true;
         var startup = StartupToggle.IsChecked == true;
@@ -209,9 +146,13 @@ public partial class FirstRunWindow : Window
 
         try
         {
+            var hadPersistedFile = File.Exists(StoragePaths.ShellSettings);
             ShellSettingsStore.Update(current => current with
             {
                 FreeEngineConsent = freeEngine ? FreeEngineConsent.Allowed : FreeEngineConsent.Denied,
+                FreeEngineProvider = (!_alreadyCompletedOnboarding && !hadPersistedFile)
+                    ? FreeEngineProvider.Auto
+                    : current.FreeEngineProvider,
                 HistoryEnabled = history,
                 StartWithWindows = startup,
                 IssueUploadConsent = diagnostics,
@@ -220,16 +161,7 @@ public partial class FirstRunWindow : Window
         }
         catch (Exception)
         {
-            // Best-effort: the wizard simply reappears next launch.
-        }
-
-        try
-        {
-            _ = CoreBridge.UpdateSettingsAsync(settings => settings with { NetworkEnabled = cloud });
-        }
-        catch (Exception)
-        {
-            // The core write is queued on a background thread; never block close.
+            // Best-effort: the welcome card simply reappears next launch.
         }
 
         try
@@ -245,7 +177,7 @@ public partial class FirstRunWindow : Window
         }
         catch (Exception)
         {
-            // An OS-level startup change must never break the wizard.
+            // An OS-level startup change must never break closing.
         }
     }
 }

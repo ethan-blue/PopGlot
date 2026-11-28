@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-surface="floating" data-theme="dark">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>PopGlot 浮窗</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+<link rel="stylesheet" href="compact.css" />
+<link rel="stylesheet" href="text-surfaces.css" />
+</head>
+<body>
+<div class="win win-float" id="fpRoot">
+  <!-- Minimalist 34px Top Bar -->
+  <div class="fp-topbar" id="fpTopbar">
+    <div class="row" style="gap:2px">
+      <button class="icon-btn icon-btn-sm active" id="fpPinBtn" type="button" title="置顶浮窗" aria-label="置顶浮窗" aria-pressed="true"></button>
+      <button class="icon-btn icon-btn-sm" id="fpRouteBtn" type="button" title="切换翻译引擎" aria-label="切换翻译引擎"></button>
+      <button class="icon-btn icon-btn-sm" id="fpStyleBtn" type="button" title="切换译文风格" aria-label="切换译文风格"></button>
+    </div>
+
+    <div class="fp-lang-pill" role="group" aria-label="语言方向">
+      <button class="fp-lang-part" id="fpSrcLangBtn" type="button" title="源语言">自动</button>
+      <button class="fp-lang-swap" id="fpSwapLangBtn" type="button" title="交换语言 (Ctrl+L)" aria-label="交换语言">⇄</button>
+      <button class="fp-lang-part" id="fpTgtLangBtn" type="button" title="目标语言">简中</button>
+    </div>
+
+    <div class="row" style="gap:2px">
+      <button class="icon-btn icon-btn-sm" id="fpCompareQuickBtn" type="button" title="多引擎同屏对比" aria-label="多引擎对比" hidden></button>
+      <button class="icon-btn icon-btn-sm" id="fpOpenWbBtn" type="button" title="在主工作台打开" aria-label="在主工作台打开"></button>
+      <button class="icon-btn icon-btn-sm" id="fpSettingBtn" type="button" title="设置" aria-label="设置"></button>
+      <button class="icon-btn icon-btn-sm" id="fpCloseBtn" type="button" title="关闭 (Esc)" aria-label="关闭"></button>
+    </div>
+
+    <div class="loading-hairline" id="fpProgressBar" hidden aria-hidden="true">
+      <div class="loading-hairline-bar"></div>
+    </div>
+  </div>
+
+  <!-- Hug-Content Body: Always-Visible Editable Source + Tweakable Translation Cards -->
+  <div class="fp-body-wrap" id="fpBodyWrap">
+    <div class="fp-context-bar" id="fpFixedRegionBar" hidden>
+      <div class="row fp-context-text">
+        <span class="dot" id="fpFixedRegionDot"></span>
+        <span class="fp-context-text" id="fpFixedRegionMeta"></span>
+      </div>
+      <div class="row">
+        <button class="btn btn-xs" id="fpRecaptureBtn" type="button">重译</button>
+        <button class="btn btn-xs" id="fpReselectBtn" type="button">重选</button>
+      </div>
+    </div>
+
+    <div class="fp-context-bar" id="fpOcrNoticeBar" hidden>
+      <span class="fp-context-text">缺少英文 OCR 包，可直接改字按 Enter 重译</span>
+      <button class="icon-btn icon-btn-sm" id="fpOcrNoticeDismissBtn" type="button" title="关闭提示" aria-label="关闭提示"></button>
+    </div>
+
+    <!-- Compact Inline-Editable Source Box -->
+    <div class="fp-src-box" id="fpSrcEditor">
+      <textarea class="fp-source-textarea" id="fpSrcTextarea" rows="2" placeholder="输入或微调划词原文…" aria-label="浮窗原文编辑"></textarea>
+      <div class="fp-src-actions">
+        <div class="row" style="gap:2px">
+          <button class="icon-btn icon-btn-sm" id="fpSrcSpeakBtn" type="button" title="朗读原文" aria-label="朗读原文"></button>
+          <button class="icon-btn icon-btn-sm" id="fpSrcCopyBtn" type="button" title="复制原文" aria-label="复制原文"></button>
+          <button class="icon-btn icon-btn-sm" id="fpJoinLinesBtn" type="button" title="合并换行断句" aria-label="合并断行"></button>
+          <button class="icon-btn icon-btn-sm" id="fpSrcClearBtn" type="button" title="清空" aria-label="清空原文"></button>
+        </div>
+        <button class="send-btn" id="fpRetranslateBtn" style="width:24px;height:22px" type="button" title="按修改后的原文重译 (Ctrl+Enter)" aria-label="重译"></button>
+      </div>
+    </div>
+
+    <!-- Stacked Hero Translation Cards -->
+    <div class="fp-stream" id="fpStream"></div>
+  </div>
+</div>
+
+<div class="toast toast-compact" id="toastEl" role="status" aria-live="polite"></div>
+
+<script src="text-surfaces.js"></script>
+<script src="floating.js"></script>
+</body>
+</html>

@@ -92,22 +92,22 @@
                                 </StackPanel>
                                 <!-- 底部操作栏：独立占行自适应流动，确保窄窗口下多操作与长规则名互不挤占 -->
                                 <WrapPanel Margin="0,10,0,0">
-                                    <Button x:Name="ActiveResetDefaultButton" Style="{StaticResource GhostButton}"
+                                    <Button local:Ui.Icon="{StaticResource IconRestore}" x:Name="ActiveResetDefaultButton" Style="{StaticResource GhostButton}"
                                             Padding="10,4" Margin="0,0,8,4" Visibility="Collapsed"
                                             Content="恢复默认" ToolTip="恢复使用系统默认提示词（准确）"
                                             AutomationProperties.Name="恢复系统默认提示词"
                                             Click="ActiveResetDefault_Click" />
-                                    <Button x:Name="ActiveCopyButton" Style="{StaticResource GhostButton}"
+                                    <Button local:Ui.Icon="{StaticResource IconCopy}" x:Name="ActiveCopyButton" Style="{StaticResource GhostButton}"
                                             Padding="10,4" Margin="0,0,8,4"
                                             Content="复制指令" ToolTip="复制当前提示词指令到剪贴板"
                                             AutomationProperties.Name="复制当前提示词指令"
                                             Click="ActiveCopy_Click" />
-                                    <Button x:Name="ActiveForkButton" Style="{StaticResource GhostButton}"
+                                    <Button local:Ui.Icon="{StaticResource IconAdd}" x:Name="ActiveForkButton" Style="{StaticResource GhostButton}"
                                             Padding="10,4" Margin="0,0,8,4"
                                             Content="新建副本" ToolTip="以此模板为起点创建自定义规则"
                                             AutomationProperties.Name="基于此规则新建"
                                             Click="ActiveFork_Click" />
-                                    <Button x:Name="ActiveEditButton" Style="{StaticResource GhostButton}"
+                                    <Button local:Ui.Icon="{StaticResource IconEdit}" x:Name="ActiveEditButton" Style="{StaticResource GhostButton}"
                                             Padding="10,4" Margin="0,0,8,4" Visibility="Collapsed"
                                             Content="编辑规则" ToolTip="编辑此自定义规则"
                                             AutomationProperties.Name="编辑当前自定义规则"
@@ -212,7 +212,7 @@
                                                             <Button Tag="{Binding Id}" Content="取消" Style="{StaticResource GhostButton}"
                                                                     Padding="12,4" AutomationProperties.Name="取消删除规则"
                                                                     Click="CancelDeleteConfirm_Click" />
-                                                            <Button Tag="{Binding Id}" Content="删除" Style="{StaticResource DangerButton}"
+                                                            <Button local:Ui.Icon="{StaticResource IconDelete}" Tag="{Binding Id}" Content="删除" Style="{StaticResource DangerButton}"
                                                                     Padding="12,4" Margin="8,0,0,0"
                                                                     AutomationProperties.Name="{Binding DisplayName, StringFormat=确认删除规则：{0}}"
                                                                     Click="DeleteConfirmed_Click"
@@ -249,7 +249,7 @@
                                TextWrapping="Wrap" TextAlignment="Center" HorizontalAlignment="Center"
                                AutomationProperties.LiveSetting="Assertive"
                                AutomationProperties.Name="提示词模板读取失败原因" />
-                    <Button x:Name="RetryLoadButton" Content="重试" Style="{StaticResource PrimaryButton}"
+                    <Button local:Ui.Icon="{StaticResource IconRefresh}" x:Name="RetryLoadButton" Content="重试" Style="{StaticResource PrimaryButton}"
                             Padding="16,7" Margin="0,14,0,0" HorizontalAlignment="Center"
                             AutomationProperties.Name="重新读取提示词模板"
                             Click="RetryLoad_Click" />
@@ -268,7 +268,7 @@
                     </Grid.RowDefinitions>
 
                     <Grid Grid.Row="0" Margin="0,0,0,12">
-                        <Button Content="返回" Style="{StaticResource GhostButton}" Padding="8,5"
+                        <Button local:Ui.Icon="{StaticResource IconArrowLeft}" Content="返回" Style="{StaticResource GhostButton}" Padding="8,5"
                                 HorizontalAlignment="Left" AutomationProperties.Name="返回模板列表"
                                 Click="BackToList_Click" />
                     </Grid>
@@ -294,6 +294,23 @@
                                        AutomationProperties.Name="模板编辑状态说明" />
 
                             <StackPanel x:Name="EditorFieldsPanel">
+                                <!-- 常用预设一键填入（仅自定义模板编辑/新建时可见） -->
+                                <Border x:Name="QuickPresetsPanel" Style="{StaticResource PromptSectionCard}">
+                                    <StackPanel>
+                                        <TextBlock Text="常用模板预设（点击一键填入）" Style="{StaticResource PromptSectionTitle}" Margin="0,0,0,6" />
+                                        <WrapPanel>
+                                            <Button Style="{StaticResource TokenChipButton}" Content="双语对照润色" Tag="bilingual"
+                                                    AutomationProperties.Name="填入双语对照润色模板" Click="QuickPreset_Click" />
+                                            <Button Style="{StaticResource TokenChipButton}" Content="英文语法纠错" Tag="grammar"
+                                                    AutomationProperties.Name="填入英文语法纠错模板" Click="QuickPreset_Click" />
+                                            <Button Style="{StaticResource TokenChipButton}" Content="单词词典详解" Tag="dictionary"
+                                                    AutomationProperties.Name="填入单词词典详解模板" Click="QuickPreset_Click" />
+                                            <Button Style="{StaticResource TokenChipButton}" Content="代码与报错解析" Tag="code"
+                                                    AutomationProperties.Name="填入代码与报错解析模板" Click="QuickPreset_Click" />
+                                        </WrapPanel>
+                                    </StackPanel>
+                                </Border>
+
                                 <!-- 模板信息 -->
                                 <Border Style="{StaticResource PromptSectionCard}">
                                     <StackPanel>
@@ -316,6 +333,7 @@
                                                          AutomationProperties.Name="模板名称"
                                                          TextChanged="EditorField_Changed" />
                                                 <TextBlock x:Name="NameCounterText" Style="{StaticResource CounterText}"
+                                                           Visibility="Collapsed"
                                                            AutomationProperties.Name="模板名称用量计数"
                                                            Text="0/64" />
                                             </StackPanel>
@@ -328,6 +346,7 @@
                                                          AutomationProperties.Name="模板说明"
                                                          TextChanged="EditorField_Changed" />
                                                 <TextBlock x:Name="DescriptionCounterText" Style="{StaticResource CounterText}"
+                                                           Visibility="Collapsed"
                                                            AutomationProperties.Name="模板说明用量计数"
                                                            Text="0/256" />
                                             </StackPanel>
@@ -363,7 +382,7 @@
                                                  local:Ui.Placeholder="例如：请把原文准确译成 {{target_language}}，用词自然，保留专有名词。"
                                                  AutomationProperties.Name="指令正文"
                                                  TextChanged="EditorField_Changed" />
-                                        <WrapPanel Margin="0,4,0,0">
+                                        <WrapPanel Margin="0,4,0,0" Visibility="Collapsed">
                                             <TextBlock Style="{StaticResource Caption}" Margin="0,0,12,0"
                                                        Text="最多 8192 字节" />
                                             <TextBlock x:Name="InstructionCounterText"
@@ -383,10 +402,12 @@
                                                     ToolTip="插入目标语言变量"
                                                     Click="VariableChip_Click" />
                                             <Button Style="{StaticResource TokenChipButton}" Content="{}{{domain}}"
+                                                    Visibility="Collapsed"
                                                     AutomationProperties.Name="插入变量 domain"
                                                     ToolTip="插入领域变量（留空时使用默认值）"
                                                     Click="VariableChip_Click" />
                                             <Button Style="{StaticResource TokenChipButton}" Content="{}{{audience}}"
+                                                    Visibility="Collapsed"
                                                     AutomationProperties.Name="插入变量 audience"
                                                     ToolTip="插入受众变量（留空时使用默认值）"
                                                     Click="VariableChip_Click" />
@@ -394,8 +415,8 @@
                                     </StackPanel>
                                 </Border>
 
-                                <!-- 默认领域与受众 -->
-                                <Border Style="{StaticResource PromptSectionCard}">
+                                <!-- 默认领域与受众（已折叠，保留控件名兼容） -->
+                                <Border Style="{StaticResource PromptSectionCard}" Visibility="Collapsed">
                                     <StackPanel>
                                         <TextBlock Text="默认领域与受众" Style="{StaticResource PromptSectionTitle}" />
                                         <TextBlock Text="没有单独指定时默认套用；最多 256 字"
@@ -436,8 +457,8 @@
                                     </StackPanel>
                                 </Border>
 
-                                <!-- 编译预览 -->
-                                <Border Style="{StaticResource PromptSectionCard}">
+                                <!-- 编译预览（已折叠，保留控件名兼容） -->
+                                <Border Style="{StaticResource PromptSectionCard}" Visibility="Collapsed">
                                     <StackPanel>
                                         <Grid>
                                             <Grid.ColumnDefinitions>
@@ -445,7 +466,7 @@
                                                 <ColumnDefinition Width="Auto" />
                                             </Grid.ColumnDefinitions>
                                             <TextBlock Text="效果预览" Style="{StaticResource PromptSectionTitle}" VerticalAlignment="Center" />
-                                            <Button x:Name="CopyPreviewButton" Grid.Column="1" Content="复制"
+                                            <Button local:Ui.Icon="{StaticResource IconCopy}" x:Name="CopyPreviewButton" Grid.Column="1" Content="复制"
                                                     VerticalAlignment="Top" Style="{StaticResource GhostButton}"
                                                     Padding="10,5" AutomationProperties.Name="复制效果预览结果"
                                                     Click="CopyPreview_Click" />
@@ -479,10 +500,10 @@
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">
                                 <Button x:Name="DraftCancelButton" Content="取消" Style="{StaticResource GhostButton}"
                                         AutomationProperties.Name="取消返回，留在编辑器" Click="DraftCancel_Click" />
-                                <Button x:Name="DraftDiscardButton" Content="放弃修改" Style="{StaticResource GhostButton}"
+                                <Button local:Ui.Icon="{StaticResource IconUndo}" x:Name="DraftDiscardButton" Content="放弃修改" Style="{StaticResource GhostButton}"
                                         Margin="8,0,0,0" AutomationProperties.Name="放弃未保存的模板修改"
                                         Click="DraftDiscard_Click" />
-                                <Button x:Name="DraftSaveButton" Content="保存并继续" Style="{StaticResource PrimaryButton}"
+                                <Button local:Ui.Icon="{StaticResource IconSave}" x:Name="DraftSaveButton" Content="保存并继续" Style="{StaticResource PrimaryButton}"
                                         Margin="8,0,0,0" AutomationProperties.Name="保存模板并继续"
                                         Click="DraftSave_Click" />
                             </StackPanel>
@@ -512,19 +533,19 @@
                                     <Button x:Name="EditorDeleteCancelButton" Content="取消" Style="{StaticResource GhostButton}"
                                             Padding="12,4" AutomationProperties.Name="取消删除模板"
                                             Click="EditorDeleteConfirmCancel_Click" />
-                                    <Button x:Name="EditorDeleteConfirmButton" Content="删除" Style="{StaticResource DangerButton}"
+                                    <Button local:Ui.Icon="{StaticResource IconDelete}" x:Name="EditorDeleteConfirmButton" Content="删除" Style="{StaticResource DangerButton}"
                                             Padding="12,4" Margin="8,0,0,0"
                                             AutomationProperties.Name="确认删除模板"
                                             Click="EditorDeleteConfirmDelete_Click" />
                                 </StackPanel>
                             </StackPanel>
-                            <Button x:Name="DeleteTemplateButton" Grid.Row="1" Content="删除模板" HorizontalAlignment="Left"
+                            <Button local:Ui.Icon="{StaticResource IconDelete}" x:Name="DeleteTemplateButton" Grid.Row="1" Content="删除模板" HorizontalAlignment="Left"
                                     Style="{StaticResource DangerButton}" Padding="12,6"
                                     AutomationProperties.Name="删除自定义模板"
                                     ToolTip="删除此模板及其历史修订"
                                     Click="EditorDelete_Click" />
                             <StackPanel Grid.Row="1" Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right">
-                                <Button x:Name="CopyBuiltinButton" Content="基于此规则新建" Style="{StaticResource PrimaryButton}"
+                                <Button local:Ui.Icon="{StaticResource IconCopy}" x:Name="CopyBuiltinButton" Content="基于此规则新建" Style="{StaticResource PrimaryButton}"
                                         Padding="14,6" Margin="0,0,8,0" Visibility="Collapsed"
                                         AutomationProperties.Name="基于此规则新建" Click="CopyBuiltinEditor_Click" />
                                 <Border x:Name="EditorDirtyBadge" Visibility="Collapsed"
@@ -535,7 +556,7 @@
                                 <Button x:Name="CancelEditButton" Content="取消" Style="{StaticResource GhostButton}"
                                         Padding="12,6" AutomationProperties.Name="取消编辑并返回模板列表"
                                         Click="CancelEdit_Click" />
-                                <Button x:Name="SaveTemplateButton" Content="保存" Margin="8,0,0,0"
+                                <Button local:Ui.Icon="{StaticResource IconSave}" x:Name="SaveTemplateButton" Content="保存" Margin="8,0,0,0"
                                         Style="{StaticResource PrimaryButton}" Padding="16,6"
                                         AutomationProperties.Name="保存模板"
                                         Click="SaveTemplate_Click" />

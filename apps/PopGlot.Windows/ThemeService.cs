@@ -8,7 +8,7 @@ namespace PopGlot.Windows;
 
 /// <summary>
 /// Owns the colour tokens and window chrome styling for the application.
-/// Formatted with high-contrast, premium Raycast/Linear-grade design tokens.
+/// Resolves the light, dark, and Windows high-contrast palettes.
 /// </summary>
 internal static partial class ThemeService
 {
@@ -18,6 +18,8 @@ internal static partial class ThemeService
     private static ThemePreference _preference = ThemePreference.System;
     private static bool _watchingSystem;
     private static UserPreferenceChangedEventHandler? _systemPreferenceHandler;
+    private static bool? _lastAppliedDark;
+    private static bool? _lastAppliedHighContrast;
 
     /// <summary>
     /// Testable seam: when non-null it replaces <see cref="SystemParameters.HighContrast"/>
@@ -65,38 +67,58 @@ internal static partial class ThemeService
             _ => !SystemPrefersLight(),
         };
 
-        IsDark = isHighContrast ? !SystemPrefersLight() : dark;
+        var nextIsDark = isHighContrast ? !SystemPrefersLight() : dark;
+        var stateChanged = _lastAppliedDark != nextIsDark || _lastAppliedHighContrast != isHighContrast;
+        IsDark = nextIsDark;
+        _lastAppliedDark = nextIsDark;
+        _lastAppliedHighContrast = isHighContrast;
+
         var tokens = dark ? DarkTokens : LightTokens;
         var resources = Application.Current?.Resources;
         if (resources is null)
         {
+            if (stateChanged)
+            {
+                ThemeChanged?.Invoke(null, EventArgs.Empty);
+            }
             return;
         }
 
+        var highContrastPalette = isHighContrast ? GetSystemHighContrastPalette() : null;
+        var anyMutated = stateChanged;
         foreach (var (key, value) in tokens)
         {
+            if (highContrastPalette?.ContainsKey(key) == true) continue;
             var color = ParseColor(value);
             if (key == "ShadowColor")
             {
-                resources[key] = isHighContrast ? Colors.Transparent : color;
+                var targetShadow = isHighContrast ? Colors.Transparent : color;
+                if (resources[key] is not Color existingShadow || existingShadow != targetShadow)
+                {
+                    resources[key] = targetShadow;
+                    anyMutated = true;
+                }
                 continue;
             }
-            if (resources[key] is SolidColorBrush existing && !existing.IsFrozen)
+            if (SetTokenBrush(resources, key, color))
             {
-                existing.Color = color;
-                continue;
+                anyMutated = true;
             }
-            // Theme token brushes remain mutable so controls that retained a
-            // FindResource reference observe future theme changes in place.
-            resources[key] = new SolidColorBrush(color);
         }
 
-        if (isHighContrast)
+        if (highContrastPalette is not null)
         {
-            ApplyHighContrastOverrides(resources);
+            ApplyHighContrastOverrides(resources, highContrastPalette, ref anyMutated);
+        }
+        else if (SetTokenBrush(resources, "ShadowBrush", Colors.Black))
+        {
+            anyMutated = true;
         }
 
-        ThemeChanged?.Invoke(null, EventArgs.Empty);
+        if (anyMutated)
+        {
+            ThemeChanged?.Invoke(null, EventArgs.Empty);
+        }
     }
 
     /// <summary>
@@ -194,7 +216,12 @@ internal static partial class ThemeService
 
     internal static void ApplyHighContrastOverrides(ResourceDictionary resources)
     {
-        var palette = HighContrastPalette(
+        var mutated = false;
+        ApplyHighContrastOverrides(resources, GetSystemHighContrastPalette(), ref mutated);
+    }
+
+    private static IReadOnlyDictionary<string, Color> GetSystemHighContrastPalette() =>
+        HighContrastPalette(
             System.Windows.SystemColors.WindowColor,
             System.Windows.SystemColors.WindowTextColor,
             System.Windows.SystemColors.HighlightColor,
@@ -202,26 +229,51 @@ internal static partial class ThemeService
             System.Windows.SystemColors.GrayTextColor,
             System.Windows.SystemColors.HotTrackColor);
 
+    private static void ApplyHighContrastOverrides(
+        ResourceDictionary resources,
+        IReadOnlyDictionary<string, Color> palette,
+        ref bool anyMutated)
+    {
         foreach (var (key, color) in palette)
         {
-            SetTokenBrush(resources, key, color);
+            if (SetTokenBrush(resources, key, color))
+            {
+                anyMutated = true;
+            }
         }
 
         // Explicit whitelist handling (see HighContrastExplicitWhitelist):
         // effects never inherit theme colours under HC.
-        resources["ShadowColor"] = Colors.Transparent;
-        resources["ShadowBrush"] = Brushes.Transparent;
+        if (resources["ShadowColor"] is not Color existingShadow || existingShadow != Colors.Transparent)
+        {
+            resources["ShadowColor"] = Colors.Transparent;
+            anyMutated = true;
+        }
+        if (SetTokenBrush(resources, "ShadowBrush", Colors.Transparent))
+        {
+            anyMutated = true;
+        }
         // OverlayScrimBrush stays at its translucent palette value on purpose.
     }
 
-    private static void SetTokenBrush(ResourceDictionary resources, string key, Color color)
+    private static bool SetTokenBrush(ResourceDictionary resources, string key, Color color)
     {
-        if (resources[key] is SolidColorBrush existing && !existing.IsFrozen)
+        if (resources[key] is SolidColorBrush existing)
         {
-            existing.Color = color;
-            return;
+            // Replacing an unchanged frozen brush invalidates every resource consumer.
+            if (existing.Color == color)
+            {
+                return false;
+            }
+            // Mutable brushes preserve references already held by controls.
+            if (!existing.IsFrozen)
+            {
+                existing.Color = color;
+                return true;
+            }
         }
         resources[key] = new SolidColorBrush(color);
+        return true;
     }
 
     private static Color ParseColor(string value) =>
@@ -338,52 +390,50 @@ internal static partial class ThemeService
     // text, so low-emphasis copy never turns into grey mush.
     internal static readonly (string Key, string Value)[] DarkTokens =
     [
-        ("CanvasBrush", "#101216"),
-        ("SidebarBrush", "#14171E"),
-        ("SurfaceBrush", "#181B22"),
-        ("SurfaceMutedBrush", "#14161D"),
-        ("SurfaceRaisedBrush", "#20242E"),
-        ("SurfaceHoverBrush", "#272C38"),
-        ("SurfacePressedBrush", "#353C4D"),
-        ("InputBrush", "#181B22"),
-        ("ResultSurfaceBrush", "#181B22"),
-        ("BorderSubtleBrush", "#2D3342"),
-        ("BorderStrongBrush", "#6B768D"),
-        ("AccentBrush", "#7C89D9"),
-        ("AccentHoverBrush", "#8F9BE3"),
-        ("AccentPressedBrush", "#6976C4"),
-        ("AccentTextBrush", "#071224"),
-        ("AccentSoftBrush", "#20243A"),
-        // 必须 ≥3:1 于 AccentSoft 软底与 Input 输入底（WCAG 非文本对比）。
-        // 旧值 #59649D 在 AccentSoft #20243A 上仅 2.72:1。
-        ("AccentBorderBrush", "#6B77B5"),
+        ("CanvasBrush", "#1B1B1B"),
+        ("SidebarBrush", "#1E1E1E"),
+        ("SurfaceBrush", "#242424"),
+        ("SurfaceMutedBrush", "#202020"),
+        ("SurfaceRaisedBrush", "#2A2A2A"),
+        ("SurfaceHoverBrush", "#333333"),
+        ("SurfacePressedBrush", "#3D3D3D"),
+        ("InputBrush", "#242424"),
+        ("ResultSurfaceBrush", "#242424"),
+        ("BorderSubtleBrush", "#363636"),
+        ("BorderStrongBrush", "#767676"),
+        ("AccentBrush", "#6EA8E5"),
+        ("AccentHoverBrush", "#85B8ED"),
+        ("AccentPressedBrush", "#6399D4"),
+        ("AccentTextBrush", "#112133"),
+        ("AccentSoftBrush", "#263345"),
+        ("AccentBorderBrush", "#7592B7"),
         // Focus ring: strong enough to clear 3:1 against every resting
         // surface, unlike the soft AccentBorder it replaces.
-        ("FocusBrush", "#7C89D9"),
+        ("FocusBrush", "#6EA8E5"),
         // 主按钮用品牌蓝系（深一档，配白字）：既保留品牌色又保证按钮
         // 文字 AA 级对比；浅色 Accent 只用于强调/链接/选中。
-        ("PrimaryBrush", "#5562B3"),
-        ("PrimaryHoverBrush", "#5B69BE"),
-        ("PrimaryPressedBrush", "#4B579F"),
-        ("PrimaryTextBrush", "#F7F8FC"),
-        ("TextPrimaryBrush", "#EEF0F4"),
-        ("TextSecondaryBrush", "#A8B0BD"),
-        ("TextTertiaryBrush", "#939BAA"),
-        ("TextDisabledBrush", "#565F6E"),
-        ("DangerBrush", "#FF6B7D"),
-        ("DangerSoftBrush", "#401C25"),
+        ("PrimaryBrush", "#2563B8"),
+        ("PrimaryHoverBrush", "#1E54A0"),
+        ("PrimaryPressedBrush", "#214E8A"),
+        ("PrimaryTextBrush", "#FFFFFF"),
+        ("TextPrimaryBrush", "#EFEFEF"),
+        ("TextSecondaryBrush", "#B0B0B0"),
+        ("TextTertiaryBrush", "#949494"),
+        ("TextDisabledBrush", "#6D6D6D"),
+        ("DangerBrush", "#EC9B9E"),
+        ("DangerSoftBrush", "#3C282A"),
         // Danger hover/pressed keep AA text contrast in the dark theme: the
         // bright red fill would drop white text to ~2.6:1, so the dark theme
         // deepens the soft fill and keeps the red text instead.
-        ("DangerHoverBrush", "#52222E"),
-        ("DangerHoverTextBrush", "#FF6B7D"),
-        ("DangerPressedBrush", "#4E1E28"),
-        ("DangerPressedTextBrush", "#FF6B7D"),
-        ("WarningBrush", "#F2B95C"),
-        ("WarningSoftBrush", "#3D2D14"),
-        ("SuccessBrush", "#3DD68C"),
-        ("SuccessSoftBrush", "#143826"),
-        ("OverlayScrimBrush", "#C8101216"),
+        ("DangerHoverBrush", "#483033"),
+        ("DangerHoverTextBrush", "#EC9B9E"),
+        ("DangerPressedBrush", "#402A2D"),
+        ("DangerPressedTextBrush", "#EC9B9E"),
+        ("WarningBrush", "#D7B583"),
+        ("WarningSoftBrush", "#342C22"),
+        ("SuccessBrush", "#91BAA0"),
+        ("SuccessSoftBrush", "#24352B"),
+        ("OverlayScrimBrush", "#C81B1B1B"),
         // Window edge boundary: transparent in the normal themes (the windows
         // carry their own subtle borders), remapped to WindowText under system
         // high contrast so floating windows get a crisp visible boundary.
@@ -393,36 +443,31 @@ internal static partial class ThemeService
 
     internal static readonly (string Key, string Value)[] LightTokens =
     [
-        ("CanvasBrush", "#F6F7F9"),
-        ("SidebarBrush", "#FAFAFC"),
+        ("CanvasBrush", "#F3F5F8"),
+        ("SidebarBrush", "#ECEFF4"),
         ("SurfaceBrush", "#FFFFFF"),
-        ("SurfaceMutedBrush", "#F8F9FA"),
+        ("SurfaceMutedBrush", "#F7F9FB"),
         ("SurfaceRaisedBrush", "#FFFFFF"),
-        ("SurfaceHoverBrush", "#EDEFF3"),
-        ("SurfacePressedBrush", "#D7DDE6"),
+        ("SurfaceHoverBrush", "#E7ECF2"),
+        ("SurfacePressedBrush", "#DCE3EC"),
         ("InputBrush", "#FFFFFF"),
         ("ResultSurfaceBrush", "#FFFFFF"),
-        ("BorderSubtleBrush", "#E2E5E9"),
+        ("BorderSubtleBrush", "#D5DCE5"),
         ("BorderStrongBrush", "#8590A0"),
-        ("AccentBrush", "#5563B8"),
-        ("AccentHoverBrush", "#4855A4"),
-        ("AccentPressedBrush", "#3D478E"),
+        ("AccentBrush", "#185ABD"),
+        ("AccentHoverBrush", "#164F9F"),
+        ("AccentPressedBrush", "#134486"),
         ("AccentTextBrush", "#FFFFFF"),
-        ("AccentSoftBrush", "#EEF0FA"),
-        // Input-class hover border: must clear WCAG non-text 3:1 against the
-        // white InputBackground. The old #AAB1D9 measured 2.10:1; #737ECB
-        // measures 3.77:1 on #FFFFFF (and 3.31:1 on AccentSoft #EEF0FA)
-        // while staying lighter than AccentBrush #5563B8, so the focus ring
-        // still outranks the hover hint.
-        ("AccentBorderBrush", "#737ECB"),
-        ("FocusBrush", "#5260B5"),
-        ("PrimaryBrush", "#5260B5"),
-        ("PrimaryHoverBrush", "#4652A0"),
-        ("PrimaryPressedBrush", "#3B4589"),
+        ("AccentSoftBrush", "#E8EFF9"),
+        ("AccentBorderBrush", "#617DA5"),
+        ("FocusBrush", "#185ABD"),
+        ("PrimaryBrush", "#185ABD"),
+        ("PrimaryHoverBrush", "#124799"),
+        ("PrimaryPressedBrush", "#134486"),
         ("PrimaryTextBrush", "#FFFFFF"),
-        ("TextPrimaryBrush", "#15171C"),
-        ("TextSecondaryBrush", "#4D545F"),
-        ("TextTertiaryBrush", "#656F7C"),
+        ("TextPrimaryBrush", "#181B20"),
+        ("TextSecondaryBrush", "#495260"),
+        ("TextTertiaryBrush", "#5D6777"),
         ("TextDisabledBrush", "#A6ACB7"),
         ("DangerBrush", "#C93148"),
         ("DangerSoftBrush", "#FCEBEE"),
@@ -430,11 +475,11 @@ internal static partial class ThemeService
         ("DangerHoverTextBrush", "#FFFFFF"),
         ("DangerPressedBrush", "#B02A3E"),
         ("DangerPressedTextBrush", "#FFFFFF"),
-        ("WarningBrush", "#9C5B00"),
-        ("WarningSoftBrush", "#FFF3DB"),
-        ("SuccessBrush", "#0B7350"),
-        ("SuccessSoftBrush", "#E3F6EF"),
-        ("OverlayScrimBrush", "#A615171C"),
+        ("WarningBrush", "#805522"),
+        ("WarningSoftBrush", "#F7EFE0"),
+        ("SuccessBrush", "#38664D"),
+        ("SuccessSoftBrush", "#E6F1E8"),
+        ("OverlayScrimBrush", "#A6181B20"),
         // Window edge boundary: transparent in the normal themes (the windows
         // carry their own subtle borders), remapped to WindowText under system
         // high contrast so floating windows get a crisp visible boundary.

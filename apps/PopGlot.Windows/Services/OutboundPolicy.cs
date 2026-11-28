@@ -57,8 +57,29 @@ internal sealed class FreeEngineAuthorization
     /// false (with a user-readable refusal) when the free engine was revoked,
     /// or when safe-mode/offline was switched on since the decision.
     /// </summary>
-    public bool TryClaimSend(out string? refusal) =>
-        OutboundPolicy.SendStillAllowed(Settings, out refusal);
+    public bool TryClaimSend(out string? refusal)
+    {
+        if (!OutboundPolicy.SendStillAllowed(Settings, out refusal))
+        {
+            return false;
+        }
+        if (ResolvedProvider is { } provider &&
+            provider is not FreeEngineProvider.Auto and not FreeEngineProvider.Custom)
+        {
+            try
+            {
+                if (OutboundPolicy.SettingsLoader().IsFreeRouteDisabled(provider))
+                {
+                    refusal = $"公共翻译线路「{EngineWording.DisplayNameFor(provider)}」已在设置中停用；未发送任何请求。";
+                    return false;
+                }
+            }
+            catch
+            {
+            }
+        }
+        return true;
+    }
 }
 
 /// <summary>
@@ -68,7 +89,7 @@ internal sealed class FreeEngineAuthorization
 internal static class OutboundPolicy
 {
     public const string FreeEngineDestination =
-        "你选中的公共翻译（Google translate.google.com / translate.googleapis.com / clients5.google.com、Bing cn.bing.com、有道词典 dict.youdao.com、MyMemory api.mymemory.translated.net，或手动选择的 Yandex translate.yandex.net（不加入自动优选）；选择「自动优选」时每次仅发送给当前选中的那一条）";
+        "你选中的公共翻译（Google translate.google.com / translate.googleapis.com / clients5.google.com、Bing edge.microsoft.com、有道词典 dict.youdao.com、MyMemory api.mymemory.translated.net，或手动选择的 Yandex translate.yandex.net（不加入自动优选）；选择「自动优选」时每次仅发送给当前选中的那一条）";
 
     /// <summary>Test seam: where consent is persisted. Production uses the real store.</summary>
     internal static Func<ShellSettings> SettingsLoader { get; set; } = () => ShellSettingsStore.Load();
@@ -82,6 +103,33 @@ internal static class OutboundPolicy
     /// the decision was issued against.
     /// </summary>
     internal static Func<ProviderSettings>? LiveSettingsLoader { get; set; }
+
+    /// <summary>
+    /// Safely resolves live <see cref="ProviderSettings"/> for outbound gates,
+    /// returning null in uninitialized test hosts instead of throwing.
+    /// </summary>
+    internal static ProviderSettings? TryResolveLiveSettings()
+    {
+        if (LiveSettingsLoader is { } loader)
+        {
+            try
+            {
+                return loader();
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+        try
+        {
+            return CoreBridge.GetSettings();
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
 
     /// <summary>
     /// The per-send re-check behind <see cref="FreeEngineAuthorization.TryClaimSend"/>.
@@ -137,12 +185,57 @@ internal static class OutboundPolicy
             denial = new TranslationError(
                 TranslationErrorKind.Configuration,
                 "未允许使用内置免费引擎；没有发送任何请求。",
-                "可在「设置 → 通用 → 重新显示引导」中重新选择，或配置自己的模型服务。");
+                "可在「设置 → 隐私 → 允许公共免费翻译线路」中开启。也可以在「设置 → 通用」选择「重新显示引导」，或在「引擎」添加自己的模型。");
             return false;
         }
 
         denial = null;
         authorization = new FreeEngineAuthorization(settings);
+        return true;
+    }
+
+    internal static bool TryAuthorizeCustomApi(
+        ProviderSettings settings,
+        CustomTranslationApiOptions options,
+        string? resolvedKey,
+        out TranslationError? denial,
+        out FreeEngineAuthorization? authorization)
+    {
+        authorization = null;
+        if (!options.IsEnabled)
+        {
+            denial = new TranslationError(
+                TranslationErrorKind.Configuration,
+                $"自定义翻译 API「{options.Name}」已在设置中停用。",
+                "可在「引擎」重新启用，或将其移出多引擎对比组。");
+            return false;
+        }
+        if (!AllowsFreeEngine(settings, out denial, out var baseAuth) || baseAuth is null)
+        {
+            return false;
+        }
+        try
+        {
+            CustomTranslationApi.Validate(options, settings.AllowLanEndpoints);
+        }
+        catch (Exception ex)
+        {
+            denial = new TranslationError(
+                TranslationErrorKind.Configuration,
+                ex.Message,
+                "可在「引擎」检查自定义翻译 API 配置或局域网权限。");
+            return false;
+        }
+        if (options.RequestTemplate.Contains("{apiKey}", StringComparison.Ordinal) &&
+            string.IsNullOrWhiteSpace(resolvedKey))
+        {
+            denial = new TranslationError(
+                TranslationErrorKind.Configuration,
+                $"自定义翻译 API「{options.Name}」的请求模板包含 {{apiKey}}，但尚未配置密钥。",
+                "可在「引擎」填写 API Key 后重试。");
+            return false;
+        }
+        authorization = baseAuth.ForProvider(FreeEngineProvider.Custom);
         return true;
     }
 

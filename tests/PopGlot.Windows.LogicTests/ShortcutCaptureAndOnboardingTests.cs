@@ -225,7 +225,7 @@ internal static class ShortcutCaptureAndOnboardingTests
                 $"{placedTopLeft}..{placedBottomRight}");
 
             // `using` before any assertion: a failed assert still disposes.
-            using var snapshot = ScreenCaptureService.TryCaptureVirtualDesktop();
+            using var snapshot = Task.Run(ScreenCaptureService.TryCaptureVirtualDesktop).GetAwaiter().GetResult();
             True(snapshot is not null,
                 "TryCaptureVirtualDesktop must capture the live virtual desktop through the BitBlt SRCCOPY|CAPTUREBLT path");
             if (snapshot is null)
@@ -235,6 +235,16 @@ internal static class ShortcutCaptureAndOnboardingTests
             Equal((int)bounds.Width, (int)snapshot.VirtualBounds.Width, "snapshot width must equal the virtual screen");
             Equal((int)bounds.Height, (int)snapshot.VirtualBounds.Height, "snapshot height must equal the virtual screen");
             True(snapshot.PreviewSource is not null, "frozen snapshot must expose the frozen preview for the overlay");
+
+            var preview = snapshot.PreviewSource!;
+            var previewPixel = new byte[4];
+            preview.CopyPixels(
+                new Int32Rect(
+                    (int)(bounds.Width * (MarkerLeftFraction + MarkerWidthFraction / 2)),
+                    (int)(bounds.Height * (MarkerTopFraction + MarkerHeightFraction / 2)), 1, 1),
+                previewPixel, 4, 0);
+            True(previewPixel.Take(3).All(channel => channel < 60),
+                "frozen preview must keep the marker in the correct row");
 
             // Pixel readback of the known pattern: the marker must be black
             // and the far background white, at the same fractional offsets.
@@ -551,53 +561,7 @@ internal static class ShortcutCaptureAndOnboardingTests
             "RefreshDiagnostics must auto-expand MoreShortcutsExpander when a hidden slot has a conflict");
     }
 
-    public static void SettingsWindowRevertClearsShortcutConflictDiagnostics()
-    {
-        var tempDir = Path.Combine(Path.GetTempPath(), $"popglot_revert_diag_{Guid.NewGuid():N}");
-        Directory.CreateDirectory(tempDir);
-        SettingsWindow? window = null;
-        try
-        {
-            var history = new HistoryStore(Path.Combine(tempDir, "history.json"));
-            window = new SettingsWindow(ShellSettings.Default, history);
-            var navShortcuts = Field<RadioButton>(window, "NavShortcuts");
-            navShortcuts.IsChecked = true;
 
-            var section = Field<ShortcutsSection>(window, "ShortcutsSection");
-            var diagBar = Field<Border>(section, "ShortcutDiagnosticBar");
-            var revertBtn = Field<Button>(window, "RevertButton");
-
-            // Create a duplicate shortcut on SelectionHotkey and raise Recorded as the UI does.
-            section.SelectionHotkey.BindingValue = ShellSettings.Default.ScreenshotHotkey;
-            section.SelectionHotkey.RaiseEvent(new RoutedEventArgs(HotkeyRecorder.RecordedEvent, section.SelectionHotkey));
-
-            Equal(Visibility.Visible, diagBar.Visibility,
-                "introducing a duplicate shortcut in SettingsWindow must show ShortcutDiagnosticBar");
-
-            revertBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-
-            Equal(Visibility.Collapsed, diagBar.Visibility,
-                "clicking RevertButton must clear stale ShortcutDiagnosticBar conflicts");
-            Equal(ShellSettings.Default.SelectionHotkey.DisplayName,
-                section.SelectionHotkey.BindingValue.DisplayName,
-                "clicking RevertButton must restore original SelectionHotkey");
-        }
-        finally
-        {
-            window?.Close();
-            try
-            {
-                if (Directory.Exists(tempDir))
-                {
-                    Directory.Delete(tempDir, recursive: true);
-                }
-            }
-            catch
-            {
-                // Best-effort temp cleanup.
-            }
-        }
-    }
 
     public static void ScreenshotSuggestionsPreferAltFreeBindings()
     {

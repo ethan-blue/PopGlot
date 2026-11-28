@@ -1,0 +1,565 @@
+'use strict';
+
+(() => {
+  const UI = window.PopGlotTextSurfaces;
+  UI.injectSvgSprite();
+
+  const $ = (id) => document.getElementById(id);
+
+  const rootEl = $('qsRoot');
+  const qsBar = $('qsBar');
+  const engineBtn = $('qsEngineBtn');
+  const qsInput = $('qsInput');
+  const clearBtn = $('qsClearBtn');
+  const langDirBtn = $('qsLangDirBtn');
+  const enterBtn = $('qsEnterBtn');
+  const modeBtn = $('qsModeBtn');
+  const pinBtn = $('qsPinBtn');
+  const closeBtn = $('qsCloseBtn');
+  const progressBar = $('qsProgressBar');
+
+  const expandedBar = $('qsExpandedBar');
+  const expSrcLangBtn = $('qsExpSrcLangBtn');
+  const expSwapBtn = $('qsExpSwapBtn');
+  const expTgtLangBtn = $('qsExpTgtLangBtn');
+  const styleBtn = $('qsStyleBtn');
+  const copySourceBtn = $('qsCopySourceBtn');
+  const openMainBtn = $('qsOpenMainBtn');
+  const settingsBtn = $('qsSettingsBtn');
+
+  const qsBody = $('qsBody');
+  const liveBar = $('qsLiveBar');
+  const enableAiLiveBtn = $('qsEnableAiLiveBtn');
+
+  clearBtn.appendChild(UI.svgIcon('ic-clear', 14));
+  enterBtn.appendChild(UI.svgIcon('ic-enter', 13));
+  modeBtn.appendChild(UI.svgIcon('ic-expand', 13));
+  pinBtn.appendChild(UI.svgIcon('ic-pin', 13));
+  closeBtn.appendChild(UI.svgIcon('ic-close', 13));
+  styleBtn.appendChild(UI.svgIcon('ic-sliders', 13));
+  copySourceBtn.appendChild(UI.svgIcon('ic-copy', 13));
+  openMainBtn.appendChild(UI.svgIcon('ic-ext', 13));
+  settingsBtn.appendChild(UI.svgIcon('ic-gear', 13));
+
+  UI.wireDragBar(qsBar);
+  qsBar.addEventListener('dblclick', (e) => {
+    if (e.target.closest('button, input, textarea, select, a, [role="button"]')) return;
+    UI.postToHost({ type: 'toggleWindowMode' });
+  });
+
+  let currentSnapshot = null;
+  let lastBodyContentKey = '';
+  let bodyActionRefs = null;
+
+  function autoResizeInput() {
+    qsInput.style.height = 'auto';
+    const next = Math.min(80, Math.max(24, qsInput.scrollHeight));
+    qsInput.style.height = `${next}px`;
+  }
+
+  let lastReportedHeight = 0;
+  let layoutRafId = 0;
+  function reportLayoutHeight() {
+    if (!UI.IS_WPF_HOST || currentSnapshot?.mode === 'expanded') return;
+    const rect = rootEl.getBoundingClientRect();
+    const h = Math.ceil(rect.height);
+    if (h > 0 && h !== lastReportedHeight) {
+      lastReportedHeight = h;
+      UI.postToHost({ type: 'layoutHeight', height: h });
+    }
+  }
+
+  function scheduleLayoutHeight() {
+    if (!UI.IS_WPF_HOST || currentSnapshot?.mode === 'expanded' || layoutRafId) return;
+    layoutRafId = requestAnimationFrame(() => {
+      layoutRafId = 0;
+      reportLayoutHeight();
+    });
+  }
+
+  if (typeof ResizeObserver !== 'undefined') {
+    const observer = new ResizeObserver(() => scheduleLayoutHeight());
+    observer.observe(rootEl);
+  }
+
+  function renderSnapshot(snap) {
+    currentSnapshot = snap;
+    UI.applyTheme(snap.theme, snap.highContrast);
+
+    const mode = snap.mode === 'expanded' ? 'expanded' : 'compact';
+    document.documentElement.setAttribute('data-mode', mode);
+    if (mode === 'expanded') {
+      lastReportedHeight = 0;
+    }
+
+    const brandKey = String(snap.engineBrandKey || 'custom');
+    if (engineBtn.dataset.brandKey !== brandKey) {
+      engineBtn.dataset.brandKey = brandKey;
+      engineBtn.replaceChildren(UI.svgIcon(UI.brandIconId(brandKey), 13));
+    }
+    engineBtn.title = snap.engineTooltip || `${snap.engineLabel || '模型'}（点击切换）`;
+    engineBtn.disabled = Boolean(snap.routeBusy);
+
+    const q = snap.query || '';
+    if (document.activeElement !== qsInput && qsInput.value !== q) {
+      qsInput.value = q;
+      autoResizeInput();
+    }
+
+    clearBtn.hidden = q.length === 0;
+    const hasText = q.trim().length > 0;
+    enterBtn.disabled = !hasText;
+    enterBtn.hidden = !hasText && mode === 'compact';
+    enterBtn.setAttribute('aria-label', hasText ? '立即查询' : '立即查询（请先输入文本）');
+
+    langDirBtn.hidden = mode === 'expanded';
+    langDirBtn.textContent = snap.langBadgeText || '自动 → 简中';
+
+    expandedBar.hidden = mode !== 'expanded';
+    expSrcLangBtn.textContent = snap.sourceLang?.short || '自动';
+    expTgtLangBtn.textContent = snap.targetLang?.short || '简中';
+    styleBtn.disabled = !snap.styleEnabled;
+    styleBtn.title = snap.styleTooltip || `译文风格：${snap.styleLabel || '准确'}`;
+
+    const modeIcon = mode === 'expanded' ? 'ic-collapse' : 'ic-expand';
+    if (modeBtn.dataset.modeIcon !== modeIcon) {
+      modeBtn.dataset.modeIcon = modeIcon;
+      modeBtn.replaceChildren(UI.svgIcon(modeIcon, 13));
+    }
+    modeBtn.title = mode === 'expanded' ? '小窗模式' : '大窗模式';
+    modeBtn.setAttribute('aria-label', mode === 'expanded' ? '切换到小窗模式' : '切换到大窗模式');
+
+    pinBtn.classList.toggle('active', Boolean(snap.pinned));
+    pinBtn.setAttribute('aria-pressed', String(Boolean(snap.pinned)));
+    pinBtn.setAttribute('aria-label', snap.pinned ? '取消固定查词栏' : '固定查词栏');
+
+    progressBar.hidden = !snap.isProgressVisible;
+
+    renderBody(snap);
+
+    const f = snap.footer || {};
+    liveBar.hidden = !f.showEnableAiLivePrompt;
+
+    scheduleLayoutHeight();
+  }
+
+  function buildBodyContentKey(snap) {
+    return JSON.stringify([
+      snap.mode || 'compact',
+      Boolean(snap.isResultVisible),
+      Boolean(snap.isStreamLayerVisible),
+      snap.isStreamLayerVisible ? '' : (snap.finalText || ''),
+      snap.resultTitle || '',
+      snap.dictionaryBadge || '',
+      snap.phonetic || '',
+      snap.structuredDict || null,
+      snap.explanation || '',
+      Boolean(snap.explanationExpanded),
+      snap.error || null,
+      Array.isArray(snap.recentWords) ? snap.recentWords : [],
+      Array.isArray(snap.glossaryHits) ? snap.glossaryHits : [],
+      Boolean(snap.isIncompleteBadgeVisible),
+      snap.incompleteTone || '',
+      snap.incompleteBadgeText || '',
+    ]);
+  }
+
+  function syncBodyActionButtons(refs, snap) {
+    if (!refs) return;
+    if (refs.spkBtn) {
+      refs.spkBtn.hidden = !snap.canSpeak;
+      refs.spkBtn.classList.toggle('active', Boolean(snap.speaking));
+      const spkTitle = snap.speaking ? '停止朗读' : '朗读';
+      refs.spkBtn.title = spkTitle;
+      refs.spkBtn.setAttribute('aria-label', spkTitle);
+    }
+    if (refs.starBtn) {
+      if (refs.isPlainSingle) {
+        refs.starBtn.hidden = !snap.canStar;
+      } else {
+        refs.starBtn.disabled = !snap.canStar;
+      }
+      refs.starBtn.classList.toggle('active', Boolean(snap.starred));
+      const starTitle = snap.starred ? '取消收藏 (Ctrl+S)' : '收藏生词 (Ctrl+S)';
+      refs.starBtn.title = starTitle;
+      refs.starBtn.setAttribute('aria-label', starTitle);
+      const starIcon = snap.starred ? 'ic-star-fill' : 'ic-star';
+      if (refs.starBtn.dataset.icon !== starIcon) {
+        refs.starBtn.dataset.icon = starIcon;
+        refs.starBtn.replaceChildren(UI.svgIcon(starIcon, refs.isPlainSingle ? 13.5 : 14));
+      }
+    }
+    if (refs.copyBtn) {
+      refs.copyBtn.disabled = !snap.canCopy;
+    }
+  }
+
+  function renderBody(snap) {
+    const stickBottom = qsBody.scrollHeight - qsBody.clientHeight - qsBody.scrollTop <= 24;
+    qsBody.classList.toggle('is-dimmed', Boolean(snap.isDimmingPreviousResult));
+
+    const contentKey = buildBodyContentKey(snap);
+    if (contentKey === lastBodyContentKey && bodyActionRefs) {
+      if (snap.isStreamLayerVisible && bodyActionRefs.streamBox) {
+        UI.updateStreamTextIncremental(bodyActionRefs.streamBox, snap.streamText || '');
+        if (stickBottom) qsBody.scrollTop = qsBody.scrollHeight;
+      }
+      syncBodyActionButtons(bodyActionRefs, snap);
+      return;
+    }
+    lastBodyContentKey = contentKey;
+    bodyActionRefs = null;
+    qsBody.replaceChildren();
+
+    if (!snap.isResultVisible) {
+      const chips = Array.isArray(snap.recentWords) ? snap.recentWords : [];
+      if (chips.length > 0) {
+        qsBody.hidden = false;
+        const wrap = UI.el('div', 'qs-empty-wrap');
+        const chipRow = UI.el('div', 'row qs-empty-chips');
+        for (const word of chips) {
+          const chip = UI.el('button', 'qs-chip', word);
+          chip.type = 'button';
+          chip.addEventListener('click', () => {
+            qsInput.value = word;
+            autoResizeInput();
+            UI.postToHost({ type: 'pickRecent', word });
+            qsInput.focus();
+          });
+          chipRow.appendChild(chip);
+        }
+        wrap.appendChild(chipRow);
+        qsBody.appendChild(wrap);
+      } else if (snap.mode === 'expanded') {
+        qsBody.hidden = false;
+        qsBody.appendChild(UI.el('div', 'dim', '输入词句后按 Enter 查询'));
+      } else {
+        qsBody.hidden = true;
+      }
+      return;
+    }
+
+    qsBody.hidden = false;
+    const refs = { isPlainSingle: false, streamBox: null, spkBtn: null, starBtn: null, copyBtn: null };
+
+    const isPlainSingle = !snap.structuredDict && !snap.phonetic && !snap.dictionaryBadge;
+    if (isPlainSingle && !snap.error) {
+      refs.isPlainSingle = true;
+      const row = UI.el('div', 'row-between');
+      row.style.alignItems = 'flex-start';
+      row.style.gap = '10px';
+
+      const textCol = UI.el('div', '');
+      textCol.style.flex = '1';
+      textCol.style.minWidth = '0';
+
+      if (snap.isStreamLayerVisible) {
+        const streamBox = UI.el('div', 'trans-text md-stream');
+        streamBox.style.fontSize = '14px';
+        streamBox.textContent = snap.streamText || '';
+        refs.streamBox = streamBox;
+        textCol.appendChild(streamBox);
+      } else if (snap.finalText) {
+        const finalBox = UI.el('div', 'trans-text');
+        finalBox.style.fontSize = '14px';
+        UI.renderRichContent(finalBox, snap.finalText, true, snap.glossaryHits);
+        textCol.appendChild(finalBox);
+      }
+
+      const actions = UI.el('div', 'row');
+      actions.style.gap = '2px';
+      actions.style.flexShrink = '0';
+
+      const spk = UI.el('button', 'icon-btn icon-btn-sm');
+      spk.type = 'button';
+      spk.appendChild(UI.svgIcon('ic-spk', 13.5));
+      spk.addEventListener('click', () => UI.postToHost({ type: 'speak' }));
+      refs.spkBtn = spk;
+      actions.appendChild(spk);
+
+      const starBtn = UI.el('button', 'icon-btn icon-btn-sm');
+      starBtn.type = 'button';
+      starBtn.dataset.icon = snap.starred ? 'ic-star-fill' : 'ic-star';
+      starBtn.appendChild(UI.svgIcon(starBtn.dataset.icon, 13.5));
+      starBtn.addEventListener('click', () => UI.postToHost({ type: 'toggleStar' }));
+      refs.starBtn = starBtn;
+      actions.appendChild(starBtn);
+
+      const copyBtn = UI.el('button', 'icon-btn icon-btn-sm');
+      copyBtn.type = 'button';
+      copyBtn.title = '复制 (Ctrl+Shift+C)';
+      copyBtn.setAttribute('aria-label', '复制译文');
+      copyBtn.appendChild(UI.svgIcon('ic-copy', 13.5));
+      copyBtn.addEventListener('click', () => UI.postToHost({ type: 'copyResult' }));
+      refs.copyBtn = copyBtn;
+      actions.appendChild(copyBtn);
+
+      row.append(textCol, actions);
+      qsBody.appendChild(row);
+    } else {
+      const headRow = UI.el('div', 'row-between');
+      const headLeft = UI.el('div', 'row');
+      headLeft.style.flexWrap = 'wrap';
+
+      const titleText = snap.resultTitle || snap.query || '';
+      if (titleText) {
+        headLeft.appendChild(UI.el('strong', 'qs-word-title', titleText));
+      }
+      const inlinePhonetic = snap.structuredDict?.phoneticLine || (snap.phonetic ? `[${snap.phonetic}]` : '');
+      if (inlinePhonetic) {
+        headLeft.appendChild(UI.el('span', 'mono muted qs-phonetic', inlinePhonetic));
+      }
+      const spk = UI.el('button', 'icon-btn icon-btn-sm');
+      spk.type = 'button';
+      spk.appendChild(UI.svgIcon('ic-spk', 13.5));
+      spk.addEventListener('click', () => UI.postToHost({ type: 'speak' }));
+      refs.spkBtn = spk;
+      headLeft.appendChild(spk);
+
+      if (snap.isIncompleteBadgeVisible) {
+        const cls = snap.incompleteTone === 'danger' ? 'qs-badge-pill qs-badge-danger' : 'qs-badge-pill qs-badge-warn';
+        headLeft.appendChild(UI.el('span', cls, snap.incompleteBadgeText || '未完成'));
+      }
+
+      const headRight = UI.el('div', 'row');
+      headRight.style.gap = '2px';
+      const starBtn = UI.el('button', 'icon-btn icon-btn-sm');
+      starBtn.type = 'button';
+      starBtn.dataset.icon = snap.starred ? 'ic-star-fill' : 'ic-star';
+      starBtn.appendChild(UI.svgIcon(starBtn.dataset.icon, 14));
+      starBtn.addEventListener('click', () => UI.postToHost({ type: 'toggleStar' }));
+      refs.starBtn = starBtn;
+
+      const copyBtn = UI.el('button', 'icon-btn icon-btn-sm');
+      copyBtn.type = 'button';
+      copyBtn.title = '复制 (Ctrl+Shift+C)';
+      copyBtn.setAttribute('aria-label', '复制译文');
+      copyBtn.appendChild(UI.svgIcon('ic-copy', 13.5));
+      copyBtn.addEventListener('click', () => UI.postToHost({ type: 'copyResult' }));
+      refs.copyBtn = copyBtn;
+
+      headRight.append(starBtn, copyBtn);
+      headRow.append(headLeft, headRight);
+      qsBody.appendChild(headRow);
+
+      if (snap.isStreamLayerVisible) {
+        const streamBox = UI.el('div', 'trans-text md-stream');
+        streamBox.textContent = snap.streamText || '';
+        refs.streamBox = streamBox;
+        qsBody.appendChild(streamBox);
+      } else if (snap.structuredDict) {
+        const dict = snap.structuredDict;
+        if (Array.isArray(dict.senses) && dict.senses.length > 0) {
+          const sensesEl = UI.el('div', 'qs-senses');
+          for (const s of dict.senses) {
+            const row = UI.el('div', 'qs-sense-row');
+            row.appendChild(UI.el('span', 'qs-pos', s.pos));
+            const defSpan = document.createElement('span');
+            UI.renderRichContent(defSpan, s.meaning, false, snap.glossaryHits);
+            defSpan.className = '';
+            row.appendChild(defSpan);
+            sensesEl.appendChild(row);
+          }
+          qsBody.appendChild(sensesEl);
+        }
+        if (dict.formsLine) {
+          qsBody.appendChild(UI.el('div', 'mono dim qs-forms', dict.formsLine));
+        }
+        if (Array.isArray(dict.examples) && dict.examples.length > 0) {
+          const exList = UI.el('div', 'qs-examples');
+          for (const ex of dict.examples) {
+            const exCard = UI.el('div', 'qs-example');
+            exCard.appendChild(UI.el('div', 'qs-example-en', ex.source));
+            if (ex.target) {
+              exCard.appendChild(UI.el('div', 'muted qs-example-zh', ex.target));
+            }
+            exList.appendChild(exCard);
+          }
+          qsBody.appendChild(exList);
+        }
+      } else if (snap.finalText) {
+        const finalBox = UI.el('div', 'trans-text');
+        UI.renderRichContent(finalBox, snap.finalText, true, snap.glossaryHits);
+        qsBody.appendChild(finalBox);
+      }
+    }
+
+    syncBodyActionButtons(refs, snap);
+    bodyActionRefs = refs;
+
+    if (snap.explanation) {
+      if (snap.mode === 'compact') {
+        const toggleBtn = UI.el('button', 'btn btn-xs', snap.explanationExpanded ? '收起释义 ▴' : '释义 ▾');
+        toggleBtn.type = 'button';
+        toggleBtn.style.alignSelf = 'flex-start';
+        toggleBtn.addEventListener('click', () => UI.postToHost({ type: 'toggleExplanation' }));
+        qsBody.appendChild(toggleBtn);
+        if (snap.explanationExpanded) {
+          qsBody.appendChild(UI.el('div', 'inline-note', snap.explanation));
+        }
+      } else {
+        qsBody.appendChild(UI.el('div', 'inline-note', snap.explanation));
+      }
+    }
+
+    if (snap.error && snap.error.title) {
+      const errCard = UI.el('div', 'qs-error-card');
+      const left = UI.el('div');
+      left.style.minWidth = '0';
+      left.appendChild(UI.el('div', 'qs-error-title', snap.error.title));
+      if (snap.error.detail) {
+        left.appendChild(UI.el('div', 'qs-error-detail', snap.error.detail));
+      }
+      const actions = UI.el('div', 'row');
+      const retryBtn = UI.el('button', 'btn btn-xs', '重试');
+      retryBtn.type = 'button';
+      retryBtn.addEventListener('click', () => UI.postToHost({ type: 'retry' }));
+      const setBtn = UI.el('button', 'btn btn-xs', '设置');
+      setBtn.type = 'button';
+      setBtn.addEventListener('click', () => UI.postToHost({ type: 'openSettings', page: 'Provider' }));
+      actions.append(retryBtn, setBtn);
+      errCard.append(left, actions);
+      qsBody.appendChild(errCard);
+    }
+
+    if (snap.isStreamLayerVisible && stickBottom) {
+      qsBody.scrollTop = qsBody.scrollHeight;
+    }
+  }
+
+  engineBtn.addEventListener('click', () => UI.postToHost({ type: 'openRouteMenu', rect: UI.elementRectPayload(engineBtn) }));
+  langDirBtn.addEventListener('click', () => UI.postToHost({ type: 'swapLang' }));
+  enterBtn.addEventListener('click', () => UI.postToHost({ type: 'submitTranslate', text: qsInput.value }));
+  clearBtn.addEventListener('click', () => {
+    qsInput.value = '';
+    autoResizeInput();
+    UI.postToHost({ type: 'clearQuery' });
+    qsInput.focus();
+  });
+  modeBtn.addEventListener('click', () => UI.postToHost({ type: 'toggleWindowMode' }));
+  pinBtn.addEventListener('click', () => UI.postToHost({ type: 'togglePin' }));
+  closeBtn.addEventListener('click', () => UI.postToHost({ type: 'closeWindow' }));
+
+  expSrcLangBtn.addEventListener('click', () => UI.postToHost({ type: 'openSourceLangMenu', rect: UI.elementRectPayload(expSrcLangBtn) }));
+  expSwapBtn.addEventListener('click', () => UI.postToHost({ type: 'swapLang' }));
+  expTgtLangBtn.addEventListener('click', () => UI.postToHost({ type: 'openTargetLangMenu', rect: UI.elementRectPayload(expTgtLangBtn) }));
+  styleBtn.addEventListener('click', () => UI.postToHost({ type: 'openStyleMenu', rect: UI.elementRectPayload(styleBtn) }));
+  copySourceBtn.addEventListener('click', () => UI.postToHost({ type: 'copySource' }));
+  openMainBtn.addEventListener('click', () => UI.postToHost({ type: 'openInMain' }));
+  settingsBtn.addEventListener('click', () => UI.postToHost({ type: 'openSettings', page: null }));
+  enableAiLiveBtn.addEventListener('click', () => UI.postToHost({ type: 'enableAiLive' }));
+
+  qsInput.addEventListener('input', (e) => {
+    if (!e.isTrusted) return;
+    autoResizeInput();
+    const text = qsInput.value;
+    const hasText = text.trim().length > 0;
+    clearBtn.hidden = text.length === 0;
+    enterBtn.disabled = !hasText;
+    enterBtn.hidden = !hasText && currentSnapshot?.mode !== 'expanded';
+    UI.postToHost({ type: 'queryInput', text, composing: UI.isImeComposing(e) });
+    scheduleLayoutHeight();
+  });
+
+  qsInput.addEventListener('compositionend', () => {
+    UI.postToHost({ type: 'queryInput', text: qsInput.value, composing: false });
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (UI.isImeComposing(e)) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      UI.postToHost({ type: 'escape' });
+      return;
+    }
+
+    const keyLower = typeof e.key === 'string' ? e.key.toLowerCase() : '';
+    if (e.ctrlKey && !e.altKey && !e.metaKey) {
+      if (!e.shiftKey && keyLower === 'r') {
+        e.preventDefault();
+        if (!e.repeat) UI.postToHost({ type: 'hotkey', action: 'retry' });
+        return;
+      }
+      if (!e.shiftKey && keyLower === 's') {
+        e.preventDefault();
+        if (!e.repeat) UI.postToHost({ type: 'hotkey', action: 'star' });
+        return;
+      }
+      if (e.shiftKey && keyLower === 'c') {
+        e.preventDefault();
+        if (!e.repeat) UI.postToHost({ type: 'hotkey', action: 'copyResult' });
+        return;
+      }
+    }
+
+    const action = UI.matchConfiguredHotkey(e, currentSnapshot?.hotkeys);
+    if (action) {
+      if (action === 'style' && currentSnapshot?.mode !== 'expanded') return;
+      e.preventDefault();
+      if (!e.repeat) {
+        if (action === 'model') {
+          UI.postToHost({ type: 'hotkey', action, rect: UI.elementRectPayload(engineBtn) });
+        } else if (action === 'style') {
+          UI.postToHost({ type: 'hotkey', action, rect: UI.elementRectPayload(styleBtn) });
+        } else if (action === 'translate') {
+          UI.postToHost({ type: 'hotkey', action, text: qsInput.value });
+        } else {
+          UI.postToHost({ type: 'hotkey', action });
+        }
+      }
+      return;
+    }
+
+    if (e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey && keyLower === 'k') {
+      e.preventDefault();
+      qsInput.value = '';
+      autoResizeInput();
+      clearBtn.hidden = true;
+      enterBtn.disabled = true;
+      enterBtn.hidden = currentSnapshot?.mode !== 'expanded';
+      UI.postToHost({ type: 'clearQuery' });
+      qsInput.focus();
+      return;
+    }
+
+    if (e.target === qsInput && e.key === 'Enter' && !e.shiftKey && !e.altKey && !e.metaKey) {
+      e.preventDefault();
+      if (!e.repeat) {
+        UI.postToHost({ type: 'submitTranslate', text: qsInput.value });
+      }
+    }
+  });
+
+  function applyStreamDelta(msg) {
+    const streamBox = qsBody.querySelector('.md-stream');
+    if (!streamBox) return false;
+    qsBody.hidden = false;
+    const stickBottom = qsBody.scrollHeight - qsBody.clientHeight - qsBody.scrollTop <= 24;
+    UI.updateStreamTextIncremental(streamBox, msg.text || '');
+    if (stickBottom) {
+      qsBody.scrollTop = qsBody.scrollHeight;
+    }
+    scheduleLayoutHeight();
+    return true;
+  }
+
+  if (window.chrome?.webview) {
+    window.chrome.webview.addEventListener('message', (event) => {
+      const msg = event.data;
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'snapshot') {
+        renderSnapshot(msg);
+      } else if (msg.type === 'streamDelta') {
+        applyStreamDelta(msg);
+      } else if (msg.type === 'toast' && msg.message) {
+        UI.showToast(msg.message);
+      } else if (msg.type === 'focusInput') {
+        qsInput.focus();
+        if (msg.selectAll) {
+          qsInput.select();
+        }
+      }
+    });
+    UI.postToHost({ type: 'ready' });
+  }
+})();

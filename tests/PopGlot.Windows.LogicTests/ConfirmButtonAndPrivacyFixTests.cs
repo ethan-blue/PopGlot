@@ -349,43 +349,32 @@ internal static partial class Program
             FlushDispatcher(3);
             window.UpdateLayout();
 
-            // Find delete button for api1
-            var button1 = FindVisualChildren<Button>(section).FirstOrDefault(candidate =>
-                candidate.Tag?.ToString() == api1.Id && AutomationProperties.GetName(candidate) == "删除引擎");
-            True(button1 is not null, "row delete button for api1 must exist");
-            if (!button1!.IsLoaded)
-            {
-                button1.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
-                FlushDispatcher(2);
-            }
-
-            // First click on row 1 delete button arms it
-            button1.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            // Select api1 and confirm DeleteServiceButton double-confirm arms and disarms cleanly on switch
+            section.ProfilesListBox.SelectedItem = section.ProfilesListBox.Items.Cast<ProfilesRow>().Single(r => r.Id == api1.Id);
             FlushDispatcher(2);
-            Equal("确认删除？", button1.Content as string, "first click arms row delete button");
+            window.UpdateLayout();
+            var deleteBtn = section.DeleteServiceButton;
+            True(deleteBtn.Visibility == Visibility.Visible && deleteBtn.IsVisible, "delete button for api1 must be visible");
+
+            // First click on api1 delete button arms it
+            deleteBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            FlushDispatcher(2);
+            Equal("确认删除？", deleteBtn.Content as string, "first click arms delete button");
             True(ProfileManager.Load().Profiles.Any(p => p.Id == api1.Id), "first click must not delete profile");
 
-            // Switching to another profile or selecting another item disarms it
-            var button2 = FindVisualChildren<Button>(section).FirstOrDefault(candidate =>
-                candidate.Tag?.ToString() == api2.Id && AutomationProperties.GetName(candidate) == "删除引擎");
-            True(button2 is not null, "row delete button for api2 must exist");
-            if (!button2!.IsLoaded)
-            {
-                button2.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
-                FlushDispatcher(2);
-            }
-
-            // Click row 2 delete button: should disarm row 1 and arm row 2
-            button2.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            // Switching to api2 must disarm deleteBtn
+            section.ProfilesListBox.SelectedItem = section.ProfilesListBox.Items.Cast<ProfilesRow>().Single(r => r.Id == api2.Id);
             FlushDispatcher(2);
-            True(button1.Content is not string s || s != "确认删除？", "arming row 2 disarms row 1 delete button");
-            Equal("确认删除？", button2.Content as string, "row 2 delete button is armed");
+            True(deleteBtn.Content is not string s || s != "确认删除？", "switching profile disarms delete button");
 
-            // Second click on row 2 delete button must delete api2!
-            button2.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            // First + second click for api2 must arm then delete api2!
+            deleteBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            FlushDispatcher(2);
+            Equal("确认删除？", deleteBtn.Content as string, "first click arms delete button for api2");
+            deleteBtn.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             FlushDispatcher(3);
             SpinUntil(() => ProfileManager.Load().Profiles.All(p => p.Id != api2.Id),
-                "second click on row delete button must delete profile");
+                "second click on delete button must delete profile");
             FlushDispatcher(3);
         }
         finally

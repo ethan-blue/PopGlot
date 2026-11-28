@@ -1,3 +1,5 @@
+#Requires -Version 7.0
+# Run with PowerShell 7: pwsh -File scripts/verify-packaged-build.ps1 -Version <x.y.z> -PublishDir <dir> -EvidenceDir <dir>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$Version,

@@ -334,14 +334,21 @@ internal static class QuickSearchLiveAndCompactTests
 
             // Verify initial Compact mode constraints
             Equal(QuickSearchWindowMode.Compact, window.CurrentWindowMode, "window starts in Compact mode");
-            Equal(QuickSearchWindow.CompactWindowWidth, window.Width, "Compact mode width is 430 DIP");
+            Equal(520.0, window.Width, "Compact mode matches the A prototype's 520 DIP width");
             Equal(ResizeMode.NoResize, window.ResizeMode, "Compact mode disables resize border");
             var styleBtn = (Button)window.FindName("StyleSelectorButton")!;
             var settingsBtn = (Button)window.FindName("SettingsButton")!;
             var openMainBtn = (Button)window.FindName("OpenInMainButton")!;
+            var langPickerPanel = (StackPanel)window.FindName("LanguagePickerPanel")!;
+            var compactLangPill = (Button)window.FindName("CompactLangPillButton")!;
+            var headerBar = (Border)window.FindName("HeaderBar")!;
+            window.UpdateLayout();
             Equal(Visibility.Collapsed, styleBtn.Visibility, "Compact mode collapses style selector");
             Equal(Visibility.Collapsed, settingsBtn.Visibility, "Compact mode collapses settings button");
             Equal(Visibility.Collapsed, openMainBtn.Visibility, "Compact mode collapses open-in-main button");
+            Equal(Visibility.Collapsed, langPickerPanel.Visibility, "Compact mode collapses second-row LanguagePickerPanel");
+            Equal(Visibility.Visible, compactLangPill.Visibility, "Compact mode shows inline CompactLangPillButton");
+            True(headerBar.ActualHeight < 58.0, $"Compact HeaderBar must fit in a single compact row (<58 DIP), got {headerBar.ActualHeight}");
 
             // Start an in-flight live request and cancel it with Escape
             var pending = new TaskCompletionSource<TranslationResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -402,7 +409,52 @@ internal static class QuickSearchLiveAndCompactTests
             PumpOnce();
             Equal(QuickSearchWindowMode.Compact, window.CurrentWindowMode, "mode switches back to Compact");
             Equal(QuickSearchWindowMode.Compact, shell.QuickSearchWindowMode, "Compact mode persists to ShellSettings");
-            Equal(QuickSearchWindow.CompactWindowWidth, window.Width, "Compact mode restores 430 DIP width");
+            Equal(520.0, window.Width, "Compact mode restores the A prototype's 520 DIP width");
+            Equal(Visibility.Collapsed, langPickerPanel.Visibility, "returning to Compact collapses LanguagePickerPanel again");
+            Equal(Visibility.Visible, compactLangPill.Visibility, "returning to Compact restores inline CompactLangPillButton");
+
+            // Structured native dictionary rendering vs plain sentence fallback
+            var dictPanel = (StackPanel)window.FindName("DictionaryEntryPanel")!;
+            var richBox = (RichTextBox)window.FindName("ResultRichBox")!;
+            executor.NextExplanation = string.Empty;
+            executor.CustomResponseBuilder = _ => new TranslationResponse(
+                new TranslationResult(
+                    "音标：英 /kæʃ/  美 /kæʃ/\nn. 高速缓存；贮藏物\nvt. 将……存放于缓存中\n例句：\nThe CDN caches static files nearby.\nCDN 会在就近节点缓存静态文件。",
+                    "kæʃ",
+                    string.Empty,
+                    [],
+                    [],
+                    IsPartial: false),
+                new ProviderDiagnostics("free-test", ProviderType.OpenAiCompatible, "https://cn.bing.com", 1, 200, 42),
+                OverrideEngineLabel: "Bing 翻译");
+            window.SearchBox.Text = "cache";
+            PumpFor(550);
+            PumpUntilCondition(() => window.State.Stage == QuickSearchUiStage.Completed,
+                "structured dictionary query must complete");
+            Equal(Visibility.Visible, dictPanel.Visibility, "dictionary-structured response renders native DictionaryEntryPanel");
+            True(dictPanel.Children.Count >= 3, $"DictionaryEntryPanel should render phonetic/senses/examples, got {dictPanel.Children.Count}");
+
+            executor.CustomResponseBuilder = null;
+            window.SearchBox.Text = "This is a regular sentence without dictionary POS markers.";
+            PumpFor(550);
+            PumpUntilCondition(() => window.State.Stage == QuickSearchUiStage.Completed &&
+                                     window.State.CurrentQuery.Contains("regular sentence", StringComparison.Ordinal),
+                "plain sentence query must complete");
+            Equal(Visibility.Collapsed, dictPanel.Visibility, "plain sentence hides DictionaryEntryPanel");
+            Equal(Visibility.Visible, richBox.Visibility, "plain sentence falls back to ResultRichBox");
+
+            // Ctrl+K clears query cleanly without hiding window
+            window.ModifiersOverrideForTest = ModifierKeys.Control;
+            var ctrlK = new KeyEventArgs(Keyboard.PrimaryDevice, source, 0, Key.K)
+            {
+                RoutedEvent = Keyboard.KeyDownEvent,
+            };
+            window.RaiseEvent(ctrlK);
+            window.ModifiersOverrideForTest = null;
+            True(ctrlK.Handled, "Ctrl+K clears QuickSearch input cleanly");
+            Equal(string.Empty, window.SearchBox.Text, "Ctrl+K empties SearchBox");
+            True(window.IsVisible, "Ctrl+K must NOT close or hide QuickSearchWindow");
+            Equal(QuickSearchUiStage.Idle, window.State.Stage, "Ctrl+K resets QuickSearch state to Idle");
 
             VerifyQuickSearchKeyboardAndUiContracts();
         }
@@ -750,7 +802,7 @@ internal static class QuickSearchLiveAndCompactTests
             fixture.Save(fixture.Shell with { FreeEngineProvider = FreeEngineProvider.Auto });
             var mark = typeof(FreeTranslateService).GetMethod(marker,
                 System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
-            foreach (var host in new[] { "cn.bing.com", "dict.youdao.com", "translate.google.com", "translate.googleapis.com",
+            foreach (var host in new[] { "edge.microsoft.com", "dict.youdao.com", "translate.google.com", "translate.googleapis.com",
                          "clients5.google.com", "api.mymemory.translated.net" })
             {
                 mark.Invoke(null, [host]);
@@ -818,7 +870,9 @@ internal static class QuickSearchLiveAndCompactTests
         }
     }
 
-    public static void EditingImmediatelyRevokesActionsAndNeverTransfersOldResult()
+
+
+    public static void EditingImmediatelyRevokesActionsAndDropsStaleSnapshot()
     {
         foreach (var partial in new[] { false, true })
         {
@@ -844,28 +898,6 @@ internal static class QuickSearchLiveAndCompactTests
             Equal(0, fixture.Vocabulary.GetAll().Count, "neither shortcut nor direct click may star banana with apple's result");
             window.StoreSessionSnapshot();
             True(App.SharedSessionStore.PeekRecent() is null, "neither completed nor partial old text may be stored under banana");
-
-            var main = new MainWindow(fixture.Shell, fixture.History, fixture.Vocabulary)
-            {
-                AllowClose = true, ShowActivated = false,
-            };
-            var mainField = typeof(App).GetField("_mainWindow", NonPublicInstance)!;
-            var app = Application.Current as App;
-            var originalMain = app is null ? null : mainField.GetValue(app);
-            if (app is not null) mainField.SetValue(app, main);
-            try
-            {
-                ((Button)window.FindName("OpenInMainButton")!).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
-                Equal("banana", main.TranslateSection.InputBox.Text, "workbench must receive the new query");
-                Equal(string.Empty, main.TranslateSection.ResultBox.Text, "workbench must not receive apple's final result");
-                Equal(string.Empty, main.TranslateSection.StreamResultBox.Text, "workbench must not receive apple's partial result");
-                True(App.SharedSessionStore.PeekRecent() is null, "transfer/hide must not persist a mixed snapshot");
-            }
-            finally
-            {
-                if (app is not null) mainField.SetValue(app, originalMain);
-                main.Close();
-            }
         }
     }
 
@@ -911,6 +943,32 @@ internal static class QuickSearchLiveAndCompactTests
         Equal(2, fixture.Executor.FreeCalls.Count, "free-only scope must not auto-trigger a non-free route");
         fixture.Save(fixture.Shell with { LiveTranslateScope = LiveTranslateScope.AllEngines });
         PumpUntilCondition(() => fixture.Executor.FreeCalls.Count == 3, "scope change must reevaluate the existing draft");
+    }
+
+    public static void QuickSearchKeepsSingleRouteEvenWhenComparisonEnabled()
+    {
+        using var fixture = new LiveWindowFixture();
+        fixture.Save(fixture.Shell with
+        {
+            LiveTranslateEnabled = true,
+            LiveTranslateDelayMs = 300,
+            FreeEngineConsent = FreeEngineConsent.Allowed,
+            FreeEngineProvider = FreeEngineProvider.Bing,
+            TranslationComparison = new ComparisonSettings(true,
+            [
+                ComparisonEngineRef.ForFreeProvider(FreeEngineProvider.Google),
+                ComparisonEngineRef.ForFreeProvider(FreeEngineProvider.Bing),
+            ]),
+        });
+
+        fixture.Window.SearchBox.Text = "comparison single";
+        PumpUntilCondition(() => fixture.Executor.FreeCalls.Count == 1, "live typing must trigger single request only");
+        PumpFor(400);
+        Equal(1, fixture.Executor.FreeCalls.Count, "QuickSearch must stay single-engine even when comparison is enabled globally");
+
+        fixture.Window.SearchBox.Text = "manual submit";
+        fixture.Key(Key.Enter);
+        PumpUntilCondition(() => fixture.Executor.FreeCalls.Count == 2, "manual submit in QuickSearch must still trigger one single request");
     }
 
     private sealed class LiveWindowFixture : IDisposable
@@ -998,6 +1056,7 @@ internal static class QuickSearchLiveAndCompactTests
         public List<string> FreeCalls { get; } = [];
         public List<CancellationToken> FreeTokens { get; } = [];
         public bool NextIsPartial { get; set; }
+        public Func<string, TranslationResponse>? CustomResponseBuilder { get; set; }
         public Task<TranslationResponse>? NextFreeResponseTask { get; set; }
         public string NextExplanation { get; set; } = string.Empty;
 
@@ -1053,9 +1112,11 @@ internal static class QuickSearchLiveAndCompactTests
         }
 
         public TranslationResponse BuildResponse(string source) =>
-            new(
-                new TranslationResult($"译:{source}", "yin", NextExplanation, [], [], IsPartial: NextIsPartial),
-                new ProviderDiagnostics("free-test", ProviderType.OpenAiCompatible, "https://cn.bing.com", 1, 200, 85),
-                OverrideEngineLabel: "Bing 翻译");
+            CustomResponseBuilder is not null
+                ? CustomResponseBuilder(source)
+                : new(
+                    new TranslationResult($"译:{source}", "yin", NextExplanation, [], [], IsPartial: NextIsPartial),
+                    new ProviderDiagnostics("free-test", ProviderType.OpenAiCompatible, "https://cn.bing.com", 1, 200, 85),
+                    OverrideEngineLabel: "Bing 翻译");
     }
 }

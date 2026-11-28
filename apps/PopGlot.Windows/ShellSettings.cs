@@ -323,8 +323,9 @@ internal sealed record ShellSettings(
     bool HasCompletedOnboarding = false,
     HotkeyBinding? QuickSearchHotkey = null,
     // Which public text service the free engine may contact. Missing on
-    // older files means Google, the only choice those builds had.
-    FreeEngineProvider FreeEngineProvider = FreeEngineProvider.Google,
+    // older files means Google, the only choice those builds had; fresh
+    // installs default to Auto.
+    FreeEngineProvider FreeEngineProvider = FreeEngineProvider.Auto,
     // 0.1.25 自我迭代：GitHub Issue 诊断上报授权。默认关闭；旧配置文件缺少
     // 该字段时同样读作 false，升级绝不隐式授予上传许可。
     bool IssueUploadConsent = false,
@@ -352,7 +353,12 @@ internal sealed record ShellSettings(
     bool ProxyBypassDomesticRoutes = true,
     HotkeyBinding? FixedRegionHotkey = null,
     FixedRegionPresetList? FixedCaptureRegions = null,
-    string? ActiveFixedRegionId = null)
+    string? ActiveFixedRegionId = null,
+    IReadOnlyList<string>? DisabledFreeRoutes = null,
+    string? ActiveCustomTranslationApiId = null,
+    ComparisonSettings? TranslationComparison = null,
+    bool FloatingTriggerEnabled = false,
+    bool DoubleCopyTranslateEnabled = false)
 {
     public const int DefaultLiveTranslateDelayMs = 500;
     public const double DefaultQuickSearchExpandedWidth = 660;
@@ -378,6 +384,39 @@ internal sealed record ShellSettings(
         IEnumerable<FixedCaptureRegion>? regions,
         string? activeId) =>
         FixedRegionResolver.Normalize(regions, activeId);
+
+    internal bool IsFreeRouteDisabled(FreeEngineProvider provider) =>
+        provider != FreeEngineProvider.Auto &&
+        DisabledFreeRoutes is { Count: > 0 } list &&
+        list.Any(item => string.Equals(item, provider.ToString(), StringComparison.OrdinalIgnoreCase));
+
+    internal ShellSettings WithFreeRouteEnabled(FreeEngineProvider provider, bool enabled)
+    {
+        if (provider == FreeEngineProvider.Auto)
+        {
+            return this;
+        }
+        var current = (DisabledFreeRoutes ?? []).ToList();
+        var key = provider.ToString();
+        current.RemoveAll(x => string.Equals(x, key, StringComparison.OrdinalIgnoreCase));
+        if (!enabled)
+        {
+            current.Add(key);
+        }
+        var nextComparison = TranslationComparison;
+        if (!enabled && nextComparison is not null)
+        {
+            nextComparison = ComparisonSettings.NormalizeForPersistence(
+                nextComparison.PruneUnavailable(r =>
+                    r.Kind != ComparisonEngineKind.FreeProvider ||
+                    !string.Equals(r.Id, key, StringComparison.OrdinalIgnoreCase)));
+        }
+        return this with
+        {
+            DisabledFreeRoutes = current.Count > 0 ? current : null,
+            TranslationComparison = nextComparison,
+        };
+    }
 
     public HotkeyBinding QuickSearchHotkey { get; init; } =
         QuickSearchHotkey ?? HotkeyBinding.QuickSearchDefault;
@@ -858,6 +897,7 @@ internal static class ShellSettingsStore
             var defaults = ShellSettings.Default;
             var (normalizedFixedRegions, normalizedActiveFixedRegionId) =
                 ShellSettings.NormalizeFixedRegions(persisted.FixedCaptureRegions, persisted.ActiveFixedRegionId);
+            var persistedComparison = ComparisonSettings.NormalizeForPersistence(persisted.TranslationComparison);
             var result = new ShellSettings(
                 ShellSettings.CurrentSchemaVersion,
                 // v1 had a single `ShortcutId`; v2 split it into three ids;
@@ -934,14 +974,20 @@ internal static class ShellSettingsStore
             Enum.TryParse<NetworkProxyMode>(persisted.NetworkProxyMode, ignoreCase: true, out var proxyMode)
                 ? proxyMode
                 : defaults.NetworkProxyMode,
-            ShellSettings.NormalizeCustomProxyUrl(persisted.CustomProxyUrl),
+            ShellSettings.NormalizeCustomProxyUrl(
+                ShellSettingsStore.RehydrateCustomProxyUrl(persisted.CustomProxyUrl)),
             persisted.ProxyBypassLocal ?? defaults.ProxyBypassLocal,
             persisted.ProxyBypassDomesticRoutes ?? defaults.ProxyBypassDomesticRoutes,
             persisted.FixedRegionHotkey is not null
                 ? HotkeyBinding.Parse(persisted.FixedRegionHotkey, defaults.FixedRegionHotkey)
                 : defaults.FixedRegionHotkey,
             normalizedFixedRegions,
-            normalizedActiveFixedRegionId);
+            normalizedActiveFixedRegionId,
+            persisted.DisabledFreeRoutes is { Count: > 0 } disabled ? disabled.ToArray() : null,
+            string.IsNullOrWhiteSpace(persisted.ActiveCustomTranslationApiId) ? null : persisted.ActiveCustomTranslationApiId.Trim(),
+            persistedComparison,
+            persisted.FloatingTriggerEnabled ?? defaults.FloatingTriggerEnabled,
+            persisted.DoubleCopyTranslateEnabled ?? defaults.DoubleCopyTranslateEnabled);
 
             lock (CacheLock)
             {
@@ -1037,6 +1083,7 @@ internal static class ShellSettingsStore
 
         var (normalizedFixedRegions, normalizedActiveFixedRegionId) =
             ShellSettings.NormalizeFixedRegions(settings.FixedCaptureRegions, settings.ActiveFixedRegionId);
+        var storedComparison = ComparisonSettings.NormalizeForPersistence(settings.TranslationComparison);
         settings = settings with
         {
             LiveTranslateDelayMs = ShellSettings.NormalizeLiveTranslateDelayMs(settings.LiveTranslateDelayMs),
@@ -1045,6 +1092,7 @@ internal static class ShellSettingsStore
             CustomProxyUrl = ShellSettings.NormalizeCustomProxyUrl(settings.CustomProxyUrl),
             FixedCaptureRegions = normalizedFixedRegions,
             ActiveFixedRegionId = normalizedActiveFixedRegionId,
+            TranslationComparison = storedComparison,
         };
 
         var path = settingsPath ?? DefaultSettingsPath;
@@ -1093,25 +1141,23 @@ internal static class ShellSettingsStore
             settings.QuickSearchExpandedWidth,
             settings.QuickSearchExpandedHeight,
             settings.NetworkProxyMode.ToString(),
-            settings.CustomProxyUrl,
+            PersistProxyCredentialsAndStripUserInfo(settings.CustomProxyUrl),
             settings.ProxyBypassLocal,
             settings.ProxyBypassDomesticRoutes,
             settings.FixedRegionHotkey.Serialize(),
             normalizedFixedRegions.Count > 0 ? normalizedFixedRegions.ToList() : null,
-            normalizedActiveFixedRegionId);
+            normalizedActiveFixedRegionId,
+            settings.DisabledFreeRoutes is { Count: > 0 } ? settings.DisabledFreeRoutes.ToList() : null,
+            string.IsNullOrWhiteSpace(settings.ActiveCustomTranslationApiId) ? null : settings.ActiveCustomTranslationApiId.Trim(),
+            storedComparison,
+            settings.FloatingTriggerEnabled,
+            settings.DoubleCopyTranslateEnabled);
 
         // Write through a temporary file so a crash mid-write cannot leave the
         // user without settings on the next launch: exclusive-access write,
         // flush all the way to disk, then an atomic swap into place.
-        var temporaryPath = path + ".tmp";
         var payload = Utf8NoBom.GetBytes(JsonSerializer.Serialize(persisted, JsonOptions));
-        using (var stream = new FileStream(
-            temporaryPath, FileMode.Create, FileAccess.Write, FileShare.None))
-        {
-            stream.Write(payload, 0, payload.Length);
-            stream.Flush(flushToDisk: true);
-        }
-        File.Move(temporaryPath, path, overwrite: true);
+        AtomicFileWriter.WriteBytes(path, payload);
 
         var lastWrite = File.GetLastWriteTimeUtc(path);
         var hash = SHA256.HashData(payload);
@@ -1124,6 +1170,113 @@ internal static class ShellSettingsStore
             _cachedHash = hash;
         }
         return settings;
+    }
+
+    private const string ProxyCredentialTarget = "PopGlot/network/custom-proxy";
+
+    private static string? PersistProxyCredentialsAndStripUserInfo(string? rawProxyUrl)
+    {
+        var normalized = ShellSettings.NormalizeCustomProxyUrl(rawProxyUrl);
+        if (string.IsNullOrEmpty(normalized))
+        {
+            TryDeleteProxyCredential();
+            return null;
+        }
+
+        if (!ProxyHttpClientFactory.TryParseProxyUri(normalized, out var uri) || uri is null)
+        {
+            TryDeleteProxyCredential();
+            // Even when URL validation fails (e.g., extra path segments or missing port),
+            // never persist embedded authority credentials into windows-shell.json.
+            return System.Text.RegularExpressions.Regex.Replace(
+                normalized,
+                @"^([a-zA-Z][a-zA-Z0-9+.-]*://)[^/?#@\s]+@",
+                "$1");
+        }
+
+        if (string.IsNullOrEmpty(uri.UserInfo))
+        {
+            TryDeleteProxyCredential();
+            return normalized;
+        }
+
+        ProxyHttpClientFactory.RegisterUserInfoSecret(uri.UserInfo);
+        var sanitized = ProxyHttpClientFactory.StripUserInfo(uri);
+        try
+        {
+            CredentialStore.SaveApiKey($"{sanitized}\n{uri.UserInfo}", ProxyCredentialTarget);
+        }
+        catch (Exception)
+        {
+            // Do not fail settings save if vault is unavailable, but still avoid writing raw password if possible.
+        }
+        return sanitized;
+    }
+
+    private static string? RehydrateCustomProxyUrl(string? persistedProxyUrl)
+    {
+        var normalized = ShellSettings.NormalizeCustomProxyUrl(persistedProxyUrl);
+        if (string.IsNullOrEmpty(normalized))
+        {
+            return null;
+        }
+
+        if (!ProxyHttpClientFactory.TryParseProxyUri(normalized, out var uri) || uri is null)
+        {
+            return normalized;
+        }
+
+        if (!string.IsNullOrEmpty(uri.UserInfo))
+        {
+            ProxyHttpClientFactory.RegisterUserInfoSecret(uri.UserInfo);
+            return normalized;
+        }
+
+        try
+        {
+            var stored = CredentialStore.LoadApiKey(ProxyCredentialTarget);
+            if (string.IsNullOrEmpty(stored))
+            {
+                return normalized;
+            }
+            var separator = stored.IndexOf('\n');
+            if (separator <= 0 || separator + 1 >= stored.Length)
+            {
+                return normalized;
+            }
+            var storedAuthority = stored[..separator];
+            var storedUserInfo = stored[(separator + 1)..];
+            var sanitized = ProxyHttpClientFactory.StripUserInfo(uri);
+            if (!string.Equals(storedAuthority, sanitized, StringComparison.OrdinalIgnoreCase))
+            {
+                return normalized;
+            }
+            ProxyHttpClientFactory.RegisterUserInfoSecret(storedUserInfo);
+            var schemeSep = normalized.IndexOf("://", StringComparison.Ordinal);
+            if (schemeSep <= 0)
+            {
+                return normalized;
+            }
+            var rebuilt = $"{normalized[..(schemeSep + 3)]}{storedUserInfo}@{normalized[(schemeSep + 3)..]}";
+            return ProxyHttpClientFactory.TryParseProxyUri(rebuilt, out var parsed) && parsed is not null
+                ? rebuilt.TrimEnd('/')
+                : normalized;
+        }
+        catch (Exception)
+        {
+            return normalized;
+        }
+    }
+
+    private static void TryDeleteProxyCredential()
+    {
+        try
+        {
+            CredentialStore.DeleteApiKey(ProxyCredentialTarget);
+        }
+        catch (Exception)
+        {
+        }
     }
 
     private sealed record PersistedShellSettings(
@@ -1170,7 +1323,12 @@ internal static class ShellSettingsStore
         bool? ProxyBypassDomesticRoutes = null,
         string? FixedRegionHotkey = null,
         List<FixedCaptureRegion>? FixedCaptureRegions = null,
-        string? ActiveFixedRegionId = null);
+        string? ActiveFixedRegionId = null,
+        List<string>? DisabledFreeRoutes = null,
+        string? ActiveCustomTranslationApiId = null,
+        ComparisonSettings? TranslationComparison = null,
+        bool? FloatingTriggerEnabled = null,
+        bool? DoubleCopyTranslateEnabled = null);
 }
 
 internal readonly record struct ProxyConfig(
@@ -1214,7 +1372,6 @@ internal static class ProxyHttpClientFactory
     {
         "dict.youdao.com",
         "fanyi.youdao.com",
-        "cn.bing.com",
         "open.bigmodel.cn",
         "api.deepseek.com",
         "api.siliconflow.cn",
@@ -1233,28 +1390,75 @@ internal static class ProxyHttpClientFactory
         "api.stepfun.com",
     };
 
-    private static readonly ConcurrentDictionary<(ProxyConfig Config, TimeSpan ConnectTimeout, TimeSpan WholeTimeout), HttpClient> Clients = new();
+    internal static string DomesticNoProxyList => string.Join(',', DomesticHosts);
+
+    private static readonly object ClientCacheGate = new();
+    private static readonly Dictionary<(ProxyConfig Config, TimeSpan ConnectTimeout, TimeSpan WholeTimeout), HttpClient> Clients = new();
     private const int MaxCachedClients = 32;
 
     public static HttpClient GetClient(ProxyConfig config, TimeSpan connectTimeout, TimeSpan wholeTimeout)
     {
         var key = (config, connectTimeout, wholeTimeout);
-        if (Clients.TryGetValue(key, out var existing))
+        lock (ClientCacheGate)
         {
-            return existing;
-        }
+            if (Clients.TryGetValue(key, out var existing))
+            {
+                return existing;
+            }
 
-        if (Clients.Count >= MaxCachedClients)
-        {
-            // Keep existing references alive for any in-flight callers; simply reset the map.
-            Clients.Clear();
-        }
+            if (Clients.Count >= MaxCachedClients)
+            {
+                var evicted = Clients.Values.ToArray();
+                Clients.Clear();
+                // Delay disposal beyond maximum streaming lifetime (10 min Rust cap) so active streams finish cleanly.
+                _ = Task.Delay(TimeSpan.FromMinutes(12)).ContinueWith(_ =>
+                {
+                    foreach (var oldClient in evicted)
+                    {
+                        try { oldClient.Dispose(); } catch (Exception) { }
+                    }
+                }, TaskScheduler.Default);
+            }
 
-        var created = new HttpClient(CreateHandler(config, connectTimeout))
+            var created = new HttpClient(CreateHandler(config, connectTimeout))
+            {
+                Timeout = wholeTimeout,
+            };
+            Clients[key] = created;
+            return created;
+        }
+    }
+
+    internal static IWebProxy? CreateWebProxy(ProxyConfig config)
+    {
+        switch (config.Mode)
         {
-            Timeout = wholeTimeout,
-        };
-        return Clients.GetOrAdd(key, created);
+            case NetworkProxyMode.Direct:
+                return null;
+
+            case NetworkProxyMode.Custom:
+                if (TryParseProxyUri(config.CustomProxyUrl, out var proxyUri) && proxyUri is not null)
+                {
+                    var credentials = ParseProxyCredentials(proxyUri.UserInfo);
+                    var cleanProxyUri = new UriBuilder(proxyUri)
+                    {
+                        UserName = string.Empty,
+                        Password = string.Empty,
+                    }.Uri;
+                    var webProxy = new WebProxy(cleanProxyUri)
+                    {
+                        BypassProxyOnLocal = config.BypassLocal,
+                        Credentials = credentials,
+                    };
+                    return new RoutingWebProxy(webProxy, config);
+                }
+                // Invalid custom URL falls back to System, matching Rust core.
+                return new RoutingWebProxy(HttpClient.DefaultProxy, config);
+
+            case NetworkProxyMode.System:
+            default:
+                return new RoutingWebProxy(HttpClient.DefaultProxy, config);
+        }
     }
 
     internal static SocketsHttpHandler CreateHandler(ProxyConfig config, TimeSpan connectTimeout)
@@ -1278,34 +1482,59 @@ internal static class ProxyHttpClientFactory
                 break;
 
             case NetworkProxyMode.Custom:
-                if (TryParseProxyUri(config.CustomProxyUrl, out var proxyUri) && proxyUri is not null)
-                {
-                    var webProxy = new WebProxy(proxyUri)
-                    {
-                        BypassProxyOnLocal = config.BypassLocal,
-                    };
-                    handler.UseProxy = true;
-                    handler.Proxy = config.BypassLocal || config.BypassDomesticRoutes
-                        ? new RoutingWebProxy(webProxy, config)
-                        : webProxy;
-                }
-                else
-                {
-                    handler.UseProxy = false;
-                    handler.Proxy = null;
-                }
+                handler.UseProxy = true;
+                handler.Proxy = CreateWebProxy(config);
                 break;
 
             case NetworkProxyMode.System:
             default:
                 handler.UseProxy = true;
-                handler.Proxy = config.BypassLocal || config.BypassDomesticRoutes
-                    ? new RoutingWebProxy(HttpClient.DefaultProxy, config)
-                    : null;
+                handler.Proxy = CreateWebProxy(config);
                 break;
         }
 
         return handler;
+    }
+
+    internal static string StripUserInfo(Uri uri)
+    {
+        var builder = new UriBuilder(uri)
+        {
+            UserName = string.Empty,
+            Password = string.Empty,
+        };
+        return builder.Uri.GetLeftPart(UriPartial.Authority);
+    }
+
+    internal static void RegisterUserInfoSecret(string userInfo)
+    {
+        if (string.IsNullOrEmpty(userInfo))
+        {
+            return;
+        }
+        var colon = userInfo.IndexOf(':');
+        if (colon >= 0 && colon + 1 < userInfo.Length)
+        {
+            SecretRedactor.Register(Uri.UnescapeDataString(userInfo[(colon + 1)..]));
+        }
+        SecretRedactor.Register(userInfo);
+    }
+
+    private static NetworkCredential? ParseProxyCredentials(string userInfo)
+    {
+        if (string.IsNullOrEmpty(userInfo))
+        {
+            return null;
+        }
+        RegisterUserInfoSecret(userInfo);
+        var colon = userInfo.IndexOf(':');
+        if (colon < 0)
+        {
+            return new NetworkCredential(Uri.UnescapeDataString(userInfo), string.Empty);
+        }
+        var user = Uri.UnescapeDataString(userInfo[..colon]);
+        var pass = Uri.UnescapeDataString(userInfo[(colon + 1)..]);
+        return new NetworkCredential(user, pass);
     }
 
     public static bool TryParseProxyUri(string? raw, out Uri? uri)
@@ -1317,9 +1546,17 @@ internal static class ProxyHttpClientFactory
         }
 
         var trimmed = raw.Trim();
+        if (trimmed.Any(c => char.IsControl(c) || char.IsWhiteSpace(c)))
+        {
+            return false;
+        }
         if (!trimmed.Contains("://", StringComparison.Ordinal))
         {
-            trimmed = "http://" + trimmed;
+            return false;
+        }
+        if (trimmed.Contains('?') || trimmed.Contains('#'))
+        {
+            return false;
         }
 
         if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var candidate))
@@ -1328,7 +1565,12 @@ internal static class ProxyHttpClientFactory
         }
 
         var scheme = candidate.Scheme.ToLowerInvariant();
-        if (scheme is not ("http" or "https" or "socks5" or "socks5h" or "socks4" or "socks4a"))
+        if (scheme is not ("http" or "https" or "socks5" or "socks5h"))
+        {
+            return false;
+        }
+
+        if (candidate.AbsolutePath != "/")
         {
             return false;
         }
@@ -1353,7 +1595,7 @@ internal static class ProxyHttpClientFactory
         return DomesticHosts.Contains(normalized);
     }
 
-    public static bool IsLocalHost(string? host)
+    public static bool IsLoopbackHost(string? host)
     {
         if (string.IsNullOrWhiteSpace(host))
         {
@@ -1379,13 +1621,41 @@ internal static class ProxyHttpClientFactory
 
         if (ip.IsIPv4MappedToIPv6)
         {
+            var mapped = ip.MapToIPv4();
+            return mapped.GetAddressBytes()[0] == 127;
+        }
+
+        return false;
+    }
+
+    public static bool IsLocalHost(string? host)
+    {
+        if (IsLoopbackHost(host))
+        {
+            return true;
+        }
+
+        if (string.IsNullOrWhiteSpace(host))
+        {
+            return false;
+        }
+
+        var normalized = host.Trim().Trim('[', ']');
+        if (!IPAddress.TryParse(normalized, out var ip))
+        {
+            return false;
+        }
+
+        if (ip.IsIPv4MappedToIPv6)
+        {
             ip = ip.MapToIPv4();
         }
 
         if (ip.AddressFamily == AddressFamily.InterNetwork)
         {
             var bytes = ip.GetAddressBytes();
-            return bytes[0] == 10 ||
+            return bytes[0] == 127 ||
+                   bytes[0] == 10 ||
                    (bytes[0] == 172 && bytes[1] is >= 16 and <= 31) ||
                    (bytes[0] == 192 && bytes[1] == 168) ||
                    (bytes[0] == 169 && bytes[1] == 254);
@@ -1407,6 +1677,12 @@ internal static class ProxyHttpClientFactory
         }
 
         var host = destination.Host;
+        // Loopback targets always bypass any configured proxy, matching Rust core.
+        if (IsLoopbackHost(host))
+        {
+            return true;
+        }
+
         if (config.BypassLocal && IsLocalHost(host))
         {
             return true;

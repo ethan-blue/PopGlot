@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-surface="quicksearch" data-mode="compact" data-theme="dark">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>PopGlot 极速查词</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+<link rel="stylesheet" href="compact.css" />
+<link rel="stylesheet" href="text-surfaces.css" />
+</head>
+<body>
+<div class="win win-qs" id="qsRoot">
+  <!-- Clean 44px QuickSearch Bar -->
+  <div class="qs-bar" id="qsBar">
+    <button class="b-badge" id="qsEngineBtn" type="button" title="点击切换查词引擎" aria-label="切换查词引擎"></button>
+    <textarea class="qs-input qs-input-textarea" id="qsInput" rows="1" placeholder="输入词句，回车查询…" aria-label="查词输入框"></textarea>
+    <button class="icon-btn icon-btn-sm" id="qsClearBtn" type="button" title="清空 (Ctrl+K)" aria-label="清空输入" hidden></button>
+    <button class="fp-lang-part" id="qsLangDirBtn" type="button" title="交换语言方向 (Ctrl+L)">自动 → 简中</button>
+    <button class="icon-btn icon-btn-sm" id="qsEnterBtn" type="button" title="立即查询 (Enter)" aria-label="立即查询"></button>
+    <button class="icon-btn icon-btn-sm" id="qsModeBtn" type="button" title="切换窗口大小" aria-label="切换窗口大小模式"></button>
+    <button class="icon-btn icon-btn-sm" id="qsPinBtn" type="button" title="固定查词栏" aria-label="固定查词栏" aria-pressed="false"></button>
+    <button class="icon-btn icon-btn-sm" id="qsCloseBtn" type="button" title="关闭 (Esc)" aria-label="关闭查词栏"></button>
+
+    <div class="loading-hairline" id="qsProgressBar" hidden aria-hidden="true">
+      <div class="loading-hairline-bar"></div>
+    </div>
+  </div>
+
+  <!-- Expanded-only secondary toolbar -->
+  <div class="qs-expanded-bar" id="qsExpandedBar" hidden>
+    <div class="row">
+      <div class="fp-lang-pill" role="group" aria-label="语言方向">
+        <button class="fp-lang-part" id="qsExpSrcLangBtn" type="button" title="源语言">自动</button>
+        <button class="fp-lang-swap" id="qsExpSwapBtn" type="button" title="交换语言 (Ctrl+L)" aria-label="交换语言">⇄</button>
+        <button class="fp-lang-part" id="qsExpTgtLangBtn" type="button" title="目标语言">简中</button>
+      </div>
+      <button class="icon-btn icon-btn-sm" id="qsStyleBtn" type="button" title="切换译文风格" aria-label="译文风格"></button>
+    </div>
+    <div class="row" style="gap:2px">
+      <button class="icon-btn icon-btn-sm" id="qsCopySourceBtn" type="button" title="复制原文" aria-label="复制原文"></button>
+      <button class="icon-btn icon-btn-sm" id="qsOpenMainBtn" type="button" title="在主窗打开" aria-label="在主窗打开"></button>
+      <button class="icon-btn icon-btn-sm" id="qsSettingsBtn" type="button" title="设置" aria-label="设置"></button>
+    </div>
+  </div>
+
+  <!-- Hug-Content Body -->
+  <div class="qs-body" id="qsBody"></div>
+
+  <!-- Conditional AI Live Prompt Only (Hidden Otherwise) -->
+  <div class="qs-live-bar" id="qsLiveBar" hidden>
+    <button class="qs-live-prompt" id="qsEnableAiLiveBtn" type="button">按 Enter 查询（点此开启 AI 边输边译）</button>
+  </div>
+</div>
+
+<div class="toast toast-compact" id="toastEl" role="status" aria-live="polite"></div>
+
+<script src="text-surfaces.js"></script>
+<script src="quicksearch.js"></script>
+</body>
+</html>

@@ -143,11 +143,34 @@ fn provider_failure(error: popglot_core::provider::ProviderError) -> *mut c_char
     let kind = match error.kind {
         Kind::Cancelled => "cancelled",
         Kind::Timeout => "timeout",
-        Kind::Transport | Kind::Server => "transport",
+        Kind::Server => "server",
+        Kind::Transport => "transport",
         Kind::Authentication | Kind::MissingCredential => "auth",
         Kind::RateLimited => "rate_limit",
-        Kind::NetworkDisabled => "offline",
-        Kind::InvalidResponse => "parse",
+        Kind::NetworkDisabled => {
+            let msg = &error.message;
+            let lower = msg.to_ascii_lowercase();
+            if msg.contains("局域网")
+                || msg.contains("LAN")
+                || lower.contains("private")
+                || msg.contains("上传")
+                || msg.contains("截图")
+                || lower.contains("image")
+            {
+                "network_permission"
+            } else {
+                "offline"
+            }
+        }
+        Kind::InvalidResponse => {
+            let msg = &error.message;
+            let lower = msg.to_ascii_lowercase();
+            if msg.contains("上游") || msg.contains("SSE") || lower.contains("stream") {
+                "server"
+            } else {
+                "parse"
+            }
+        }
         _ => "unknown",
     };
     failure_with_kind(error.message, kind)
@@ -855,7 +878,11 @@ pub unsafe extern "C" fn popglot_translate_vision_v2(
 
         let (settings, client) = {
             let core = core_read()?;
-            (core.settings().clone(), core.provider_client().clone())
+            (
+                core.settings().clone(),
+                core.vision_provider_client()
+                    .map_err(|err| err.to_string())?,
+            )
         };
         let languages = resolve_languages(&settings, source_lang, target_lang);
         let runtime = provider_runtime()?;
@@ -1167,6 +1194,32 @@ pub unsafe extern "C" fn popglot_translate_text_draft_stream_v2(
     })
 }
 
+fn compose_vision_preference(
+    style: Option<&str>,
+    prompt_template: Option<&str>,
+    preference_note: Option<&str>,
+) -> Option<String> {
+    let style = style.map(str::trim).filter(|s| !s.is_empty());
+    let prompt_template = prompt_template.map(str::trim).filter(|s| !s.is_empty());
+    let preference_note = preference_note.map(str::trim).filter(|s| !s.is_empty());
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(s) = style {
+        parts.push(format!("Style: {s}"));
+    }
+    if let Some(t) = prompt_template
+        && Some(t) != style
+    {
+        parts.push(t.to_owned());
+    }
+    if let Some(n) = preference_note
+        && Some(n) != style
+        && Some(n) != prompt_template
+    {
+        parts.push(n.to_owned());
+    }
+    (!parts.is_empty()).then(|| parts.join("\n"))
+}
+
 /// Streams a screenshot through unpersisted (or empty, active) vision settings.
 ///
 /// # Safety
@@ -1175,6 +1228,7 @@ pub unsafe extern "C" fn popglot_translate_text_draft_stream_v2(
 /// the duration of this call. If supplied, `callback` must be valid and must
 /// not retain the borrowed payload pointer or unwind across the FFI boundary.
 #[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn popglot_translate_vision_draft_stream_v1(
     api_key: *const c_char,
     vision_api_key: *const c_char,
@@ -1187,6 +1241,50 @@ pub unsafe extern "C" fn popglot_translate_vision_draft_stream_v1(
     callback: Option<PopglotStreamCallbackV1>,
     user_data: *mut c_void,
 ) -> *mut c_char {
+    unsafe {
+        popglot_translate_vision_draft_stream_v2(
+            api_key,
+            vision_api_key,
+            settings_json,
+            media_type,
+            image_base64,
+            source_lang,
+            target_lang,
+            request_id,
+            ptr::null(),
+            ptr::null(),
+            ptr::null(),
+            callback,
+            user_data,
+        )
+    }
+}
+
+/// Streams a screenshot through unpersisted (or empty, active) vision settings
+/// with optional style, prompt template, and preference note.
+///
+/// # Safety
+///
+/// All non-null string pointers must reference valid null-terminated UTF-8 for
+/// the duration of this call. If supplied, `callback` must be valid and must
+/// not retain the borrowed payload pointer or unwind across the FFI boundary.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn popglot_translate_vision_draft_stream_v2(
+    api_key: *const c_char,
+    vision_api_key: *const c_char,
+    settings_json: *const c_char,
+    media_type: *const c_char,
+    image_base64: *const c_char,
+    source_lang: *const c_char,
+    target_lang: *const c_char,
+    request_id: *const c_char,
+    style: *const c_char,
+    prompt_template: *const c_char,
+    preference_note: *const c_char,
+    callback: Option<PopglotStreamCallbackV1>,
+    user_data: *mut c_void,
+) -> *mut c_char {
     ffi_guard(|| {
         let api_key = unsafe { read_utf8(api_key) }?;
         let vision_api_key = unsafe { read_optional_utf8(vision_api_key) }?.unwrap_or_default();
@@ -1196,6 +1294,9 @@ pub unsafe extern "C" fn popglot_translate_vision_draft_stream_v1(
         let source_lang = unsafe { read_optional_utf8(source_lang) }?;
         let target_lang = unsafe { read_optional_utf8(target_lang) }?;
         let custom_id = unsafe { read_optional_utf8(request_id) }?;
+        let style = unsafe { read_optional_utf8(style) }?;
+        let prompt_template = unsafe { read_optional_utf8(prompt_template) }?;
+        let preference_note = unsafe { read_optional_utf8(preference_note) }?;
         if image_base64.len() > 12 * 1024 * 1024 {
             return Err("编码后的截图超过 12 MiB FFI 上限。".to_owned());
         }
@@ -1214,20 +1315,27 @@ pub unsafe extern "C" fn popglot_translate_vision_draft_stream_v1(
             .map_or_else(|| settings.clone(), |v| settings.with_vision_provider(v));
         let client = pooled_client_for(&effective_vision)?;
         let languages = resolve_languages(&settings, source_lang, target_lang);
+        let composed_preference =
+            compose_vision_preference(style, prompt_template, preference_note);
         let runtime = provider_runtime()?;
         let ticket = begin_request(custom_id);
-        let response = runtime.block_on(AppCore::execute_translate_vision_stream_snapshot(
-            &settings,
-            &client,
-            api_key,
-            vision_api_key,
-            media_type,
-            image,
-            &languages,
-            &ticket.id,
-            &ticket.token,
-            |delta| emit_text_delta(callback, user_data, delta, &ticket.token),
-        ));
+        let response = runtime.block_on(
+            AppCore::execute_translate_vision_stream_snapshot_with_preference(
+                &settings,
+                &client,
+                api_key,
+                vision_api_key,
+                media_type,
+                image,
+                &languages,
+                &ticket.id,
+                composed_preference.as_deref(),
+                None,
+                None,
+                &ticket.token,
+                |delta| emit_text_delta(callback, user_data, delta, &ticket.token),
+            ),
+        );
         Ok(response.map_or_else(provider_failure, success))
     })
 }
@@ -2420,5 +2528,117 @@ mod tests {
         // Restore Direct so subsequent tests stay deterministic.
         let reset = configure("Direct", None, 1, None);
         assert!(reset.contains("\"ok\":true"), "{reset}");
+    }
+
+    #[test]
+    fn provider_failure_maps_refined_error_kinds() {
+        use popglot_core::provider::{ProviderError, ProviderErrorKind};
+
+        let parse_kind = |kind: ProviderErrorKind, msg: &str| -> String {
+            let envelope = take_envelope(provider_failure(ProviderError::new(kind, msg)));
+            let json: serde_json::Value =
+                serde_json::from_str(&envelope).expect("error envelope JSON");
+            json["error_kind"]
+                .as_str()
+                .expect("error_kind string")
+                .to_owned()
+        };
+
+        assert_eq!(parse_kind(ProviderErrorKind::Server, "HTTP 502"), "server");
+        assert_eq!(
+            parse_kind(ProviderErrorKind::Transport, "connect error"),
+            "transport"
+        );
+        assert_eq!(
+            parse_kind(
+                ProviderErrorKind::NetworkDisabled,
+                "安全离线模式已开启；未发送任何远程模型请求。"
+            ),
+            "offline"
+        );
+        assert_eq!(
+            parse_kind(
+                ProviderErrorKind::NetworkDisabled,
+                "该服务位于局域网的另一台设备；需在设置中单独允许。"
+            ),
+            "network_permission"
+        );
+        assert_eq!(
+            parse_kind(
+                ProviderErrorKind::NetworkDisabled,
+                "隐私设置未授权上传截图；未发送图片。"
+            ),
+            "network_permission"
+        );
+        assert_eq!(
+            parse_kind(
+                ProviderErrorKind::InvalidResponse,
+                "Provider 上游流式错误：overloaded"
+            ),
+            "server"
+        );
+        assert_eq!(
+            parse_kind(ProviderErrorKind::InvalidResponse, "SSE 解码失败：bad utf8"),
+            "server"
+        );
+        assert_eq!(
+            parse_kind(
+                ProviderErrorKind::InvalidResponse,
+                "Provider 返回了无效 JSON。"
+            ),
+            "parse"
+        );
+    }
+
+    #[test]
+    fn vision_draft_stream_v2_forwards_style_prompt_and_preference() {
+        let _lock = lock_test_serial();
+        let mock = MockProvider::start("视觉译文");
+
+        let settings = ProviderSettings {
+            api_base_url: mock.base_url.clone(),
+            supports_vision: true,
+            vision_model: "mock-vision-model".to_owned(),
+            allow_image_upload_in_auto: true,
+            ..ProviderSettings::default()
+        };
+        let settings_json = cstring(&serde_json::to_string(&settings).expect("settings JSON"));
+        let api_key = cstring("test-key");
+        let media_type = cstring("image/png");
+        let image_b64 = cstring(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+        );
+        let source_lang = cstring("en");
+        let target_lang = cstring("zh-CN");
+        let request_id = cstring("ffi-vision-v2-pref");
+        let style = cstring("formal");
+        let prompt_template = cstring("Use crisp technical terminology.");
+        let preference_note = cstring("Keep UI labels concise.");
+
+        let envelope = take_envelope(unsafe {
+            popglot_translate_vision_draft_stream_v2(
+                api_key.as_ptr(),
+                api_key.as_ptr(),
+                settings_json.as_ptr(),
+                media_type.as_ptr(),
+                image_b64.as_ptr(),
+                source_lang.as_ptr(),
+                target_lang.as_ptr(),
+                request_id.as_ptr(),
+                style.as_ptr(),
+                prompt_template.as_ptr(),
+                preference_note.as_ptr(),
+                None,
+                ptr::null_mut(),
+            )
+        });
+        assert!(envelope.contains("\"ok\":true"), "{envelope}");
+        assert!(envelope.contains("视觉译文"), "{envelope}");
+
+        let body = http_request_body(&mock.request_bytes());
+        assert!(body.contains("User style preference"), "{body}");
+        assert!(body.contains("formal"), "{body}");
+        assert!(body.contains("Use crisp technical terminology."), "{body}");
+        assert!(body.contains("Keep UI labels concise."), "{body}");
     }
 }

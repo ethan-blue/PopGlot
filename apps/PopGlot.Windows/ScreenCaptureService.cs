@@ -247,20 +247,46 @@ internal static partial class ScreenCaptureService
         }
     }
 
-    private static BitmapSource CreateFrozenPreview(Drawing.Bitmap bitmap, int width, int height)
+    private static unsafe BitmapSource CreateFrozenPreview(Drawing.Bitmap bitmap, int width, int height)
     {
         var data = bitmap.LockBits(
             new Drawing.Rectangle(0, 0, width, height),
             ImageLockMode.ReadOnly,
-            System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+            System.Drawing.Imaging.PixelFormat.Format32bppRgb);
         try
         {
+            if (data.Stride < 0)
+            {
+                // GDI+ can expose a bottom-up bitmap. WPF needs a positive stride.
+                var upright = new WriteableBitmap(width, height, 96, 96, PixelFormats.Bgr32, null);
+                upright.Lock();
+                try
+                {
+                    var rowBytes = width * 4;
+                    for (var row = 0; row < height; row++)
+                    {
+                        Buffer.MemoryCopy(
+                            (byte*)data.Scan0 + row * data.Stride,
+                            (byte*)upright.BackBuffer + row * upright.BackBufferStride,
+                            upright.BackBufferStride,
+                            rowBytes);
+                    }
+                    upright.AddDirtyRect(new Int32Rect(0, 0, width, height));
+                }
+                finally
+                {
+                    upright.Unlock();
+                }
+                upright.Freeze();
+                return upright;
+            }
+
             var preview = BitmapSource.Create(
                 width,
                 height,
                 96,
                 96,
-                PixelFormats.Pbgra32,
+                PixelFormats.Bgr32,
                 null,
                 data.Scan0,
                 data.Stride * height,

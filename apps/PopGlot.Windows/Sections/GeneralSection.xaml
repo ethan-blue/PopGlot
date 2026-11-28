@@ -24,10 +24,17 @@
                         <RowDefinition Height="Auto" />
                         <RowDefinition x:Name="ThemeRow1" Height="Auto" />
                     </Grid.RowDefinitions>
-                    <StackPanel x:Name="ThemeTextPanel" VerticalAlignment="Center">
-                        <TextBlock Text="主题" Style="{StaticResource RowTitle}" VerticalAlignment="Center" />
-                        <TextBlock Text="点选即预览，保存后记住" Style="{StaticResource RowHint}" />
-                    </StackPanel>
+                    <Grid x:Name="ThemeTextPanel" VerticalAlignment="Center">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Path Grid.Column="0" Style="{StaticResource RowIcon}" Data="{StaticResource IconPalette}" />
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                            <TextBlock Text="主题" Style="{StaticResource RowTitle}" VerticalAlignment="Center" />
+                            <TextBlock Text="点选即生效" Style="{StaticResource RowHint}" />
+                        </StackPanel>
+                    </Grid>
                     <!-- Visible choices. The combo stays as the saved value the
                          settings window already reads; compact layout still moves it. -->
                     <StackPanel x:Name="ThemeChoicePanel" Grid.Column="1" Grid.Row="0"
@@ -72,15 +79,22 @@
                         <RowDefinition Height="Auto" />
                         <RowDefinition x:Name="StartupRow1" Height="Auto" />
                     </Grid.RowDefinitions>
-                    <StackPanel x:Name="StartupTextPanel" VerticalAlignment="Center">
-                        <TextBlock Text="开机自动启动" Style="{StaticResource RowTitle}" />
-                        <TextBlock x:Name="StartupStateHint"
-                                   Style="{StaticResource RowHint}"
-                                   Visibility="Collapsed"
-                                   AutomationProperties.LiveSetting="Polite" />
-                    </StackPanel>
+                    <Grid x:Name="StartupTextPanel" VerticalAlignment="Center">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Path Grid.Column="0" Style="{StaticResource RowIcon}" Data="{StaticResource IconPower}" />
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                            <TextBlock Text="开机自动启动" Style="{StaticResource RowTitle}" />
+                            <TextBlock x:Name="StartupStateHint"
+                                       Style="{StaticResource RowHint}"
+                                       Visibility="Collapsed"
+                                       AutomationProperties.LiveSetting="Polite" />
+                        </StackPanel>
+                    </Grid>
                     <StackPanel x:Name="StartupControlsPanel" Grid.Column="1" Grid.Row="0" VerticalAlignment="Center" Orientation="Horizontal">
-                        <Button x:Name="StartupRepairButton"
+                        <Button local:Ui.Icon="{StaticResource IconWrench}" x:Name="StartupRepairButton"
                                 Content="修复"
                                 Style="{StaticResource GhostButton}"
                                 Height="26" Padding="10,2"
@@ -92,7 +106,9 @@
                         <ToggleButton x:Name="StartWithWindowsToggle"
                                       AutomationProperties.Name="开机自动启动"
                                       VerticalAlignment="Center"
-                                      Style="{StaticResource ToggleSwitch}" />
+                                      Style="{StaticResource ToggleSwitch}"
+                                      Checked="StartWithWindows_Changed"
+                                      Unchecked="StartWithWindows_Changed" />
                     </StackPanel>
                 </Grid>
 
@@ -103,14 +119,23 @@
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <StackPanel VerticalAlignment="Center">
-                        <TextBlock Text="关闭到托盘" Style="{StaticResource RowTitle}" />
-                        <TextBlock Text="关闭窗口后仍可使用快捷键" Style="{StaticResource RowHint}" />
-                    </StackPanel>
+                    <Grid VerticalAlignment="Center">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Path Grid.Column="0" Style="{StaticResource RowIcon}" Data="{StaticResource IconCollapse}" />
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                            <TextBlock Text="关闭到托盘" Style="{StaticResource RowTitle}" />
+                            <TextBlock Text="关闭窗口后仍可使用快捷键" Style="{StaticResource RowHint}" />
+                        </StackPanel>
+                    </Grid>
                     <ToggleButton x:Name="CloseToTrayToggle"
                                   AutomationProperties.Name="关闭主窗口时最小化到托盘" Grid.Column="1"
                                   VerticalAlignment="Center"
-                                  Style="{StaticResource ToggleSwitch}" />
+                                  Style="{StaticResource ToggleSwitch}"
+                                  Checked="ImmediateShellToggle_Changed"
+                                  Unchecked="ImmediateShellToggle_Changed" />
                 </Grid>
 
                 <Border Style="{StaticResource SettingsDivider}" Margin="0,8" />
@@ -120,11 +145,18 @@
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <StackPanel VerticalAlignment="Center">
-                        <TextBlock Text="新手引导" Style="{StaticResource RowTitle}" />
-                        <TextBlock Text="重新查看快速上手" Style="{StaticResource RowHint}" />
-                    </StackPanel>
-                    <Button x:Name="RestartOnboardingButton" Grid.Column="1"
+                    <Grid VerticalAlignment="Center">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Path Grid.Column="0" Style="{StaticResource RowIcon}" Data="{StaticResource IconSparkle}" />
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                            <TextBlock Text="新手引导" Style="{StaticResource RowTitle}" />
+                            <TextBlock Text="重新查看快速上手" Style="{StaticResource RowHint}" />
+                        </StackPanel>
+                    </Grid>
+                    <Button local:Ui.Icon="{StaticResource IconRestore}" x:Name="RestartOnboardingButton" Grid.Column="1"
                             Content="重新显示引导"
                             Style="{StaticResource GhostButton}"
                             Height="26" Padding="10,3"
@@ -142,11 +174,18 @@
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <StackPanel VerticalAlignment="Center">
-                        <TextBlock Text="使用帮助" Style="{StaticResource RowTitle}" />
-                        <TextBlock Style="{StaticResource RowHint}" Text="快速上手与常见问题" />
-                    </StackPanel>
-                    <Button x:Name="OpenHelpButton" Grid.Column="1"
+                    <Grid VerticalAlignment="Center">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Path Grid.Column="0" Style="{StaticResource RowIcon}" Data="{StaticResource IconHelp}" />
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                            <TextBlock Text="使用帮助" Style="{StaticResource RowTitle}" />
+                            <TextBlock Style="{StaticResource RowHint}" Text="快速上手与常见问题" />
+                        </StackPanel>
+                    </Grid>
+                    <Button local:Ui.Icon="{StaticResource IconOpenExternal}" x:Name="OpenHelpButton" Grid.Column="1"
                             Content="打开帮助"
                             Style="{StaticResource GhostButton}"
                             Height="26" Padding="10,3"
@@ -167,14 +206,23 @@
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <StackPanel VerticalAlignment="Center">
-                        <TextBlock Text="自动收起浮窗" Style="{StaticResource RowTitle}" />
-                        <TextBlock Text="点击其他位置时收起浮窗" Style="{StaticResource RowHint}" />
-                    </StackPanel>
+                    <Grid VerticalAlignment="Center">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Path Grid.Column="0" Style="{StaticResource RowIcon}" Data="{StaticResource IconPinOff}" />
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                            <TextBlock Text="自动收起浮窗" Style="{StaticResource RowTitle}" />
+                            <TextBlock Text="点击其他位置时收起浮窗" Style="{StaticResource RowHint}" />
+                        </StackPanel>
+                    </Grid>
                     <ToggleButton x:Name="CloseOnFocusLossToggle"
                                   AutomationProperties.Name="点击浮窗外部时自动隐藏" Grid.Column="1"
                                   VerticalAlignment="Center"
-                                  Style="{StaticResource ToggleSwitch}" />
+                                  Style="{StaticResource ToggleSwitch}"
+                                  Checked="ImmediateShellToggle_Changed"
+                                  Unchecked="ImmediateShellToggle_Changed" />
                 </Grid>
 
                 <Border Style="{StaticResource SettingsDivider}" Margin="0,8" />
@@ -184,14 +232,75 @@
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <StackPanel VerticalAlignment="Center">
-                        <TextBlock Text="浮窗自动复制" Style="{StaticResource RowTitle}" />
-                        <TextBlock Text="划词/截图浮窗翻译完成后复制到剪贴板" Style="{StaticResource RowHint}" />
-                    </StackPanel>
+                    <Grid VerticalAlignment="Center">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Path Grid.Column="0" Style="{StaticResource RowIcon}" Data="{StaticResource IconCopy}" />
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                            <TextBlock Text="浮窗自动复制" Style="{StaticResource RowTitle}" />
+                            <TextBlock Text="划词/截图浮窗翻译完成后复制到剪贴板" Style="{StaticResource RowHint}" />
+                        </StackPanel>
+                    </Grid>
                     <ToggleButton x:Name="AutoCopyToggle"
                                   AutomationProperties.Name="译后自动复制" Grid.Column="1"
                                   VerticalAlignment="Center"
-                                  Style="{StaticResource ToggleSwitch}" />
+                                  Style="{StaticResource ToggleSwitch}"
+                                  Checked="ImmediateShellToggle_Changed"
+                                  Unchecked="ImmediateShellToggle_Changed" />
+                </Grid>
+
+                <Border Style="{StaticResource SettingsDivider}" Margin="0,8" />
+
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Grid VerticalAlignment="Center">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Path Grid.Column="0" Style="{StaticResource RowIcon}" Data="{StaticResource IconSparkle}" />
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                            <TextBlock Text="鼠标划词显示悬浮图标" Style="{StaticResource RowTitle}" />
+                            <TextBlock Text="选中文本后在光标附近显示快捷翻译图标" Style="{StaticResource RowHint}" />
+                        </StackPanel>
+                    </Grid>
+                    <ToggleButton x:Name="FloatingTriggerToggle"
+                                  AutomationProperties.Name="鼠标划词显示悬浮图标" Grid.Column="1"
+                                  VerticalAlignment="Center"
+                                  Style="{StaticResource ToggleSwitch}"
+                                  Checked="ImmediateShellToggle_Changed"
+                                  Unchecked="ImmediateShellToggle_Changed" />
+                </Grid>
+
+                <Border Style="{StaticResource SettingsDivider}" Margin="0,8" />
+
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Grid VerticalAlignment="Center">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Path Grid.Column="0" Style="{StaticResource RowIcon}" Data="{StaticResource IconKeyboard}" />
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                            <TextBlock Text="双击 Ctrl+C 触发划词翻译" Style="{StaticResource RowTitle}" />
+                            <TextBlock Text="连续按两次 Ctrl+C 复制后自动弹出译文浮窗" Style="{StaticResource RowHint}" />
+                        </StackPanel>
+                    </Grid>
+                    <ToggleButton x:Name="DoubleCopyTranslateToggle"
+                                  AutomationProperties.Name="双击 Ctrl+C 触发划词翻译" Grid.Column="1"
+                                  VerticalAlignment="Center"
+                                  Style="{StaticResource ToggleSwitch}"
+                                  Checked="ImmediateShellToggle_Changed"
+                                  Unchecked="ImmediateShellToggle_Changed" />
                 </Grid>
             </StackPanel>
         </Border>
@@ -205,10 +314,17 @@
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <StackPanel VerticalAlignment="Center">
-                        <TextBlock Text="边输边译" Style="{StaticResource RowTitle}" />
-                        <TextBlock Text="输入或修改查询词停顿后自动翻译，不写入历史记录" Style="{StaticResource RowHint}" />
-                    </StackPanel>
+                    <Grid VerticalAlignment="Center">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Path Grid.Column="0" Style="{StaticResource RowIcon}" Data="{StaticResource IconZap}" />
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                            <TextBlock Text="边输边译" Style="{StaticResource RowTitle}" />
+                            <TextBlock Text="输入或修改查询词停顿后自动翻译，不写入历史记录" Style="{StaticResource RowHint}" />
+                        </StackPanel>
+                    </Grid>
                     <ToggleButton x:Name="LiveTranslateToggle"
                                   AutomationProperties.Name="边输边译" Grid.Column="1"
                                   VerticalAlignment="Center"
@@ -228,10 +344,17 @@
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
-                    <StackPanel VerticalAlignment="Center">
-                        <TextBlock Text="停顿延迟" Style="{StaticResource RowTitle}" />
-                        <TextBlock Text="停止输入后等待多久开始自动翻译" Style="{StaticResource RowHint}" />
-                    </StackPanel>
+                    <Grid VerticalAlignment="Center">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Path Grid.Column="0" Style="{StaticResource RowIcon}" Data="{StaticResource IconClock}" />
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                            <TextBlock Text="停顿延迟" Style="{StaticResource RowTitle}" />
+                            <TextBlock Text="停止输入后等待多久开始自动翻译" Style="{StaticResource RowHint}" />
+                        </StackPanel>
+                    </Grid>
                     <ComboBox x:Name="LiveTranslateDelayCombo" Grid.Column="1" Grid.Row="0" Width="188"
                               VerticalAlignment="Center" HorizontalAlignment="Right"
                               AutomationProperties.Name="停顿延迟"
@@ -253,10 +376,17 @@
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
-                    <StackPanel VerticalAlignment="Center">
-                        <TextBlock Text="自动翻译范围" Style="{StaticResource RowTitle}" />
-                        <TextBlock Text="默认仅对公共翻译线路启用边输边译，避免消耗模型额度" Style="{StaticResource RowHint}" />
-                    </StackPanel>
+                    <Grid VerticalAlignment="Center">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Path Grid.Column="0" Style="{StaticResource RowIcon}" Data="{StaticResource IconFilter}" />
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                            <TextBlock Text="自动翻译范围" Style="{StaticResource RowTitle}" />
+                            <TextBlock Text="默认仅对公共翻译线路启用边输边译，避免消耗模型额度" Style="{StaticResource RowHint}" />
+                        </StackPanel>
+                    </Grid>
                     <ComboBox x:Name="LiveTranslateScopeCombo" Grid.Column="1" Grid.Row="0" Width="188"
                               VerticalAlignment="Center" HorizontalAlignment="Right"
                               AutomationProperties.Name="自动翻译范围"
@@ -277,10 +407,17 @@
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
-                    <StackPanel VerticalAlignment="Center">
-                        <TextBlock Text="查词窗口形态" Style="{StaticResource RowTitle}" />
-                        <TextBlock Text="打开极速查词时的默认窗口大小与布局" Style="{StaticResource RowHint}" />
-                    </StackPanel>
+                    <Grid VerticalAlignment="Center">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Path Grid.Column="0" Style="{StaticResource RowIcon}" Data="{StaticResource IconLayout}" />
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                            <TextBlock Text="查词窗口形态" Style="{StaticResource RowTitle}" />
+                            <TextBlock Text="打开极速查词时的默认窗口大小与布局" Style="{StaticResource RowHint}" />
+                        </StackPanel>
+                    </Grid>
                     <ComboBox x:Name="QuickSearchModeCombo" Grid.Column="1" Grid.Row="0" Width="188"
                               VerticalAlignment="Center" HorizontalAlignment="Right"
                               AutomationProperties.Name="查词窗口形态"
@@ -301,14 +438,23 @@
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <StackPanel VerticalAlignment="Center">
-                        <TextBlock Text="补充说明" Style="{StaticResource RowTitle}" />
-                        <TextBlock Text="在译文下方说明用词与含义" Style="{StaticResource RowHint}" />
-                    </StackPanel>
+                    <Grid VerticalAlignment="Center">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Path Grid.Column="0" Style="{StaticResource RowIcon}" Data="{StaticResource IconStyle}" />
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                            <TextBlock Text="补充说明" Style="{StaticResource RowTitle}" />
+                            <TextBlock Text="在译文下方说明用词与含义" Style="{StaticResource RowHint}" />
+                        </StackPanel>
+                    </Grid>
                     <ToggleButton x:Name="IncludeExplanationToggle" Grid.Column="1"
                                   AutomationProperties.Name="显示详细解析"
                                   VerticalAlignment="Center"
-                                  Style="{StaticResource ToggleSwitch}" />
+                                  Style="{StaticResource ToggleSwitch}"
+                                  Checked="PolicyToggle_Changed"
+                                  Unchecked="PolicyToggle_Changed" />
                 </Grid>
 
                 <Border Style="{StaticResource SettingsDivider}" Margin="0,8" />
@@ -318,14 +464,23 @@
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <StackPanel VerticalAlignment="Center">
-                        <TextBlock Text="保留代码与变量" Style="{StaticResource RowTitle}" />
-                        <TextBlock Text="翻译技术内容时尽量原样保留代码、变量名和路径" Style="{StaticResource RowHint}" />
-                    </StackPanel>
+                    <Grid VerticalAlignment="Center">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Path Grid.Column="0" Style="{StaticResource RowIcon}" Data="{StaticResource IconCodeBraces}" />
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                            <TextBlock Text="保留代码与变量" Style="{StaticResource RowTitle}" />
+                            <TextBlock Text="翻译技术内容时尽量原样保留代码、变量名和路径" Style="{StaticResource RowHint}" />
+                        </StackPanel>
+                    </Grid>
                     <ToggleButton x:Name="ProtectTokensToggle" Grid.Column="1"
                             AutomationProperties.Name="保留代码与变量名原文"
                             VerticalAlignment="Center"
-                            Style="{StaticResource ToggleSwitch}" />
+                            Style="{StaticResource ToggleSwitch}"
+                            Checked="PolicyToggle_Changed"
+                            Unchecked="PolicyToggle_Changed" />
                 </Grid>
             </StackPanel>
         </Border>
@@ -343,10 +498,17 @@
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
-                    <StackPanel VerticalAlignment="Center">
-                        <TextBlock Text="代理模式" Style="{StaticResource RowTitle}" />
-                        <TextBlock Text="选择 PopGlot 联网请求如何走网络代理" Style="{StaticResource RowHint}" />
-                    </StackPanel>
+                    <Grid VerticalAlignment="Center">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Path Grid.Column="0" Style="{StaticResource RowIcon}" Data="{StaticResource IconGlobe}" />
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                            <TextBlock Text="代理模式" Style="{StaticResource RowTitle}" />
+                            <TextBlock Text="选择 PopGlot 联网请求如何走网络代理" Style="{StaticResource RowHint}" />
+                        </StackPanel>
+                    </Grid>
                     <WrapPanel x:Name="ProxyModeChoicePanel" Grid.Column="1" Grid.Row="0" VerticalAlignment="Center">
                         <RadioButton x:Name="ProxySystemRadio" GroupName="NetworkProxyMode" Tag="System"
                                      Style="{StaticResource ThemeSwatch}" Margin="0,2,14,2"
@@ -383,7 +545,7 @@
                                  TextChanged="CustomProxyTextBox_TextChanged"
                                  LostFocus="CustomProxyTextBox_LostFocus"
                                  KeyDown="CustomProxyTextBox_KeyDown" />
-                        <Button x:Name="ApplyCustomProxyButton" Grid.Column="1" Content="应用"
+                        <Button local:Ui.Icon="{StaticResource IconCheck}" x:Name="ApplyCustomProxyButton" Grid.Column="1" Content="应用"
                                 Style="{StaticResource GhostButton}" Height="34" Padding="12,0" Margin="8,0,0,0"
                                 AutomationProperties.Name="应用自定义代理"
                                 Click="ApplyCustomProxy_Click" />
@@ -399,10 +561,17 @@
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <StackPanel VerticalAlignment="Center">
-                        <TextBlock Text="本地地址始终直连" Style="{StaticResource RowTitle}" />
-                        <TextBlock Text="Ollama、LM Studio 等本机与局域网地址不走代理" Style="{StaticResource RowHint}" />
-                    </StackPanel>
+                    <Grid VerticalAlignment="Center">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Path Grid.Column="0" Style="{StaticResource RowIcon}" Data="{StaticResource IconLink}" />
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                            <TextBlock Text="本地地址始终直连" Style="{StaticResource RowTitle}" />
+                            <TextBlock Text="Ollama、LM Studio 等本机与局域网地址不走代理" Style="{StaticResource RowHint}" />
+                        </StackPanel>
+                    </Grid>
                     <ToggleButton x:Name="ProxyBypassLocalToggle" Grid.Column="1"
                                   AutomationProperties.Name="本地地址始终直连"
                                   VerticalAlignment="Center"
@@ -417,11 +586,18 @@
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <StackPanel VerticalAlignment="Center">
-                        <TextBlock Text="国内线路直连加速" Style="{StaticResource RowTitle}" />
-                        <TextBlock Text="有道、Bing 国内版、DeepSeek、智谱、硅基流动等国内服务不绕代理，直连更快"
-                                   Style="{StaticResource RowHint}" TextWrapping="Wrap" />
-                    </StackPanel>
+                    <Grid VerticalAlignment="Center">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Path Grid.Column="0" Style="{StaticResource RowIcon}" Data="{StaticResource IconGauge}" />
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                            <TextBlock Text="国内线路直连加速" Style="{StaticResource RowTitle}" />
+                            <TextBlock Text="有道、Bing 国内版、DeepSeek、智谱、硅基流动等国内服务不绕代理，直连更快"
+                                       Style="{StaticResource RowHint}" TextWrapping="Wrap" />
+                        </StackPanel>
+                    </Grid>
                     <ToggleButton x:Name="ProxyBypassDomesticToggle" Grid.Column="1"
                                   AutomationProperties.Name="国内线路直连加速"
                                   VerticalAlignment="Center"
@@ -439,10 +615,17 @@
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <StackPanel VerticalAlignment="Center">
-                <TextBlock Text="版本" Style="{StaticResource RowTitle}" />
-                <TextBlock Text="PopGlot 本机桌面客户端" Style="{StaticResource RowHint}" />
-            </StackPanel>
+            <Grid VerticalAlignment="Center">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Path Grid.Column="0" Style="{StaticResource RowIcon}" Data="{StaticResource IconInfo}" />
+                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                    <TextBlock Text="版本" Style="{StaticResource RowTitle}" />
+                    <TextBlock Text="PopGlot 本机桌面客户端" Style="{StaticResource RowHint}" />
+                </StackPanel>
+            </Grid>
             <TextBlock x:Name="AppVersionText" Grid.Column="1"
                        VerticalAlignment="Center"
                        Style="{StaticResource RowTitle}"
@@ -463,17 +646,24 @@
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
-            <StackPanel VerticalAlignment="Center">
-                <TextBlock Text="启动时检查更新" Style="{StaticResource RowTitle}" />
-                <TextBlock x:Name="UpdateStatusText" Style="{StaticResource Caption}" TextWrapping="Wrap"
-                           Text="启动时检查一次新版，有更新会提醒你，不会自动下载。" />
-            </StackPanel>
+            <Grid VerticalAlignment="Center">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Path Grid.Column="0" Style="{StaticResource RowIcon}" Data="{StaticResource IconDownload}" />
+                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                    <TextBlock Text="启动时检查更新" Style="{StaticResource RowTitle}" />
+                    <TextBlock x:Name="UpdateStatusText" Style="{StaticResource Caption}" TextWrapping="Wrap"
+                               Text="启动时检查一次新版，有更新会提醒你，不会自动下载。" />
+                </StackPanel>
+            </Grid>
             <StackPanel x:Name="UpdateControlsPanel" Grid.Column="1" Grid.Row="0" Orientation="Horizontal" VerticalAlignment="Center">
                 <ToggleButton x:Name="AutoUpdateCheckToggle" VerticalAlignment="Center"
                               Style="{StaticResource ToggleSwitch}"
                               AutomationProperties.Name="启动时检查更新"
                               Checked="AutoUpdateCheck_Changed" Unchecked="AutoUpdateCheck_Changed" />
-                <Button x:Name="CheckUpdateButton" Content="立即检查" Margin="10,0,0,0"
+                <Button local:Ui.Icon="{StaticResource IconRefresh}" x:Name="CheckUpdateButton" Content="立即检查" Margin="10,0,0,0"
                         Style="{StaticResource GhostButton}" Padding="10,5"
                         AutomationProperties.Name="立即检查更新"
                         Click="CheckUpdate_Click" />

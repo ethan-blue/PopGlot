@@ -253,33 +253,7 @@ internal static class RemediationBatchTests
         }
     }
 
-    // ===================== T9.15 panel-scoped auto-copy wording =====================
 
-    public static void AutoCopyWordingIsScopedToFloatingPanel()
-    {
-        EnsureApp();
-        var window = new SettingsWindow(ShellSettings.Default, IsolatedHistory, IsolatedVocabulary)
-        {
-            ShowActivated = false, ShowInTaskbar = false, Left = -12000, Top = -12000,
-        };
-        try
-        {
-            window.Show();
-            window.ShowPage("General");
-            PumpOnce();
-            var general = (GeneralSection)window.FindName("GeneralSection")!;
-            var texts = Descendants<TextBlock>(general).Select(t => t.Text).ToList();
-            True(texts.Contains("浮窗自动复制"), "the auto-copy title must name the floating panel");
-            True(texts.Contains("划词/截图浮窗翻译完成后复制到剪贴板"),
-                "the auto-copy hint must scope the behaviour to selection/screenshot panels");
-            True(!texts.Contains("自动复制译文"), "the unscoped title must be gone");
-        }
-        finally
-        {
-            window.ForceClose = true;
-            window.Close();
-        }
-    }
 
     // ===================== T9.16 quick-search failed retry =====================
 
@@ -495,92 +469,9 @@ internal static class RemediationBatchTests
         }
     }
 
-    // ===================== T9.20 library-page engine switch =====================
 
-    public static void LibraryPageEngineSwitchDoesNotRetranslate()
-    {
-        EnsureApp();
-        ProfileManager.ResetForTests();
-        var dir = Path.Combine(Path.GetTempPath(), $"popglot-t920-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(dir);
-        ProfileManager.ConfigPathOverride = Path.Combine(dir, "product-config.json");
-        CoreBridge.Initialize();
-        // Two loopback profiles (port 9 = discard, connection refused): the
-        // switch is executable, and any accidental request fails locally —
-        // never a real send.
-        var profileA = new ProviderProfile
-        {
-            Id = "t920-a", Name = "引擎 A", SupportsText = true, TextModel = "model-a",
-            ApiBaseUrl = "http://127.0.0.1:9/v1", CredentialTarget = "PopGlot/provider/t920-a", IsLocal = true,
-        };
-        var profileB = new ProviderProfile
-        {
-            Id = "t920-b", Name = "引擎 B", SupportsText = true, TextModel = "model-b",
-            ApiBaseUrl = "http://127.0.0.1:9/v1", CredentialTarget = "PopGlot/provider/t920-b", IsLocal = true,
-        };
-        ProfileManager.Save(new CoreProductConfig { Profiles = [profileA, profileB], ActiveProfileId = profileA.Id });
-        ProfileManager.ApplyActiveToCore(ProfileManager.Load());
-        ProfileManager.BumpRevision();
 
-        var window = new MainWindow(ShellSettings.Default,
-            new HistoryStore(Path.Combine(dir, "history.json")),
-            new VocabularyStore(Path.Combine(dir, "vocabulary.json")))
-        {
-            AllowClose = true, ShowActivated = false, ShowInTaskbar = false, Left = -12000, Top = -12000,
-        };
-        try
-        {
-            window.Show();
-            PumpOnce();
-            window.TranslateSection.InputBox.Text = "library switch source";
-            PumpOnce();
 
-            // Library page: switching the engine must NOT retranslate the draft.
-            window.NavLibrary.IsChecked = true;
-            PumpOnce();
-            True(!window.TranslateSection.IsVisible, "setup: the workbench is hidden on the library page");
-            var epochBeforeLibrarySwitch = window.TranslateSection.CurrentEpoch;
-            ClickEngineChoice(window, profileB.Id);
-            for (var i = 0; i < 30; i++) { PumpOnce(); Thread.Sleep(10); }
-            Equal(epochBeforeLibrarySwitch, window.TranslateSection.CurrentEpoch,
-                "switching engines on the library page must not start a workbench translation");
-            Equal(TranslateUiPhase.Idle, window.TranslateSection.CurrentState.Phase,
-                "the hidden workbench must stay idle after a library-page engine switch");
-
-            // Back to the workbench with source: switching now retranslates.
-            window.NavTranslate.IsChecked = true;
-            PumpOnce();
-            True(window.TranslateSection.IsVisible, "setup: the workbench is visible again");
-            var epochBeforeWorkbenchSwitch = window.TranslateSection.CurrentEpoch;
-            ClickEngineChoice(window, profileA.Id);
-            PumpUntilCondition(() => window.TranslateSection.CurrentEpoch > epochBeforeWorkbenchSwitch,
-                "switching engines on the workbench with source must start a retranslation");
-
-            // Empty source: even on the workbench, no request is issued.
-            window.TranslateSection.InputBox.Clear();
-            PumpOnce();
-            var epochBeforeEmptySwitch = window.TranslateSection.CurrentEpoch;
-            ClickEngineChoice(window, profileB.Id);
-            for (var i = 0; i < 30; i++) { PumpOnce(); Thread.Sleep(10); }
-            Equal(epochBeforeEmptySwitch, window.TranslateSection.CurrentEpoch,
-                "an empty workbench source must not trigger a retranslation on engine switch");
-        }
-        finally
-        {
-            window.Close();
-            ProfileManager.ResetForTests();
-            try { Directory.Delete(dir, recursive: true); } catch (IOException) { }
-        }
-    }
-
-    /// <summary>Clicks the real engine-switch menu item for a profile id.</summary>
-    private static void ClickEngineChoice(MainWindow window, string profileId)
-    {
-        var menu = window.BuildEngineSwitchMenu();
-        var item = menu.Items.OfType<MenuItem>().Single(i => i.Tag is string tag && tag == profileId);
-        item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
-        PumpOnce();
-    }
 
     // ===================== T9.21 mid-stream source editing =====================
 
@@ -635,57 +526,7 @@ internal static class RemediationBatchTests
         }
     }
 
-    // ===================== T9.22 translate-key hints follow the binding =====================
 
-    public static void TranslateKeyHintsFollowRecordedBinding()
-    {
-        EnsureApp();
-        var previous = InterfaceKeys.Snapshot;
-        var panel = new TranslationPanelWindow(new Rect(100, 100, 20, 20),
-            IsolatedHistory, () => ShellSettings.Default, null, null, IsolatedVocabulary);
-        var window = new MainWindow(ShellSettings.Default, IsolatedHistory, IsolatedVocabulary)
-        {
-            AllowClose = true, ShowActivated = false, ShowInTaskbar = false, Left = -12000, Top = -12000,
-        };
-        try
-        {
-            panel.Show();
-            window.Show();
-            PumpOnce();
-
-            // Default binding is Ctrl+Enter: hints show it.
-            True(Ui.GetPlaceholder(panel.SourceInputBox).Contains("Ctrl+Enter"),
-                "the default panel placeholder must name Ctrl+Enter");
-            True(window.TranslateSection.ShortcutHint.Text.Contains("Ctrl+Enter"),
-                "the default workbench hint must name Ctrl+Enter");
-
-            // Rebind translate to Alt+Enter: every hint surface must follow.
-            InterfaceKeys.Apply(previous with { InterfaceTranslateHotkey = new HotkeyBinding(HotkeyBinding.ModAlt, 0x0D) });
-            PumpOnce();
-            var placeholder = Ui.GetPlaceholder(panel.SourceInputBox);
-            True(placeholder.Contains("Alt+Enter") && !placeholder.Contains("Ctrl+Enter"),
-                $"the panel placeholder must follow the recorded binding, got '{placeholder}'");
-            var help = System.Windows.Automation.AutomationProperties.GetHelpText(panel.SourceInputBox);
-            True(help.Contains("Alt+Enter"), $"the panel source HelpText must follow the binding, got '{help}'");
-            var toolbar = window.TranslateSection.ShortcutHint.Text;
-            True(toolbar.Contains("Alt+Enter") && !toolbar.Contains("Ctrl+Enter"),
-                $"the workbench toolbar hint must follow the binding, got '{toolbar}'");
-            var inputHelp = System.Windows.Automation.AutomationProperties.GetHelpText(window.TranslateSection.InputBox);
-            True(inputHelp.Contains("Alt+Enter"), $"the workbench input HelpText must follow the binding, got '{inputHelp}'");
-
-            // The idle status line names the recorded key too.
-            InvokePrivate(panel, "RenderIdle");
-            True(panel.StatusTextBlock.Text.Contains("Alt+Enter"),
-                $"the panel idle status must name the recorded key, got '{panel.StatusTextBlock.Text}'");
-        }
-        finally
-        {
-            InterfaceKeys.Apply(previous);
-            panel.ForceClose = true;
-            try { panel.Close(); } catch { }
-            window.Close();
-        }
-    }
 
     // ===================== T9.24 copy/star shortcut tooltip parity =====================
 

@@ -147,8 +147,19 @@ fn protected_tokens_round_trip_when_split_across_chunks() {
         .expect("finish");
     assert!(result.translated_text.contains("my_cool_function"));
     assert!(
-        result.protected_terms.contains(&placeholder),
-        "the protected term list carries the placeholder"
+        result
+            .protected_terms
+            .contains(&"my_cool_function".to_owned()),
+        "the protected term list carries the original term"
+    );
+    assert!(
+        !result.protected_terms.contains(&placeholder),
+        "internal placeholders must not be exposed as protected_terms"
+    );
+    assert_eq!(
+        result.visible_char_count,
+        result.translated_text.chars().count(),
+        "visible_char_count must count all visible characters including flushed tail"
     );
     manager.free(&prepared.job_handle);
 }

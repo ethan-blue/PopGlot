@@ -99,7 +99,8 @@ impl TextFirstAssembler {
 
         let mut warnings = Vec::new();
         let metadata = if self.matched {
-            if let Ok(metadata) = serde_json::from_str::<TranslationMetadata>(self.trailer.trim()) {
+            let trailer_json = strip_trailer_fence(&self.trailer);
+            if let Ok(metadata) = serde_json::from_str::<TranslationMetadata>(trailer_json) {
                 Some(metadata)
             } else {
                 warnings.push("补充说明无法读取，译文已保留。".to_owned());
@@ -148,6 +149,24 @@ impl TextFirstAssembler {
         self.body.push_str(&visible);
         visible
     }
+}
+
+fn strip_trailer_fence(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    let Some(after_open) = trimmed.strip_prefix("```") else {
+        return trimmed;
+    };
+    let Some(first_newline) = after_open.find('\n') else {
+        return trimmed;
+    };
+    let info = after_open[..first_newline].trim();
+    if !info.is_empty() && !info.eq_ignore_ascii_case("json") {
+        return trimmed;
+    }
+    let body = &after_open[first_newline + 1..];
+    body.trim_end()
+        .strip_suffix("```")
+        .map_or(trimmed, str::trim)
 }
 
 /// Incrementally restores protected placeholders in streamed text.
@@ -400,6 +419,21 @@ mod tests {
         let result = missing.finish();
         assert_eq!(result.text, "正文");
         assert_ne!(result.warnings, [] as [String; 0]);
+
+        let mut fenced = TextFirstAssembler::new("::meta::");
+        assert_eq!(
+            fenced.push("正文::meta::\n```json\n{\"explanation\":\"注释\",\"warnings\":[]}\n```"),
+            "正文"
+        );
+        let fenced_result = fenced.finish();
+        assert_eq!(fenced_result.text, "正文");
+        assert_eq!(
+            fenced_result
+                .metadata
+                .as_ref()
+                .map(|m| m.explanation.as_str()),
+            Some("注释")
+        );
     }
 
     #[test]

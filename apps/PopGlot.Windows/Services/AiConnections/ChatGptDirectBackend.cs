@@ -6,12 +6,32 @@ using System.Text.Json;
 namespace PopGlot.Windows.Services.AiConnections;
 
 /// <summary>Official ChatGPT-plan Responses endpoint; no CLI process or backend-api calls.</summary>
-internal sealed class ChatGptDirectBackend(DirectConnectionSettings connection) : ICliBackend
+internal sealed class ChatGptDirectBackend(DirectConnectionSettings connection, string reasoningLevel = "auto") : ICliBackend
 {
+    private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
     private static readonly string UserAgent = "PopGlot/" +
         typeof(ChatGptDirectBackend).Assembly.GetName().Version?.ToString(3);
     private readonly CancellationTokenSource _lifetime = new();
     public ushort LastStatusCode { get; private set; }
+    private static bool SupportsNoneEffort(string? modelId)
+    {
+        if (string.IsNullOrWhiteSpace(modelId)) return false;
+        var model = modelId.Trim().ToLowerInvariant();
+        if (model.StartsWith("openai/", StringComparison.Ordinal)) model = model[7..];
+        if (!model.StartsWith("gpt-5.", StringComparison.Ordinal)) return false;
+        var rest = model[6..];
+        var sep = rest.IndexOfAny(['-', '.']);
+        var minorSpan = sep >= 0 ? rest.AsSpan(0, sep) : rest.AsSpan();
+        return int.TryParse(minorSpan, out var minor) && minor >= 1;
+    }
+
+    private string ResolveEffort() => ServiceDraftCoordinator.NormalizeReasoningLevel(reasoningLevel) switch
+    {
+        "off" => SupportsNoneEffort(connection.ModelId) ? "none" : "minimal",
+        "medium" => "medium",
+        "high" => "high",
+        _ => "low",
+    };
     private async Task<HttpRequestMessage> RequestAsync(HttpMethod method, string path, CancellationToken ct)
     {
         DirectHttp.RequirePolicy();
@@ -34,12 +54,31 @@ internal sealed class ChatGptDirectBackend(DirectConnectionSettings connection) 
         using var request = await RequestAsync(HttpMethod.Get, "/models", ct).ConfigureAwait(false);
         var result = await DirectHttp.JsonAsync(request, ct).ConfigureAwait(false);
         var models = new List<CliModel>();
-        foreach (var item in result.GetProperty("models").EnumerateArray())
+        if (result.TryGetProperty("models", out var backendModels) && backendModels.ValueKind == JsonValueKind.Array)
         {
-            if (item.GetProperty("visibility").GetString() != "list") continue;
-            var id = item.GetProperty("slug").GetString()!;
-            models.Add(new(id, item.GetProperty("display_name").GetString() ?? id));
-            if (models.Count > 1000) throw new InvalidOperationException("模型列表超过上限。");
+            foreach (var item in backendModels.EnumerateArray())
+            {
+                if (item.TryGetProperty("visibility", out var vis) && vis.GetString() != "list") continue;
+                if (!item.TryGetProperty("slug", out var slugEl) || slugEl.GetString() is not { Length: > 0 } id) continue;
+                var display = item.TryGetProperty("display_name", out var dn) ? dn.GetString() : null;
+                models.Add(new(id, string.IsNullOrWhiteSpace(display) ? id : display));
+                if (models.Count > 1000) throw new InvalidOperationException("模型列表超过上限。");
+            }
+        }
+        else if (result.TryGetProperty("data", out var openAiModels) && openAiModels.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in openAiModels.EnumerateArray())
+            {
+                if (!item.TryGetProperty("id", out var idEl) || idEl.GetString() is not { Length: > 0 } id) continue;
+                var display = item.TryGetProperty("display_name", out var dn) ? dn.GetString()
+                    : item.TryGetProperty("name", out var nm) ? nm.GetString() : null;
+                models.Add(new(id, string.IsNullOrWhiteSpace(display) ? id : display));
+                if (models.Count > 1000) throw new InvalidOperationException("模型列表超过上限。");
+            }
+        }
+        else
+        {
+            throw new InvalidOperationException("模型列表返回格式无法识别。");
         }
         return models;
     }
@@ -50,7 +89,7 @@ internal sealed class ChatGptDirectBackend(DirectConnectionSettings connection) 
         var bytes = JsonSerializer.SerializeToUtf8Bytes(new
         {
             model = connection.ModelId, instructions, input = new[] { new { role = "user", content = payload } },
-            store = false, stream = true, reasoning = new { effort = "low" },
+            store = false, stream = true, reasoning = new { effort = ResolveEffort() },
         });
         if (bytes.Length > 12 * 1024 * 1024) throw new InvalidOperationException("请求内容超过上限。");
         request.Content = new ByteArrayContent(bytes); request.Content.Headers.ContentType = new("application/json");
@@ -100,7 +139,7 @@ internal sealed class ChatGptDirectBackend(DirectConnectionSettings connection) 
             {
                 if (buffer[i] != '\n')
                 { frame.WriteByte(buffer[i]); if (frame.Length > 1024 * 1024) throw new InvalidOperationException("直连事件超过上限。"); continue; }
-                var line = new UTF8Encoding(false, true).GetString(frame.ToArray()).TrimEnd('\r'); frame.SetLength(0);
+                var line = StrictUtf8.GetString(frame.GetBuffer(), 0, (int)frame.Length).TrimEnd('\r'); frame.SetLength(0);
                 if (line.Length == 0) { if (Dispatch()) return; }
                 else if (line.StartsWith("data:", StringComparison.Ordinal))
                 {

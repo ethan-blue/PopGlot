@@ -23,10 +23,17 @@
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <StackPanel VerticalAlignment="Center">
-                <TextBlock Text="{x:Static services:EngineWording.SafeOfflineModeName}" Style="{StaticResource RowTitle}" />
-                <TextBlock Text="暂停云端功能，仅使用本机模型与本地词库" Style="{StaticResource RowHint}" />
-            </StackPanel>
+            <Grid VerticalAlignment="Center">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Path Grid.Column="0" Style="{StaticResource RowIcon}" Data="{StaticResource IconCloudOff}" />
+                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                    <TextBlock Text="{x:Static services:EngineWording.SafeOfflineModeName}" Style="{StaticResource RowTitle}" />
+                    <TextBlock Text="暂停所有云端连接，仅使用本机模型与本地词库" Style="{StaticResource RowHint}" />
+                </StackPanel>
+            </Grid>
             <ToggleButton x:Name="SafeModeToggle"
                           AutomationProperties.Name="{x:Static services:EngineWording.SafeOfflineModeName}" Grid.Column="1"
                           VerticalAlignment="Center"
@@ -47,11 +54,18 @@
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <StackPanel VerticalAlignment="Center">
-                <TextBlock Text="允许上传截图" Style="{StaticResource RowTitle}" />
-                <TextBlock Text="视觉识别与图片直译会发送截图" Style="{StaticResource RowHint}"
-                           ToolTip="仅在使用视觉模型识别文字或直接翻译图片时上传截图；本地 OCR 不上传。" />
-            </StackPanel>
+            <Grid VerticalAlignment="Center">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Path Grid.Column="0" Style="{StaticResource RowIcon}" Data="{StaticResource IconUpload}" />
+                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                    <TextBlock Text="允许上传截图" Style="{StaticResource RowTitle}" />
+                    <TextBlock Text="视觉识别与图片直译会发送截图" Style="{StaticResource RowHint}"
+                               ToolTip="仅在使用视觉模型识别文字或直接翻译图片时上传截图；本地 OCR 不上传。" />
+                </StackPanel>
+            </Grid>
             <ToggleButton x:Name="AllowImageUploadToggle"
                           AutomationProperties.Name="允许上传截图" Grid.Column="1"
                           VerticalAlignment="Center"
@@ -66,11 +80,18 @@
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <StackPanel VerticalAlignment="Center">
-                <TextBlock Text="云端在线朗读" Style="{StaticResource RowTitle}" />
-                <TextBlock Style="{StaticResource RowHint}"
-                           Text="开启后使用微软在线语音（更自然）；不开启则仅用本机语音" />
-            </StackPanel>
+            <Grid VerticalAlignment="Center">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Path Grid.Column="0" Style="{StaticResource RowIcon}" Data="{StaticResource IconAudioLines}" />
+                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                    <TextBlock Text="云端在线朗读" Style="{StaticResource RowTitle}" />
+                    <TextBlock Style="{StaticResource RowHint}"
+                               Text="开启后使用微软在线语音（更自然）；不开启则仅用本机语音" />
+                </StackPanel>
+            </Grid>
             <ToggleButton x:Name="CloudSpeechToggle"
                           AutomationProperties.Name="云端在线朗读" Grid.Column="1"
                           VerticalAlignment="Center"
@@ -107,9 +128,17 @@
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <StackPanel VerticalAlignment="Center">
-                        <TextBlock Text="允许连接云端翻译服务" Style="{StaticResource RowTitle}" />
-                    </StackPanel>
+                    <Grid VerticalAlignment="Center">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Path Grid.Column="0" Style="{StaticResource RowIcon}" Data="{StaticResource IconGlobe}" />
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                            <TextBlock Text="允许连接云端翻译服务" Style="{StaticResource RowTitle}" />
+                            <TextBlock Text="关闭后仅使用本机离线模型（如 Ollama）" Style="{StaticResource RowHint}" />
+                        </StackPanel>
+                    </Grid>
                     <ToggleButton x:Name="NetworkEnabledToggle"
                                   AutomationProperties.Name="允许连接云端翻译服务" Grid.Column="1"
                                   VerticalAlignment="Center"
@@ -128,14 +157,21 @@
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
-                    <StackPanel VerticalAlignment="Center">
-                        <TextBlock Text="{x:Static services:EngineWording.FreePublicTranslationName}" Style="{StaticResource RowTitle}" />
-                        <TextBlock Style="{StaticResource RowHint}" TextWrapping="Wrap"
-                                   ToolTip="{x:Static services:EngineWording.FreeEngineOnlineServiceNote}"
-                                   Text="无需密钥；支持 Bing、有道词典、MyMemory 与 Google，每次只发往选中的单条线路" />
-                        <TextBlock x:Name="FreeEngineConsentState" Style="{StaticResource Caption}"
-                                   Margin="0,4,0,0" />
-                    </StackPanel>
+                    <Grid VerticalAlignment="Center">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Path Grid.Column="0" Style="{StaticResource RowIcon}" Data="{StaticResource IconTranslate}" />
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                            <TextBlock Text="{x:Static services:EngineWording.FreePublicTranslationName}" Style="{StaticResource RowTitle}" />
+                            <TextBlock Style="{StaticResource RowHint}" TextWrapping="Wrap"
+                                       ToolTip="{x:Static services:EngineWording.FreeEngineOnlineServiceNote}"
+                                       Text="无需密钥；支持 Bing、有道词典、MyMemory 与 Google，每次只发往选中的单条线路" />
+                            <TextBlock x:Name="FreeEngineConsentState" Style="{StaticResource Caption}"
+                                       Margin="0,4,0,0" />
+                        </StackPanel>
+                    </Grid>
                     <ToggleButton x:Name="FreeEngineConsentToggle"
                                   AutomationProperties.Name="允许公共翻译" Grid.Column="1"
                                   VerticalAlignment="Center"
@@ -154,22 +190,35 @@
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
-                    <StackPanel VerticalAlignment="Center">
-                        <TextBlock Text="截图翻译方式" Style="{StaticResource RowTitle}" />
-                    </StackPanel>
+                    <Grid VerticalAlignment="Center">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Path Grid.Column="0" Style="{StaticResource RowIcon}" Data="{StaticResource IconCapture}" />
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                            <TextBlock Text="截图识别与视觉方式" Style="{StaticResource RowTitle}" />
+                        </StackPanel>
+                    </Grid>
                     <ComboBox x:Name="ModeComboBox" Grid.Column="1" MaxWidth="280" HorizontalAlignment="Stretch" VerticalAlignment="Center"
                               AutomationProperties.Name="截图翻译方式"
                               SelectionChanged="ModeComboBox_SelectionChanged">
-                        <ComboBoxItem Tag="LocalOcr">本机识别文字（推荐）</ComboBoxItem>
                         <ComboBoxItem Tag="Auto">自动选择</ComboBoxItem>
-                        <ComboBoxItem Tag="VisionOcr">视觉模型识别，文字模型翻译</ComboBoxItem>
-                        <ComboBoxItem Tag="VisionDirect">视觉模型直接翻译图片</ComboBoxItem>
+                        <ComboBoxItem Tag="LocalOcr">仅本机离线识别</ComboBoxItem>
+                        <ComboBoxItem Tag="VisionDirect">视觉大模型直译</ComboBoxItem>
                     </ComboBox>
                 </Grid>
 
                 <Border Style="{StaticResource SettingsDivider}" Margin="0,10,0,14" />
 
                 <TextBlock Text="本机文字识别" Style="{StaticResource SectionTitle}" Margin="0,0,0,8" />
+                <Border x:Name="EnglishOcrMissingBanner" Visibility="Collapsed" Margin="0,0,0,8" Padding="10,8"
+                        CornerRadius="{StaticResource ControlRadius}"
+                        Background="{DynamicResource WarningSoftBrush}"
+                        BorderBrush="{DynamicResource WarningBrush}" BorderThickness="1">
+                    <TextBlock Text="当前系统未安装英文离线 OCR 语言包，截英文图建议安装系统英文语言包或启用视觉模型直译"
+                               Foreground="{DynamicResource WarningBrush}" FontSize="12" TextWrapping="Wrap" />
+                </Border>
                 <TextBlock x:Name="OcrStatusText" Margin="0,0,0,8" TextWrapping="Wrap"
                            Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12" />
                 <ListBox x:Name="OcrLanguagesListBox" MaxHeight="120" Margin="0,0,0,8"
@@ -200,14 +249,21 @@
         <TextBlock Text="问题反馈" Style="{StaticResource SectionTitle}" Margin="0,0,0,8" />
         <Border Margin="0,0,0,12">
             <StackPanel>
-                <Button x:Name="ReportIssueButton" Content="在浏览器中报告问题"
-                        Style="{StaticResource GhostButton}" HorizontalAlignment="Left" Padding="10,5"
-                        AutomationProperties.Name="在浏览器中报告问题"
-                        ToolTip="打开 GitHub Issues；无需令牌，不会自动附加或上传数据。"
-                        Click="ReportIssue_Click" />
+                <WrapPanel>
+                    <Button local:Ui.Icon="{StaticResource IconOpenExternal}" x:Name="ReportIssueButton" Content="在浏览器中报告问题"
+                            Style="{StaticResource GhostButton}" HorizontalAlignment="Left" Padding="10,5" Margin="0,0,8,4"
+                            AutomationProperties.Name="在浏览器中报告问题"
+                            ToolTip="打开 GitHub Issues；无需令牌，不会自动附加或上传数据。"
+                            Click="ReportIssue_Click" />
+                    <Button local:Ui.Icon="{StaticResource IconDownload}" x:Name="ExportDiagnosticLogButton" Content="导出脱敏诊断日志"
+                            Style="{StaticResource GhostButton}" HorizontalAlignment="Left" Padding="10,5" Margin="0,0,0,4"
+                            AutomationProperties.Name="导出脱敏诊断日志"
+                            ToolTip="导出不含翻译内容、截图或密钥的脱敏诊断报告到桌面。"
+                            Click="ExportDiagnosticLog_Click" />
+                </WrapPanel>
                 <TextBlock Style="{StaticResource Caption}" Margin="0,4,0,10" TextWrapping="Wrap"
-                           Text="打开 GitHub 提交问题，不需要令牌，也不会自动上传电脑信息。" />
-                <StackPanel>
+                           Text="打开 GitHub 提交问题或导出脱敏诊断日志；不会自动上传任何隐私数据。" />
+                <StackPanel x:Name="IssueAutoUploadPanel" Visibility="Collapsed">
                         <CheckBox x:Name="IssueUploadConsentToggle"
                                   AutomationProperties.Name="允许崩溃时上传脱敏诊断到 GitHub"
                                   Checked="IssueUploadConsent_Changed" Unchecked="IssueUploadConsent_Changed">
@@ -222,15 +278,15 @@
                                              local:Ui.Placeholder="留空保留已存令牌" AutomationProperties.Name="GitHub 访问令牌"
                                              PasswordChanged="IssueUploadPat_PasswordChanged" />
                                 <WrapPanel Margin="0,6,0,0">
-                                    <Button x:Name="IssueUploadPatClearButton" Content="清除令牌" Margin="0,0,6,4" Padding="10,5"
+                                    <Button local:Ui.Icon="{StaticResource IconCloseCircle}" x:Name="IssueUploadPatClearButton" Content="清除令牌" Margin="0,0,6,4" Padding="10,5"
                                             Style="{StaticResource GhostButton}" AutomationProperties.Name="清除已保存的 GitHub 令牌"
                                             Click="IssueUploadPatClear_Click" />
-                                    <Button x:Name="IssueUploadTestButton" Content="发送测试诊断" Margin="0,0,6,4" Padding="10,5"
+                                    <Button local:Ui.Icon="{StaticResource IconPlayCircle}" x:Name="IssueUploadTestButton" Content="发送测试诊断" Margin="0,0,6,4" Padding="10,5"
                                             Style="{StaticResource GhostButton}" AutomationProperties.Name="发送测试诊断到 GitHub"
                                             ToolTipService.ShowOnDisabled="True"
                                             ToolTip="需先勾选上报并保存具有目标仓库 Issues 写权限的细粒度令牌。"
                                             Click="IssueUploadTest_Click" />
-                                    <Button x:Name="IssueUploadPatHelpButton" Content="创建细粒度令牌" Margin="0,0,0,4" Padding="10,5"
+                                    <Button local:Ui.Icon="{StaticResource IconKey}" x:Name="IssueUploadPatHelpButton" Content="创建细粒度令牌" Margin="0,0,0,4" Padding="10,5"
                                             Style="{StaticResource GhostButton}" AutomationProperties.Name="打开 GitHub 细粒度令牌生成页"
                                             ToolTip="仅需授予目标仓库的 Issues: Read and write 权限。"
                                             Click="IssueUploadPatHelp_Click" />

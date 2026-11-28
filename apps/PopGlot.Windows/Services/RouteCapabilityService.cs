@@ -195,6 +195,56 @@ internal static class RouteCapabilityService
             CanNavigateToAddEngine: false);
     }
 
+    internal static SummaryCapability EvaluateForProfile(ProviderProfile? profile, string? apiKey, ProviderSettings settings)
+    {
+        if (profile is null)
+        {
+            return new SummaryCapability(
+                RouteCapabilityState.Unsupported,
+                RouteKind.FreeEngine,
+                "当前引擎不支持整理要点，请切换到 AI 模型引擎。",
+                "不支持要点",
+                CanNavigateToAddEngine: true);
+        }
+        return Evaluate(profile, preferFreeEngine: false, FreeEngineConsent.Allowed, apiKey, settings);
+    }
+
+    internal static SummaryCapability EvaluateByProfileId(string? profileId)
+    {
+        try
+        {
+            var settings = CoreBridge.GetSettings();
+            if (string.IsNullOrWhiteSpace(profileId))
+            {
+                return EvaluateForProfile(null, null, settings);
+            }
+            var resolution = ProfileManager.ResolveTextProfileById(profileId);
+            if (resolution.IsMissing || resolution.Route is null)
+            {
+                return new SummaryCapability(
+                    RouteCapabilityState.NeedsConfiguration,
+                    RouteKind.MissingCredential,
+                    resolution.NotReadyReason ?? "该 AI 服务已不存在或已被删除。",
+                    "服务不可用",
+                    CanNavigateToAddEngine: true);
+            }
+            var profile = resolution.Route.Profile;
+            var apiKey = profile.ExecutionFacts.IsManagedExecution
+                ? null
+                : CredentialStore.LoadApiKey(resolution.Route.CredentialTarget);
+            return EvaluateForProfile(profile, apiKey, settings);
+        }
+        catch
+        {
+            return new SummaryCapability(
+                RouteCapabilityState.Unknown,
+                RouteKind.UnknownModel,
+                "无法读取该引擎配置，请检查设置。",
+                "配置异常",
+                CanNavigateToAddEngine: true);
+        }
+    }
+
     /// <summary>
     /// 读取当前配置与凭据状态派生能力。
     /// </summary>

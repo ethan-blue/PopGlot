@@ -28,6 +28,12 @@ internal static class QuickSearchLivePolicy
         return false;
     }
 
+    public static bool IsEndpointLoopback(string? endpoint)
+    {
+        if (string.IsNullOrWhiteSpace(endpoint)) return false;
+        return ProviderSettings.ClassifyEndpoint(endpoint) == EndpointClass.Loopback;
+    }
+
     public static bool MeetsMinimumLength(string trimmed)
     {
         if (string.IsNullOrWhiteSpace(trimmed)) return false;
@@ -107,6 +113,7 @@ internal sealed class QuickSearchState
     public string? Phonetic { get; private set; }
     public string? Explanation { get; private set; }
     public string? ErrorMessage { get; private set; }
+    public TranslationErrorKind ErrorKind { get; private set; } = TranslationErrorKind.Unknown;
     public string StatusText { get; private set; } = "输入后按 Enter 翻译";
 
     public bool IsResultVisible { get; private set; }
@@ -120,6 +127,8 @@ internal sealed class QuickSearchState
     public bool IsDimmingPreviousResult { get; private set; }
     public string? RouteLatencyText { get; private set; }
     public string? RouteStagesTooltip { get; private set; }
+    public string? DictionaryHint { get; set; }
+    public string? GlossaryHint { get; set; }
 
     public bool CanCopy { get; private set; }
     public bool CanSpeak { get; private set; }
@@ -198,6 +207,8 @@ internal sealed class QuickSearchState
         CanStar = false;
         RouteLatencyText = null;
         RouteStagesTooltip = null;
+        DictionaryHint = null;
+        GlossaryHint = null;
 
         if (hasPreviousResult)
         {
@@ -215,6 +226,7 @@ internal sealed class QuickSearchState
             Phonetic = null;
             Explanation = null;
             ErrorMessage = null;
+            ErrorKind = TranslationErrorKind.Unknown;
             IsResultVisible = true;
             IsStreamLayerVisible = true;
             IsRichBoxVisible = false;
@@ -245,6 +257,7 @@ internal sealed class QuickSearchState
             Phonetic = null;
             Explanation = null;
             ErrorMessage = null;
+            ErrorKind = TranslationErrorKind.Unknown;
         }
 
         if (update.Kind == TranslationStreamUpdateKind.Reset)
@@ -325,6 +338,7 @@ internal sealed class QuickSearchState
             Explanation = string.Join("\n", new[] { session.Explanation }
                 .Concat(session.Warnings).Where(note => !string.IsNullOrWhiteSpace(note)).Distinct());
             ErrorMessage = null;
+            ErrorKind = TranslationErrorKind.Unknown;
             IsResultVisible = true;
             IsStreamLayerVisible = false;
             IsRichBoxVisible = true;
@@ -350,6 +364,8 @@ internal sealed class QuickSearchState
         }
         RouteLatencyText = null;
         RouteStagesTooltip = null;
+        DictionaryHint = null;
+        GlossaryHint = null;
 
         if (session.Stage == TranslationSessionStage.Partial)
         {
@@ -370,6 +386,7 @@ internal sealed class QuickSearchState
                 session.Stage, partialHasText, partialError, session.Warnings);
             ApplyIncompleteCopy(partialPresentation);
             ErrorMessage = partialError;
+            ErrorKind = session.Error?.Kind ?? TranslationErrorKind.Unknown;
             Explanation = AppendGuidance(partialExplanation, partialPresentation.RetryGuidance);
             IsResultVisible = partialHasText;
             IsStreamLayerVisible = partialHasText;
@@ -410,6 +427,7 @@ internal sealed class QuickSearchState
         var presentation = TranslationStatusText.Resolve(session.Stage, hasPartial, err, session.Warnings);
         ApplyIncompleteCopy(presentation);
         ErrorMessage = err;
+        ErrorKind = session.Error?.Kind ?? TranslationErrorKind.Unknown;
         Explanation = AppendGuidance(string.Join("\n", new[] { session.Explanation }
             .Concat(session.Warnings).Where(note => !string.IsNullOrWhiteSpace(note))), presentation.RetryGuidance);
         StatusText = hasPartial ? presentation.StatusText : err;
@@ -474,6 +492,8 @@ internal sealed class QuickSearchState
         }
         RouteLatencyText = null;
         RouteStagesTooltip = null;
+        DictionaryHint = null;
+        GlossaryHint = null;
         PendingNotice = null;
         Stage = QuickSearchUiStage.Cancelled;
         IsProgressVisible = false;
@@ -511,6 +531,8 @@ internal sealed class QuickSearchState
         }
         RouteLatencyText = null;
         RouteStagesTooltip = null;
+        DictionaryHint = null;
+        GlossaryHint = null;
         PendingNotice = null;
         Stage = QuickSearchUiStage.Failed;
         IsProgressVisible = false;
@@ -527,6 +549,7 @@ internal sealed class QuickSearchState
         CanSpeak = false;
         CanStar = false;
         ErrorMessage = $"翻译失败: {ex.Message}";
+        ErrorKind = TranslationCoordinator.ClassifyException(ex).Kind;
         var presentation = TranslationStatusText.Resolve(
             TranslationSessionStage.Failed, hasPartial, ErrorMessage, warnings: null);
         ApplyIncompleteCopy(presentation);
@@ -558,6 +581,7 @@ internal sealed class QuickSearchState
             RouteLatencyText = null;
             RouteStagesTooltip = null;
             ErrorMessage = null;
+            ErrorKind = TranslationErrorKind.Unknown;
             CanCopy = false;
             CanSpeak = false;
             CanStar = false;
@@ -582,6 +606,8 @@ internal sealed class QuickSearchState
         }
         RouteLatencyText = null;
         RouteStagesTooltip = null;
+        DictionaryHint = null;
+        GlossaryHint = null;
 
         if (string.IsNullOrEmpty(trimmed))
         {
@@ -594,6 +620,7 @@ internal sealed class QuickSearchState
             Phonetic = null;
             Explanation = null;
             ErrorMessage = null;
+            ErrorKind = TranslationErrorKind.Unknown;
             IsIncompleteBadgeVisible = false;
             CanCopy = false;
             CanSpeak = false;
@@ -610,6 +637,7 @@ internal sealed class QuickSearchState
                 TranslationSessionStage.Cancelled, hasPartial: true, errorMessage: null, warnings: null));
             Stage = QuickSearchUiStage.Cancelled;
             ErrorMessage = null;
+            ErrorKind = TranslationErrorKind.Unknown;
             IsResultVisible = true;
             IsStreamLayerVisible = true;
             IsRichBoxVisible = false;
@@ -632,6 +660,7 @@ internal sealed class QuickSearchState
             Phonetic = null;
             Explanation = null;
             ErrorMessage = null;
+            ErrorKind = TranslationErrorKind.Unknown;
             IsIncompleteBadgeVisible = false;
             CanCopy = false;
             CanSpeak = false;
@@ -649,6 +678,7 @@ internal sealed class QuickSearchState
         AccumulatedText = string.Empty;
         FinalRenderedText = string.Empty;
         ErrorMessage = null;
+        ErrorKind = TranslationErrorKind.Unknown;
         PendingNotice = null;
         IsResultVisible = false;
         IsStreamLayerVisible = false;
@@ -659,6 +689,8 @@ internal sealed class QuickSearchState
         IsDimmingPreviousResult = false;
         RouteLatencyText = null;
         RouteStagesTooltip = null;
+        DictionaryHint = null;
+        GlossaryHint = null;
         CanCopy = false;
         CanSpeak = false;
         CanStar = false;

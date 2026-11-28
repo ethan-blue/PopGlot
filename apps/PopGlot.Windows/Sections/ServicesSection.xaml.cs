@@ -14,6 +14,11 @@ using PopGlot.Windows.Services.AiConnections;
 
 namespace PopGlot.Windows.Sections;
 
+internal sealed record BrandVisual(
+    Geometry Icon,
+    Brush IconForeground,
+    Brush IconBackground);
+
 /// <summary>One row in the service list, shaped for display.</summary>
 internal sealed record ProfilesRow(
     string Id,
@@ -26,7 +31,15 @@ internal sealed record ProfilesRow(
     System.Windows.Visibility SetDefaultVisibility,
     IReadOnlyList<string>? CapabilityBadges = null,
     string? LatencyText = null,
-    System.Windows.Visibility LatencyVisibility = System.Windows.Visibility.Collapsed);
+    System.Windows.Visibility LatencyVisibility = System.Windows.Visibility.Collapsed,
+    Geometry? Icon = null,
+    Brush? IconForeground = null,
+    Brush? IconBackground = null,
+    string? MetaLine = null,
+    string? TooltipDetail = null,
+    bool IsEnabled = true,
+    double RowOpacity = 1.0,
+    string ToggleAutomationName = "");
 
 internal sealed record FreeRouteRow(
     FreeEngineProvider Provider,
@@ -40,7 +53,31 @@ internal sealed record FreeRouteRow(
     System.Windows.Visibility SelectVisibility,
     bool IsActive,
     string ProbeButtonName,
-    string SelectButtonName);
+    string SelectButtonName,
+    Geometry? Icon = null,
+    Brush? IconForeground = null,
+    Brush? IconBackground = null,
+    string PrimaryTag = "",
+    string ShortMeta = "",
+    string TooltipDetail = "",
+    bool IsEnabled = true,
+    double RowOpacity = 1.0,
+    System.Windows.Visibility ToggleVisibility = System.Windows.Visibility.Visible,
+    string ToggleAutomationName = "");
+
+internal sealed record CustomApiRow(
+    string Id,
+    string Name,
+    string Endpoint,
+    Geometry? Icon,
+    Brush? IconForeground,
+    Brush? IconBackground,
+    bool IsActive,
+    System.Windows.Visibility ActiveBadgeVisibility,
+    bool IsEnabled,
+    double RowOpacity,
+    string TooltipDetail,
+    string ToggleAutomationName);
 
 internal sealed record DiscoveredSourceRow(
     string Id,
@@ -55,7 +92,10 @@ internal sealed record DiscoveredSourceRow(
     string DetailText,
     string DefaultModel,
     IReadOnlyList<string> DiscoveredModels,
-    string AddButtonName);
+    string AddButtonName,
+    Geometry? Icon = null,
+    Brush? IconForeground = null,
+    Brush? IconBackground = null);
 
 /// <summary>
 /// Service settings switch between the saved-engine list and one editor.
@@ -78,8 +118,211 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
     private bool _editorDirty;
     private string _editorBaseline = string.Empty;
     private string? _editingProfileId;
+    private string? _editingCredentialTarget;
+    private bool _editingProfileIsManaged;
+    private readonly Dictionary<string, bool> _storedKeyPresenceCache = new(StringComparer.OrdinalIgnoreCase);
     private ModelPreference _currentPreference = ModelPreference.Balanced;
     private IReadOnlyList<ModelDescriptor>? _cachedCatalogDescriptors;
+
+    private static readonly Dictionary<string, string> BrandIconKeys = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["openai"] = "IconBrandOpenAi",
+        ["claude"] = "IconBrandClaude",
+        ["gemini"] = "IconBrandGemini",
+        ["deepseek"] = "IconBrandDeepSeek",
+        ["ollama"] = "IconBrandOllama",
+        ["lm-studio"] = "IconBrandLmStudio",
+        ["siliconflow"] = "IconBrandSiliconFlow",
+        ["zhipu"] = "IconBrandZhipu",
+        ["groq"] = "IconBrandGroq",
+        ["openrouter"] = "IconBrandOpenRouter",
+        ["litellm"] = "IconBrandLiteLlm",
+        ["codex"] = "IconBrandCodex",
+        ["omp"] = "IconBrandOmp",
+        ["route:auto"] = "IconRouteAuto",
+        ["route:bing"] = "IconRouteBing",
+        ["route:youdao"] = "IconRouteYoudao",
+        ["route:mymemory"] = "IconRouteMyMemory",
+        ["route:yandex"] = "IconRouteYandex",
+        ["route:google"] = "IconRouteGoogle",
+        ["route:deepl"] = "IconRouteDeepL",
+        ["route:libre"] = "IconRouteLibre",
+        ["route:caiyun"] = "IconRouteYoudao",
+        ["custom"] = "IconRouteCustomApi",
+    };
+
+    private static Brush ResolveResourceBrush(string key, Brush fallback) =>
+        Application.Current?.TryFindResource(key) as Brush ?? fallback;
+
+    internal static BrandVisual ResolveBrandVisual(string key, bool highlight = false)
+    {
+        var iconKey = BrandIconKeys.TryGetValue(key, out var found)
+            ? found
+            : BrandIconKeys["custom"];
+        var geo = Application.Current?.TryFindResource(iconKey) as Geometry
+            ?? Geometry.Empty;
+        var fg = highlight
+            ? ResolveResourceBrush("AccentBrush", Brushes.CornflowerBlue)
+            : ResolveResourceBrush("TextSecondaryBrush", Brushes.Gray);
+        var bg = highlight
+            ? ResolveResourceBrush("AccentSoftBrush", Brushes.Transparent)
+            : ResolveResourceBrush("SurfaceRaisedBrush", Brushes.Transparent);
+        return new BrandVisual(geo, fg, bg);
+    }
+
+    private static bool ContainsWordToken(string text, string token)
+    {
+        if (string.IsNullOrEmpty(text)) return false;
+        var index = 0;
+        while ((index = text.IndexOf(token, index, StringComparison.OrdinalIgnoreCase)) >= 0)
+        {
+            var leftOk = index == 0 || !char.IsLetterOrDigit(text[index - 1]);
+            var rightIndex = index + token.Length;
+            var rightOk = rightIndex >= text.Length || !char.IsLetterOrDigit(text[rightIndex]);
+            if (leftOk && rightOk) return true;
+            index += token.Length;
+        }
+        return false;
+    }
+
+    private static string? MatchBrandFromText(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        if (text.Contains("deepseek", StringComparison.OrdinalIgnoreCase)) return "deepseek";
+        if (text.Contains("siliconflow", StringComparison.OrdinalIgnoreCase) || text.Contains("硅基", StringComparison.OrdinalIgnoreCase)) return "siliconflow";
+        if (text.Contains("openrouter", StringComparison.OrdinalIgnoreCase)) return "openrouter";
+        if (text.Contains("groq", StringComparison.OrdinalIgnoreCase)) return "groq";
+        if (text.Contains("zhipu", StringComparison.OrdinalIgnoreCase) || text.Contains("智谱", StringComparison.OrdinalIgnoreCase) || text.Contains("glm", StringComparison.OrdinalIgnoreCase)) return "zhipu";
+        if (text.Contains("ollama", StringComparison.OrdinalIgnoreCase)) return "ollama";
+        if (text.Contains("lm-studio", StringComparison.OrdinalIgnoreCase) || text.Contains("lmstudio", StringComparison.OrdinalIgnoreCase) || text.Contains("lm studio", StringComparison.OrdinalIgnoreCase)) return "lm-studio";
+        if (text.Contains("litellm", StringComparison.OrdinalIgnoreCase)) return "litellm";
+        if (text.Contains("claude", StringComparison.OrdinalIgnoreCase) || text.Contains("anthropic", StringComparison.OrdinalIgnoreCase)) return "claude";
+        if (text.Contains("gemini", StringComparison.OrdinalIgnoreCase)) return "gemini";
+        if (text.Contains("openai", StringComparison.OrdinalIgnoreCase) ||
+            text.Contains("chatgpt", StringComparison.OrdinalIgnoreCase) ||
+            text.Contains("gpt-", StringComparison.OrdinalIgnoreCase) ||
+            ContainsWordToken(text, "o1") ||
+            ContainsWordToken(text, "o3") ||
+            ContainsWordToken(text, "o4"))
+        {
+            return "openai";
+        }
+        return null;
+    }
+
+    private static string ResolveBrandKey(
+        string? name,
+        string? baseUrl,
+        ProviderType providerType,
+        EngineExecutionKind? executionKind = null,
+        string? upstreamProvider = null,
+        string? hint = null,
+        string? modelId = null)
+    {
+        if (!string.IsNullOrWhiteSpace(hint) && BrandIconKeys.ContainsKey(hint))
+        {
+            return hint;
+        }
+        switch (executionKind)
+        {
+            case EngineExecutionKind.ChatGptDirect:
+                return "openai";
+            case EngineExecutionKind.CodexAppServer:
+                return "codex";
+            case EngineExecutionKind.OmpRpc:
+                if (!string.IsNullOrWhiteSpace(upstreamProvider))
+                {
+                    if (upstreamProvider.Contains("anthropic", StringComparison.OrdinalIgnoreCase) || upstreamProvider.Contains("claude", StringComparison.OrdinalIgnoreCase)) return "claude";
+                    if (upstreamProvider.Contains("gemini", StringComparison.OrdinalIgnoreCase) || upstreamProvider.Contains("google", StringComparison.OrdinalIgnoreCase)) return "gemini";
+                    if (upstreamProvider.Contains("openai", StringComparison.OrdinalIgnoreCase)) return "openai";
+                }
+                return "omp";
+        }
+        var url = baseUrl ?? string.Empty;
+        if (url.Contains("deepseek", StringComparison.OrdinalIgnoreCase)) return "deepseek";
+        if (url.Contains("openai.com", StringComparison.OrdinalIgnoreCase)) return "openai";
+        if (url.Contains("anthropic.com", StringComparison.OrdinalIgnoreCase)) return "claude";
+        if (url.Contains("generativelanguage.googleapis.com", StringComparison.OrdinalIgnoreCase)) return "gemini";
+        if (url.Contains("bigmodel.cn", StringComparison.OrdinalIgnoreCase)) return "zhipu";
+        if (url.Contains("siliconflow", StringComparison.OrdinalIgnoreCase)) return "siliconflow";
+        if (url.Contains("api.groq.com", StringComparison.OrdinalIgnoreCase)) return "groq";
+        if (url.Contains("openrouter.ai", StringComparison.OrdinalIgnoreCase)) return "openrouter";
+        if (url.Contains(":11434", StringComparison.OrdinalIgnoreCase)) return "ollama";
+        if (url.Contains(":1234", StringComparison.OrdinalIgnoreCase)) return "lm-studio";
+        if (url.Contains(":4000", StringComparison.OrdinalIgnoreCase)) return "litellm";
+
+        if (MatchBrandFromText(name) is { } fromName) return fromName;
+        if (MatchBrandFromText(modelId) is { } fromModel) return fromModel;
+        if (MatchBrandFromText(url) is { } fromUrl) return fromUrl;
+
+        return providerType switch
+        {
+            ProviderType.AnthropicMessages => "claude",
+            ProviderType.GeminiGenerateContent => "gemini",
+            ProviderType.OpenAiResponses => "openai",
+            _ => "custom",
+        };
+    }
+
+    internal static void ApplyBadgeVisual(Border? badge, System.Windows.Shapes.Path? iconPath, BrandVisual visual)
+    {
+        if (badge is not null) badge.Background = visual.IconBackground;
+        if (iconPath is not null)
+        {
+            iconPath.Data = visual.Icon;
+            iconPath.Fill = visual.IconForeground;
+        }
+    }
+
+    internal void InvalidateStoredKeyCache(string? credentialTarget = null)
+    {
+        if (string.IsNullOrWhiteSpace(credentialTarget))
+        {
+            _storedKeyPresenceCache.Clear();
+        }
+        else
+        {
+            _storedKeyPresenceCache.Remove(credentialTarget);
+        }
+    }
+
+    private bool HasStoredKeyCached(string target, Dictionary<string, bool>? passCache = null)
+    {
+        if (string.IsNullOrWhiteSpace(target)) return false;
+        if (passCache is not null && passCache.TryGetValue(target, out var passHit))
+        {
+            return passHit;
+        }
+        if (_storedKeyPresenceCache.TryGetValue(target, out var cached))
+        {
+            if (passCache is not null) passCache[target] = cached;
+            return cached;
+        }
+        bool present;
+        try
+        {
+            present = CredentialStore.HasApiKey(target);
+        }
+        catch
+        {
+            present = false;
+        }
+        _storedKeyPresenceCache[target] = present;
+        if (passCache is not null) passCache[target] = present;
+        return present;
+    }
+
+    private bool HasProfileStoredKeyCached(ProviderProfile profile, string? activeProfileId, Dictionary<string, bool>? passCache = null)
+    {
+        if (profile.ExecutionFacts.IsManagedExecution) return false;
+        var target = string.IsNullOrWhiteSpace(profile.CredentialTarget)
+            ? CredentialStore.DefaultTargetName
+            : profile.CredentialTarget;
+        if (HasStoredKeyCached(target, passCache)) return true;
+        return profile.Id == activeProfileId &&
+               !string.Equals(target, CredentialStore.DefaultTargetName, StringComparison.OrdinalIgnoreCase) &&
+               HasStoredKeyCached(CredentialStore.DefaultTargetName, passCache);
+    }
 
     // C21 证据溯源：目录是何时、从哪个主机采集的。空值表示没有目录事实，
     // 此时证据 tooltip 只声明等级，绝不编造来源或时间。
@@ -124,6 +367,7 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
     /// <summary>Action queued behind an unresolved editor draft.</summary>
     private Action? _pendingAfterDraft;
     private ConfirmButton? _deleteConfirm;
+    private ConfirmButton? _deleteCustomApiConfirm;
     private readonly ConditionalWeakTable<Button, ConfirmButton> _rowDeleteConfirms = new();
     private ConfirmButton? _forgetAccountConfirm;
     private ConfirmButton? _clearKeyConfirm;
@@ -131,6 +375,7 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
     private void DisarmAllConfirms()
     {
         _deleteConfirm?.Disarm();
+        _deleteCustomApiConfirm?.Disarm();
         _clearKeyConfirm?.Disarm();
         _forgetAccountConfirm?.Disarm();
         ConfirmButton.DisarmCurrent();
@@ -151,8 +396,28 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
     /// <summary>Raised when the editor opens or closes.</summary>
     internal event Action? EditorOpenStateChanged;
 
-    /// <summary>True while the editor holds unsaved changes.</summary>
-    internal bool IsEditorDirty => _editorDirty;
+    /// <summary>
+    /// True while ANY editor on this page holds unsaved changes: the AI engine
+    /// form or the custom translation API inspector. Navigation and close
+    /// guards consume this one property so neither draft can be dropped.
+    /// </summary>
+    internal bool IsEditorDirty => _editorDirty || IsCustomApiEditorDirty;
+
+    /// <summary>True while the custom translation API inspector shows an unsaved draft (or a typed, unsaved key).</summary>
+    internal bool IsCustomApiEditorDirty =>
+        CustomApiInspectorPanel is not null &&
+        CustomApiInspectorPanel.Visibility == Visibility.Visible &&
+        CustomApiEditor is not null &&
+        CustomApiEditor.IsDirty;
+
+    /// <summary>
+    /// The condition every list/preset switch on this page checks before
+    /// replacing the inspector: a dirty AI engine form OR a dirty custom API
+    /// draft. The custom API editor used to be outside this check, so
+    /// clicking another entry in the list silently discarded its edits.
+    /// </summary>
+    private bool HasBlockingDraft =>
+        (_editorDirty && EditorForm.Visibility == Visibility.Visible) || IsCustomApiEditorDirty;
 
     /// <summary>True while the service editor form is visible.</summary>
     internal bool IsEditorOpen => EditorForm?.Visibility == Visibility.Visible;
@@ -170,6 +435,8 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
     public ServicesSection()
     {
         InitializeComponent();
+        CustomApiEditor.DraftChanged += UpdateCustomApiInspectorHeader;
+        CustomApiEditor.EntrySaved += OnCustomApiEntrySaved;
         CustomApiEditor.RouteChanged += () => { RefreshProfilesList(); ProfileChanged?.Invoke(); };
         HookEditorDirtyTracking();
         // 模型输入每次按键都重建推荐 chips 会造成持续 GC 压力；合并为
@@ -184,6 +451,10 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
             RefreshRecommendations();
         };
         _deleteConfirm = ConfirmButton.Attach(DeleteServiceButton, "确认删除？", DeleteSelectedProfile);
+        if (DeleteCustomApiButton is not null)
+        {
+            _deleteCustomApiConfirm = ConfirmButton.Attach(DeleteCustomApiButton, "确认删除？", DeleteSelectedCustomApi);
+        }
         _forgetAccountConfirm = ConfirmButton.Attach(ChatGptForgetAccountButton, "确认删除？",
             () => ChatGptForgetAccount_Click(ChatGptForgetAccountButton, new RoutedEventArgs()));
         _clearKeyConfirm = ConfirmButton.Attach(ClearKeyButton, "确认清除？", ClearKeyForCurrentProfile);
@@ -199,7 +470,14 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
         Unloaded += (_, _) => CancelListTests();
         IsVisibleChanged += (_, _) =>
         {
-            if (!IsVisible) CancelListTests();
+            if (!IsVisible)
+            {
+                CancelListTests();
+            }
+            else if (ConfigFormPanel?.Visibility == Visibility.Visible)
+            {
+                UpdateVisionScreenshotHint();
+            }
         };
         TextModelCombo.SelectionChanged += (_, _) =>
         {
@@ -214,6 +492,11 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
                 _recommendationDebounce.Start();
             }
         };
+        VisionModelCombo.SelectionChanged += (_, _) =>
+        {
+            MarkEditorDirty();
+            UpdateVisionScreenshotHint();
+        };
         VisionModelPanel.PreviewMouseLeftButtonDown += (_, _) =>
         {
             if (UseTextModelForVisionCheckBox.IsChecked == true)
@@ -223,12 +506,9 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
                 VisionModelCombo.Focus();
             }
         };
-        RefreshFreeRoutesPanel();
+        RefreshProfilesList();
         RefreshProxyStatusPill();
-        var activeConfig = ProfileManager.Load();
-        ServicesTabs.SelectedItem = activeConfig.PreferFreeEngine
-            ? ShellSettingsStore.Load().FreeEngineProvider == FreeEngineProvider.Custom ? CustomApiTab : PublicServicesTab
-            : AiServicesTab;
+        SyncInitialInspectorSelection();
     }
 
     private void CancelListTests()
@@ -280,7 +560,7 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
         _detailWidthReported = true;
         SetCompact(e.NewSize.Width < 680);
         IsCompactOverview = e.NewSize.Width < 560;
-        PlacePresetColumns(e.NewSize.Width < 440);
+        PlacePresetColumns(compactRail: e.NewSize.Width < 440, compactGallery: e.NewSize.Width < 680);
     }
 
     private void ApplyEditorLayout()
@@ -298,13 +578,12 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
         PlacePair(AdvancedDetailsGrid, HeadersPanel, CapabilitiesPanel, compact);
         PlacePair(GenerationParamsGrid, ReasoningParamPanel, TokenBudgetParamPanel, compact);
 
-        EditorHeaderGrid.Margin = new Thickness(2, 0, 2, 8);
-        ConnectionCard.Margin = new Thickness(0, 0, 0, 10);
-        ModelCard.Margin = new Thickness(0, 0, 0, 10);
-        PreferenceRowHost.Margin = new Thickness(0, compact ? 8 : 12, 0, 0);
-        IdentityFieldsGrid.Margin = new Thickness(0, 0, 0, 10);
-        BaseUrlPanel.Margin = new Thickness(0, 0, 0, compact ? 10 : 14);
-        ApiKeyStateText.Margin = new Thickness(2, compact ? 4 : 7, 0, 0);
+        EditorHeaderGrid.Margin = new Thickness(0);
+        ConnectionCard.Margin = new Thickness(0, 0, 0, 8);
+        ModelCard.Margin = new Thickness(0, 0, 0, 8);
+        IdentityFieldsGrid.Margin = new Thickness(0, 0, 0, 8);
+        BaseUrlPanel.Margin = new Thickness(0, 0, 0, 8);
+        ApiKeyStateText.Margin = new Thickness(2, 3, 0, 0);
 
         Grid.SetColumnSpan(ApiKeyPasswordBox, compact ? 3 : 1);
         if (compact)
@@ -313,7 +592,7 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
             Grid.SetColumnSpan(KeyActionsPanel, 3);
             Grid.SetRow(KeyActionsPanel, 1);
             KeyActionsPanel.HorizontalAlignment = HorizontalAlignment.Right;
-            KeyActionsPanel.Margin = new Thickness(0, 10, 0, 0);
+            KeyActionsPanel.Margin = new Thickness(0, 6, 0, 0);
         }
         else
         {
@@ -327,29 +606,17 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
     }
 
     /// <summary>
-    /// The catalogue stays two-column while each source has room; below
-    /// 440 DIP the second column follows the first in a separate row.
+    /// Adjusts the compact left rail width cleanly at narrow window sizes.
     /// </summary>
-    private void PlacePresetColumns(bool compact)
+    private void PlacePresetColumns(bool compactRail, bool compactGallery)
     {
-        if (compact)
-        {
-            PresetLeftColumn.Width = new GridLength(1, GridUnitType.Star);
-            PresetGutter.Width = new GridLength(0);
-            PresetRightColumn.Width = new GridLength(0);
-            Grid.SetColumn(PresetColumnRight, 0);
-            Grid.SetRow(PresetColumnRight, 1);
-            PresetColumnRight.Margin = new Thickness(0, 8, 0, 0);
-        }
-        else
-        {
-            PresetLeftColumn.Width = new GridLength(1, GridUnitType.Star);
-            PresetGutter.Width = new GridLength(12);
-            PresetRightColumn.Width = new GridLength(1, GridUnitType.Star);
-            Grid.SetColumn(PresetColumnRight, 2);
-            Grid.SetRow(PresetColumnRight, 0);
-            PresetColumnRight.Margin = new Thickness(0);
-        }
+        if (MasterSidebarColumn is null) return;
+        MasterSidebarColumn.Width = new GridLength(compactRail ? 168 : 184);
+        SplitGutterColumn.Width = new GridLength(1);
+        var galleryCols = compactGallery ? 2 : 4;
+        if (GalleryCloudGrid is not null) GalleryCloudGrid.Columns = galleryCols;
+        if (GalleryLocalGrid is not null) GalleryLocalGrid.Columns = galleryCols;
+        if (GalleryManagedGrid is not null) GalleryManagedGrid.Columns = galleryCols;
     }
 
     private void EditorScroll_ScrollChanged(object sender, ScrollChangedEventArgs e)
@@ -414,20 +681,8 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
         });
     }
 
-    private void ForwardOverviewWheel(object sender, MouseWheelEventArgs e)
-    {
-        if (OverviewScroll is null)
-        {
-            return;
-        }
-        e.Handled = true;
-        var scroll = ServicesTabs.SelectedItem == PublicServicesTab ? PublicRoutesScroll : OverviewScroll;
-        scroll.RaiseEvent(new MouseWheelEventArgs(e.MouseDevice, e.Timestamp, e.Delta)
-        {
-            RoutedEvent = Mouse.MouseWheelEvent,
-            Source = scroll,
-        });
-    }
+    private void ForwardOverviewWheel(object sender, MouseWheelEventArgs e) =>
+        ForwardSidebarWheel(sender, e);
 
     private void EditorCombo_DropDownOpened(object? sender, EventArgs e)
     {
@@ -549,7 +804,7 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
             Grid.SetColumn(second, 0);
             Grid.SetColumnSpan(second, 3);
             Grid.SetRow(second, 1);
-            second.Margin = new Thickness(0, 16, 0, 0);
+            second.Margin = new Thickness(0, 10, 0, 0);
         }
         else
         {
@@ -583,10 +838,25 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
                 MarkEditorDirty();
                 var text = combo.Text;
                 combo.ToolTip = string.IsNullOrWhiteSpace(text) ? null : text;
-                if (combo == TextModelCombo && UseTextModelForVisionCheckBox.IsChecked == true)
+                if (combo == TextModelCombo)
                 {
-                    VisionModelCombo.Text = text;
-                    VisionModelCombo.ToolTip = "已开启「图文共用此模型」，图片输入将使用与文字相同的模型。如需独立指定，请取消勾选「图文共用此模型」开关。";
+                    if (UseTextModelForVisionCheckBox.IsChecked == true)
+                    {
+                        VisionModelCombo.Text = text;
+                        VisionModelCombo.ToolTip = "已开启「图文共用此模型」，图片输入将使用与文字相同的模型。如需独立指定，请取消勾选「图文共用此模型」开关。";
+                    }
+                    if (!_loading && ConfigFormPanel?.Visibility == Visibility.Visible)
+                    {
+                        UpdateEditorIdentity(
+                            ServiceNameTextBox.Text,
+                            BaseUrlTextBox.Text,
+                            Helpers.SelectedEnum(ProviderTypeComboBox, ProviderType.OpenAiCompatible),
+                            modelId: text);
+                    }
+                }
+                if (combo == VisionModelCombo)
+                {
+                    UpdateVisionScreenshotHint();
                 }
                 if (!_loading)
                 {
@@ -624,8 +894,30 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
         }
 
         WatchText(ServiceNameTextBox);
+        ServiceNameTextBox.TextChanged += (_, _) =>
+        {
+            if (!_loading && ConfigFormPanel?.Visibility == Visibility.Visible)
+            {
+                UpdateEditorIdentity(
+                    ServiceNameTextBox.Text,
+                    BaseUrlTextBox.Text,
+                    Helpers.SelectedEnum(ProviderTypeComboBox, ProviderType.OpenAiCompatible),
+                    modelId: TextModelCombo.Text);
+            }
+        };
         WatchText(BaseUrlTextBox);
-        BaseUrlTextBox.TextChanged += (_, _) => UpdateCredentialGating();
+        BaseUrlTextBox.TextChanged += (_, _) =>
+        {
+            UpdateCredentialGating();
+            if (!_loading && ConfigFormPanel?.Visibility == Visibility.Visible)
+            {
+                UpdateEditorIdentity(
+                    ServiceNameTextBox.Text,
+                    BaseUrlTextBox.Text,
+                    Helpers.SelectedEnum(ProviderTypeComboBox, ProviderType.OpenAiCompatible),
+                    modelId: TextModelCombo.Text);
+            }
+        };
         WatchText(TextEndpointTextBox);
         WatchText(VisionEndpointTextBox);
         WatchText(ExtraHeadersTextBox);
@@ -763,8 +1055,67 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
         {
             SharedModelHintText.Visibility = shared ? Visibility.Visible : Visibility.Collapsed;
         }
+        UpdateVisionScreenshotHint();
         MarkEditorDirty();
         RefreshRecommendations();
+    }
+
+    private void UpdateVisionScreenshotHint()
+    {
+        if (VisionScreenshotHintBanner is null)
+        {
+            return;
+        }
+        var hasVisionConfigured = UseTextModelForVisionCheckBox.IsChecked == true ||
+            !string.IsNullOrWhiteSpace(VisionModelCombo.Text);
+        if (!hasVisionConfigured)
+        {
+            VisionScreenshotHintBanner.Visibility = Visibility.Collapsed;
+            return;
+        }
+        ProviderSettings settings;
+        try
+        {
+            settings = CoreBridge.GetSettings();
+        }
+        catch
+        {
+            VisionScreenshotHintBanner.Visibility = Visibility.Collapsed;
+            return;
+        }
+        var needsEnable = settings.Mode == TranslationMode.LocalOcr ||
+            (settings.Mode != TranslationMode.VisionDirect && !settings.AllowImageUploadInAuto);
+        VisionScreenshotHintBanner.Visibility = needsEnable ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void EnableVisionScreenshot_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var current = CoreBridge.GetSettings();
+            CoreBridge.SaveSettings(current with
+            {
+                Mode = TranslationMode.Auto,
+                AllowImageUploadInAuto = true,
+            });
+            UpdateVisionScreenshotHint();
+            ProfileChanged?.Invoke();
+            StatusChanged?.Invoke("已开启视觉截图：截图模式已设为「自动选择」并允许上传图片至视觉模型。", StatusTone.Success);
+        }
+        catch (Exception ex)
+        {
+            StatusChanged?.Invoke($"启用视觉截图失败：{ex.Message}", StatusTone.Error);
+        }
+    }
+
+    private void UpdateAnthropicVersionVisibility(ProviderType providerType)
+    {
+        if (AnthropicVersionPanel is not null)
+        {
+            AnthropicVersionPanel.Visibility = providerType == ProviderType.AnthropicMessages
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+        }
     }
 
     /// <summary>
@@ -774,7 +1125,7 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
     internal void BeginDraftGuard(string message, Action? proceed = null)
     {
         if (_cliCommitInProgress || _saveInProgress) return;
-        if (!_editorDirty)
+        if (!IsEditorDirty)
         {
             proceed?.Invoke();
             return;
@@ -798,6 +1149,21 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
 
     private async void DraftSave_Click(object sender, RoutedEventArgs e)
     {
+        if (IsCustomApiEditorDirty)
+        {
+            // The dirty draft is the custom API inspector, not the AI engine
+            // form: save THAT draft; validation errors stay on its status line
+            // and keep the bar up so the user can fix or discard.
+            CustomApiEditor!.SaveDraft();
+            if (CustomApiEditor.IsDirty)
+            {
+                return;
+            }
+            var afterCustom = _pendingAfterDraft;
+            HideDraftGuard();
+            afterCustom?.Invoke();
+            return;
+        }
         if (await TrySaveServiceAsync())
         {
             var proceed = _pendingAfterDraft;
@@ -813,7 +1179,14 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
         // to return to) and that hides the guard, which would drop the
         // pending page change.
         var proceed = _pendingAfterDraft;
-        ReloadEditorFromSaved();
+        if (CustomApiInspectorPanel.Visibility == Visibility.Visible && CustomApiEditor is not null && CustomApiEditor.IsDirty)
+        {
+            CustomApiEditor.DiscardDraft();
+        }
+        else
+        {
+            ReloadEditorFromSaved();
+        }
         HideDraftGuard();
         proceed?.Invoke();
     }
@@ -915,12 +1288,19 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
             SupportsTextCheckBox.IsChecked = !string.IsNullOrWhiteSpace(profile.TextModel);
             SupportsVisionCheckBox.IsChecked = !string.IsNullOrWhiteSpace(profile.VisionModel);
             AllowInsecureTlsCheckBox.IsChecked = profile.AllowInsecureTls;
-            UpdateEditorIdentity(profile.Name);
+            _editingCredentialTarget = string.IsNullOrWhiteSpace(profile.CredentialTarget)
+                ? CredentialStore.DefaultTargetName
+                : profile.CredentialTarget;
+            _editingProfileIsManaged = profile.ExecutionFacts.IsManagedExecution;
+            InvalidateStoredKeyCache(_editingCredentialTarget);
+            UpdateEditorIdentity(profile.Name, profile.ApiBaseUrl, profile.ProviderType, modelId: profile.TextModel);
+            UpdateAnthropicVersionVisibility(profile.ProviderType);
             CustomProtocolGroup.Visibility = Visibility.Visible;
             BaseUrlPanel.Visibility = Visibility.Visible;
             AdvancedGroup.Visibility = Visibility.Visible;
             ApplyEditorLayout();
             UpdatePresetTierHint(null);
+            UpdateVisionScreenshotHint();
             ApiKeyPasswordBox.Clear();
             LoadStoredTestEvidence(profile);
             ResetModelCatalogStatus();
@@ -937,18 +1317,27 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
     {
         if (_editingProfileId is not null)
         {
-            var profile = ProfileManager.Load().Profiles.FirstOrDefault(p => p.Id == _editingProfileId);
-            if (profile is not null && !string.IsNullOrWhiteSpace(profile.CredentialTarget))
+            if (string.IsNullOrWhiteSpace(_editingCredentialTarget))
             {
-                if (CredentialStore.HasApiKey(profile.CredentialTarget))
+                var profile = ProfileManager.Load().Profiles.FirstOrDefault(p => p.Id == _editingProfileId);
+                if (profile is not null)
                 {
-                    return profile.CredentialTarget;
+                    _editingCredentialTarget = profile.CredentialTarget;
+                    _editingProfileIsManaged = profile.ExecutionFacts.IsManagedExecution;
                 }
-                if (CredentialStore.HasApiKey(CredentialStore.DefaultTargetName))
+            }
+            var target = _editingCredentialTarget;
+            if (!string.IsNullOrWhiteSpace(target))
+            {
+                if (HasStoredKeyCached(target))
+                {
+                    return target;
+                }
+                if (HasStoredKeyCached(CredentialStore.DefaultTargetName))
                 {
                     return CredentialStore.DefaultTargetName;
                 }
-                return profile.CredentialTarget;
+                return target;
             }
         }
         return CredentialStore.DefaultTargetName;
@@ -958,7 +1347,8 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
     {
         try
         {
-            _ = CredentialStore.HasApiKey(CurrentCredentialTarget());
+            InvalidateStoredKeyCache();
+            _ = HasStoredKeyCached(CurrentCredentialTarget());
         }
         catch (Exception)
         {
@@ -981,12 +1371,21 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
         var hasStoredKey = false;
         try
         {
-            if (!_isAdding && _editingProfileId is not null)
+            if (!_isAdding && _editingProfileId is not null && !_editingProfileIsManaged)
             {
-                var profile = ProfileManager.Load().Profiles.FirstOrDefault(p => p.Id == _editingProfileId);
-                if (profile is not null)
+                if (string.IsNullOrWhiteSpace(_editingCredentialTarget))
                 {
-                    hasStoredKey = HasStoredKey(profile);
+                    var profile = ProfileManager.Load().Profiles.FirstOrDefault(p => p.Id == _editingProfileId);
+                    if (profile is not null)
+                    {
+                        _editingCredentialTarget = profile.CredentialTarget;
+                        _editingProfileIsManaged = profile.ExecutionFacts.IsManagedExecution;
+                    }
+                }
+                if (!_editingProfileIsManaged && !string.IsNullOrWhiteSpace(_editingCredentialTarget))
+                {
+                    hasStoredKey = HasStoredKeyCached(_editingCredentialTarget) ||
+                                   HasStoredKeyCached(CredentialStore.DefaultTargetName);
                 }
             }
         }
@@ -1042,13 +1441,11 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
         {
             var canClear = hasStoredKey || hasTypedKey;
             ClearKeyButton.IsEnabled = canClear;
-            ClearKeyButton.ToolTip = (hasStoredKey && hasTypedKey)
-                ? "清除正在输入的密钥（恢复已保存密钥）"
-                : hasStoredKey
-                    ? "清除已保存的密钥"
-                    : hasTypedKey
-                        ? "清除已输入的密钥"
-                        : "没有可清除的密钥";
+            ClearKeyButton.ToolTip = hasStoredKey
+                ? "清除已保存的密钥（二次确认）"
+                : hasTypedKey
+                    ? "清除已输入的密钥"
+                    : "没有可清除的密钥";
         }
     }
 
@@ -1056,29 +1453,55 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
 
     private void OnThemeChanged(object? sender, EventArgs _)
     {
+        // RefreshProfilesList already rebuilds free routes and proxy status cleanly.
         RefreshProfilesList();
-        RefreshFreeRoutesPanel();
-        RefreshProxyStatusPill();
+        if (_activeInspector == InspectorKind.CustomApi && CustomApiEditor is not null)
+        {
+            UpdateCustomApiInspectorHeader(CustomApiEditor.CurrentDraftSnapshot);
+        }
+        else if (_activeInspector == InspectorKind.ProfileOrDraft && ConfigFormPanel?.Visibility == Visibility.Visible)
+        {
+            UpdateEditorIdentity(
+                ServiceNameTextBox.Text,
+                BaseUrlTextBox.Text,
+                Helpers.SelectedEnum(ProviderTypeComboBox, ProviderType.OpenAiCompatible),
+                modelId: TextModelCombo.Text);
+        }
     }
 
     internal void RefreshProfilesList()
     {
         RefreshFreeRoutesPanel();
         RefreshProxyStatusPill();
-        // One config read for the whole refresh: rows, brushes and the route
-        // pickers all draw from this instance.
+        // One config read and one vault scan per unique target for the whole refresh.
         var config = ProfileManager.Load();
+        var credPassCache = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         ProfilesListBox.ItemsSource = config.Profiles.Select(profile =>
         {
-            var hasKey = HasStoredKey(profile, config.ActiveProfileId);
+            var hasKey = HasProfileStoredKeyCached(profile, config.ActiveProfileId, credPassCache);
             var (stateText, stateTone) = DescribeProfileState(profile, hasKey,
                 _testOutcomes.TryGetValue(profile.Id, out var outcome) ? outcome : null);
             var hasLatency = _testLatencies.TryGetValue(profile.Id, out var elapsedMs);
             var latencyText = hasLatency ? TranslationElapsedText.ForMilliseconds(elapsedMs) : null;
+            var badges = BuildCapabilityBadges(profile);
+            var summary = ProfileRowSummary(profile);
+            var metaLine = badges.Count > 0 ? $"{summary} · {string.Join(" / ", badges)}" : summary;
+            var isActive = !config.PreferFreeEngine && profile.Id == config.ActiveProfileId;
+            var brandKey = ResolveBrandKey(
+                profile.Name,
+                profile.ApiBaseUrl,
+                profile.ProviderType,
+                profile.ResolvedExecutionKind,
+                profile.CliConnection?.UpstreamProviderId,
+                modelId: profile.TextModel);
+            var visual = ResolveBrandVisual(brandKey, highlight: isActive);
+            var tooltip = string.IsNullOrWhiteSpace(profile.ApiBaseUrl)
+                ? $"{profile.Name}\n{metaLine}"
+                : $"{profile.Name}\n{metaLine}\n{profile.ApiBaseUrl}";
             return new ProfilesRow(
                 profile.Id,
                 profile.Name,
-                ProfileRowSummary(profile),
+                summary,
                 stateText,
                 ToneBrush(stateTone),
                 ToneTextBrush(stateTone),
@@ -1088,24 +1511,27 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
                 !config.PreferFreeEngine && profile.Id == config.ActiveProfileId
                     ? Visibility.Collapsed
                     : Visibility.Visible,
-                BuildCapabilityBadges(profile),
+                badges,
                 latencyText,
-                hasLatency ? Visibility.Visible : Visibility.Collapsed);
+                hasLatency ? Visibility.Visible : Visibility.Collapsed,
+                visual.Icon,
+                visual.IconForeground,
+                visual.IconBackground,
+                metaLine,
+                tooltip,
+                IsEnabled: profile.IsEnabled,
+                RowOpacity: profile.IsEnabled ? 1.0 : 0.55,
+                ToggleAutomationName: $"启用 {profile.Name}");
         }).ToList();
         var hasProfiles = config.Profiles.Count > 0;
         ProfilesEmptyText.Visibility = hasProfiles
             ? Visibility.Collapsed
             : Visibility.Visible;
-        // The list occupies the same grid cell as the empty-state CTA. An
-        // empty but visible ListBox still wins WPF hit testing, making the
-        // button look enabled while swallowing every click. Collapse the list
-        // whenever the empty state is active; the Z-order in XAML is only a
-        // defensive fallback during a layout refresh.
         ProfilesListBox.Visibility = hasProfiles
             ? Visibility.Visible
             : Visibility.Collapsed;
 
-        if (!hasProfiles)
+        if (!hasProfiles && _activeInspector == InspectorKind.ProfileOrDraft && !_isAdding)
         {
             _editingProfileId = null;
             _isAdding = false;
@@ -1117,27 +1543,21 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
                 EditorOpenStateChanged?.Invoke();
             }
         }
-        else
+        else if (EditorForm.Visibility == Visibility.Visible && !_isAdding && _editingProfileId is not null)
         {
-            if (EditorForm.Visibility != Visibility.Visible)
+            _suppressListEvents = true;
+            try
             {
-                EditorEmpty.Visibility = Visibility.Visible;
+                SelectProfileInList(_editingProfileId);
             }
-            // Keep the editor's service selected when the list rebuilds, so a
-            // refresh never orphans the visible draft.
-            if (EditorForm.Visibility == Visibility.Visible && !_isAdding && _editingProfileId is not null)
+            finally
             {
-                _suppressListEvents = true;
-                try
-                {
-                    SelectProfileInList(_editingProfileId);
-                }
-                finally
-                {
-                    _suppressListEvents = false;
-                }
+                _suppressListEvents = false;
             }
         }
+        UpdateSplitInspectorHeaders(config);
+        RefreshActiveSummaryPill();
+        RefreshComparisonEngineList();
     }
 
     /// <summary>托管引擎在列表行的摘要带上账号/提供方归属，与路由菜单口径一致。</summary>
@@ -1394,58 +1814,59 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
         ProfilesListBox.SelectedIndex = index >= 0 ? index : -1;
     }
 
-    private void ServicesTabs_SelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (e.Source != ServicesTabs || AddEngineHeaderButton is null) return;
-        AddEngineHeaderButton.Visibility = !IsEditorOpen && ServicesTabs.SelectedItem == AiServicesTab
-            ? Visibility.Visible : Visibility.Collapsed;
-    }
-
-    private void ApiEditorTabs_SelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (e.Source != ApiEditorTabs || EditorScroll is null) return;
-        EditorScroll.ScrollToTop();
-        if (ApiEditorTabs.SelectedItem == ApiAdvancedTab && AdvancedExpander is not null)
-            AdvancedExpander.IsExpanded = true;
-    }
-
     // ================= Editor state =================
 
     private void ShowEditorForm(bool addMode)
     {
-        ServicesTabs.SelectedItem = AiServicesTab;
-        ApiEditorTabs.SelectedItem = ApiConnectionTab;
         DisarmAllConfirms();
         _catalogOperation?.Cancel();
         CancelCliOperation();
+        _activeInspector = InspectorKind.ProfileOrDraft;
+        _selectedFreeRoute = null;
+        if (RouteInspectorPanel is not null) RouteInspectorPanel.Visibility = Visibility.Collapsed;
+        if (CustomApiInspectorPanel is not null) CustomApiInspectorPanel.Visibility = Visibility.Collapsed;
+        if (ComparisonInspectorPanel is not null) ComparisonInspectorPanel.Visibility = Visibility.Collapsed;
+        if (ProviderGalleryPanel is not null) ProviderGalleryPanel.Visibility = Visibility.Collapsed;
         CliConnectionsPanel.Visibility = Visibility.Collapsed;
         if (AddEngineHeaderButton is not null)
         {
-            AddEngineHeaderButton.Visibility = Visibility.Collapsed;
+            AddEngineHeaderButton.Visibility = Visibility.Visible;
         }
-        BackToListHeaderButton.Visibility = Visibility.Visible;
+        BackToListHeaderButton.Visibility = Visibility.Collapsed;
         EditorEmpty.Visibility = Visibility.Collapsed;
         EditorForm.Visibility = Visibility.Visible;
-        PresetsPanel.Visibility = addMode ? Visibility.Visible : Visibility.Collapsed;
-        ConfigFormPanel.Visibility = addMode ? Visibility.Collapsed : Visibility.Visible;
-        EditorActionBar.Visibility = addMode ? Visibility.Collapsed : Visibility.Visible;
+        ConfigFormPanel.Visibility = Visibility.Visible;
+        UpdateSidebarActionHighlights(galleryActive: false, comparisonActive: false);
+        EditorActionBar.Visibility = Visibility.Visible;
         ChooseAnotherProviderButton.Visibility = Visibility.Collapsed;
         DeleteServiceButton.Visibility = addMode ? Visibility.Collapsed : Visibility.Visible;
         if (TestAndSaveButton is not null)
         {
-            TestAndSaveButton.Visibility = addMode ? Visibility.Collapsed : Visibility.Visible;
+            TestAndSaveButton.Visibility = Visibility.Visible;
+        }
+        if (SaveAndUseServiceButton is not null)
+        {
+            SaveAndUseServiceButton.Visibility = Visibility.Visible;
+        }
+        if (SaveServiceButton is not null && TryFindResource("CompactBtn") is Style compactStyle)
+        {
+            SaveServiceButton.Style = compactStyle;
         }
         _isAdding = addMode;
-        // compact 判定只来自 DetailGrid 内容宽度（SizeChanged）或未布局时的
-        // 一次性窗口宽度提示；这里不再按 ActualWidth 重新推断第二套判据。
+        if (addMode)
+        {
+            _editingCredentialTarget = null;
+            _editingProfileIsManaged = false;
+            ClearSidebarSelectionsExcept(InspectorKind.ProfileOrDraft);
+        }
         ApplyEditorLayout();
         UpdateSaveButtonLabel();
         UpdateDeleteTooltip();
+        UpdateSplitInspectorHeaders();
+        UpdateVisionScreenshotHint();
         EditorOpenStateChanged?.Invoke();
     }
 
-    // internal: SettingsWindow's close guard folds a clean editor back to the
-    // overview (SettingsWindow.xaml.cs "ProviderSection.ShowOverview()").
     internal void ShowOverview()
     {
         DisarmAllConfirms();
@@ -1453,13 +1874,16 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
         _catalogOperation?.Cancel();
         if (AddEngineHeaderButton is not null)
         {
-            AddEngineHeaderButton.Visibility = ServicesTabs.SelectedItem == AiServicesTab
-                ? Visibility.Visible : Visibility.Collapsed;
+            AddEngineHeaderButton.Visibility = Visibility.Visible;
         }
         BackToListHeaderButton.Visibility = Visibility.Collapsed;
         ChooseAnotherProviderButton.Visibility = Visibility.Collapsed;
         HideDraftGuard();
         EditorForm.Visibility = Visibility.Collapsed;
+        RouteInspectorPanel.Visibility = Visibility.Collapsed;
+        CustomApiInspectorPanel.Visibility = Visibility.Collapsed;
+        if (ComparisonInspectorPanel is not null) ComparisonInspectorPanel.Visibility = Visibility.Collapsed;
+        if (ProviderGalleryPanel is not null) ProviderGalleryPanel.Visibility = Visibility.Collapsed;
         EditorEmpty.Visibility = Visibility.Visible;
         if (CliConnectionsPanel is not null)
         {
@@ -1467,17 +1891,23 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
             CliConnectionsPanel.Visibility = Visibility.Collapsed;
         }
         _isAdding = false;
+        _activeInspector = InspectorKind.None;
         ClearEditorDirty();
         RefreshProfilesList();
         EditorOpenStateChanged?.Invoke();
     }
 
     /// <summary>
-    /// Save never silently changes the live route: the first configured
-    /// engine "保存并使用", later ones just "保存引擎", edits say "保存修改".
+    /// Save never silently changes the live route: HTTP AI editor separates
+    /// "保存" / "保存修改" from the primary "保存并设为当前" action.
     /// </summary>
     private void UpdateSaveButtonLabel()
     {
+        if (SaveAndUseServiceButton?.Visibility == Visibility.Visible)
+        {
+            SaveServiceButton.Content = _isAdding ? "保存" : "保存修改";
+            return;
+        }
         if (_isAdding)
         {
             SaveServiceButton.Content = ProfileManager.Load().Profiles.Count == 0
@@ -1543,10 +1973,30 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
 
     // ================= Presets =================
 
-    private void UpdateEditorIdentity(string? name)
+    private void UpdateEditorIdentity(string? name, string? baseUrl = null, ProviderType providerType = ProviderType.OpenAiCompatible, string? presetHint = null, string? modelId = null)
     {
         EditorProviderTitle.Text = string.IsNullOrWhiteSpace(name) ? "新引擎" : name.Trim();
+        if (EditorEndpointSubtitle is not null)
+        {
+            EditorEndpointSubtitle.Text = string.IsNullOrWhiteSpace(baseUrl) ? string.Empty : baseUrl.Trim();
+            EditorEndpointSubtitle.Visibility = string.IsNullOrWhiteSpace(baseUrl) ? Visibility.Collapsed : Visibility.Visible;
+        }
+        var key = ResolveBrandKey(name, baseUrl, providerType, null, null, presetHint, modelId ?? TextModelCombo?.Text);
+        ApplyBadgeVisual(EditorProviderBadge, EditorProviderIcon, ResolveBrandVisual(key));
     }
+
+    private static string DefaultModelForPreset(string preset) => preset switch
+    {
+        "deepseek" => "deepseek-chat",
+        "openai" => "gpt-4o-mini",
+        "gemini" => "gemini-2.5-flash",
+        "claude" => "claude-3-5-sonnet-latest",
+        "zhipu" => "glm-4-flash",
+        "siliconflow" => "Qwen/Qwen2.5-7B-Instruct",
+        "groq" => "llama-3.3-70b-versatile",
+        "openrouter" => "openai/gpt-4o-mini",
+        _ => string.Empty,
+    };
 
     private void Preset_Click(object sender, RoutedEventArgs e)
     {
@@ -1554,30 +2004,37 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
         {
             return;
         }
+        if (HasBlockingDraft)
+        {
+            BeginDraftGuard("切换预置前请先处理当前未保存修改。", () => ApplyPresetSelection(preset));
+            return;
+        }
+        ApplyPresetSelection(preset);
+    }
 
+    private void ApplyPresetSelection(string preset)
+    {
         CancelCliOperation();
+        var freshFromInspector = !_isAdding || _editingProfileId is not null;
         var isCustom = preset == "custom";
-        // Presets provide protocol and official endpoints only. Models must
-        // be fetched from the provider's catalog or typed by the user — a
-        // preset never claims a model exists or that it supports images.
         var (type, baseUrl, endpoint, note) = preset switch
         {
             "openai" => (ProviderType.OpenAiCompatible, "https://api.openai.com/v1",
-                "/chat/completions", "已填入 OpenAI 接入地址。"),
+                "/chat/completions", "已填入 OpenAI 接入地址与推荐主力模型。"),
             "deepseek" => (ProviderType.OpenAiCompatible, "https://api.deepseek.com/v1",
-                "/chat/completions", "已填入 DeepSeek 接入地址。"),
+                "/chat/completions", "已填入 DeepSeek 接入地址与推荐主力模型。"),
             "gemini" => (ProviderType.GeminiGenerateContent, "https://generativelanguage.googleapis.com",
-                "/v1beta/models/{model}:generateContent", "已填入 Gemini 接入地址。"),
+                "/v1beta/models/{model}:generateContent", "已填入 Gemini 接入地址与推荐主力模型。"),
             "claude" => (ProviderType.AnthropicMessages, "https://api.anthropic.com",
-                "/v1/messages", "已填入 Claude 接入地址。"),
+                "/v1/messages", "已填入 Claude 接入地址与推荐主力模型。"),
             "zhipu" => (ProviderType.OpenAiCompatible, "https://open.bigmodel.cn/api/paas/v4",
                 "/chat/completions", "已填入智谱 GLM 接入地址（glm-4-flash 长期免费）。"),
             "siliconflow" => (ProviderType.OpenAiCompatible, "https://api.siliconflow.cn/v1",
-                "/chat/completions", "已填入 SiliconFlow（硅基流动）接入地址。"),
+                "/chat/completions", "已填入 SiliconFlow（硅基流动）接入地址与推荐主力模型。"),
             "groq" => (ProviderType.OpenAiCompatible, "https://api.groq.com/openai/v1",
-                "/chat/completions", "已填入 Groq 接入地址。"),
+                "/chat/completions", "已填入 Groq 接入地址与推荐主力模型。"),
             "openrouter" => (ProviderType.OpenAiCompatible, "https://openrouter.ai/api/v1",
-                "/chat/completions", "已填入 OpenRouter 接入地址（支持 :free 免费模型）。"),
+                "/chat/completions", "已填入 OpenRouter 接入地址与推荐主力模型。"),
             "ollama" => (ProviderType.OpenAiCompatible, "http://localhost:11434/v1",
                 "/chat/completions", "已应用 Ollama 本地预设。"),
             "lm-studio" => (ProviderType.OpenAiCompatible, "http://localhost:1234/v1",
@@ -1587,6 +2044,7 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
             _ => (ProviderType.OpenAiCompatible, string.Empty,
                 "/chat/completions", "填写协议和请求地址，再刷新或输入模型。"),
         };
+        var defaultModel = DefaultModelForPreset(preset);
 
         _loading = true;
         _catalogOperation?.Cancel();
@@ -1597,6 +2055,14 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
         _catalogFetchedAtUtc = null;
         try
         {
+            if (freshFromInspector)
+            {
+                ServiceNameTextBox.Text = string.Empty;
+                ApiKeyPasswordBox.Clear();
+                ExtraHeadersTextBox.Clear();
+                AllowInsecureTlsCheckBox.IsChecked = false;
+                SetTestResult(StatusTone.Info, string.Empty, null);
+            }
             if (string.IsNullOrWhiteSpace(ServiceNameTextBox.Text) ||
                 ServiceNameTextBox.Text.StartsWith("新引擎") ||
                 ServiceNameTextBox.Text.StartsWith("新服务") ||
@@ -1626,12 +2092,11 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
             TextEndpointTextBox.Text = endpoint;
             VisionEndpointTextBox.Text = endpoint;
             UpdateModelSuggestions(type);
-            // 预设只填协议与接入地址；模型名一律不发明——预设写死的模型
-            // ID 会随服务商目录过期（接入即 404 的根源），一律改为拉取
-            // 真实目录（「获取模型」）或由用户手填。
-            TextModelCombo.Text = string.Empty;
+            TextModelCombo.Text = defaultModel;
+            TextModelCombo.ToolTip = string.IsNullOrWhiteSpace(defaultModel) ? null : defaultModel;
             VisionModelCombo.Text = string.Empty;
             AnthropicVersionTextBox.Text = "2023-06-01";
+            UpdateAnthropicVersionVisibility(type);
             // 新引擎从保守默认开始：自动思考、自动上下文、自适应输出。
             Helpers.SelectComboByTag(ReasoningLevelCombo, "auto");
             ContextTokensTextBox.Text = string.Empty;
@@ -1657,34 +2122,16 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
             _loading = false;
         }
 
-        // Provider selection is its own step. Once chosen, remove the
-        // catalogue from view so credentials and models get the whole panel.
-        PresetsPanel.Visibility = Visibility.Collapsed;
-        ConfigFormPanel.Visibility = Visibility.Visible;
-        EditorActionBar.Visibility = Visibility.Visible;
-        ChooseAnotherProviderButton.Visibility = Visibility.Visible;
-        DeleteServiceButton.Visibility = Visibility.Collapsed;
-        if (TestAndSaveButton is not null)
-        {
-            TestAndSaveButton.Visibility = Visibility.Visible;
-        }
-        // 本地判定与保存后的 profile.IsLocal（IsLocalBaseUrl）同一口径，
-        // 避免 Ollama/LiteLLM 这类本机预设在添加预览与重开编辑器之间
-        // 「本地服务 / OpenAI 兼容」来回变。
-        UpdateEditorIdentity(ServiceNameTextBox.Text);
+        // Prepare right-hand inspector with chosen preset draft while keeping sidebar presets visible.
+        _editingProfileId = null;
+        _editingCredentialTarget = null;
+        _editingProfileIsManaged = false;
+        ShowEditorForm(addMode: true);
+        UpdateEditorIdentity(ServiceNameTextBox.Text, baseUrl, type, preset, defaultModel);
         UpdateCredentialGating();
+        UpdateVisionScreenshotHint();
         RefreshRecommendations();
-        if (_isAdding)
-        {
-            // 新建流程里应用预设只是进入第二步，用户还没有真正配置任何
-            // 内容：此时把预设状态当作新的干净基线，返回/关闭不再弹出
-            // 「未保存修改」守卫。编辑既有服务时保持原判脏逻辑。
-            ClearEditorDirty();
-        }
-        else
-        {
-            MarkEditorDirty();
-        }
+        ClearEditorDirty();
 
         StatusChanged?.Invoke(note, StatusTone.Info);
         if (isCustom || preset == "litellm")
@@ -1731,10 +2178,15 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
     {
         CancelCliOperation();
         _catalogOperation?.Cancel();
-        ShowEditorForm(addMode: true);
         _editingProfileId = null;
+        _editingCredentialTarget = null;
+        _editingProfileIsManaged = false;
         LoadProfileIntoForm(NewProfileDraft());
-        CustomProtocolGroup.Visibility = Visibility.Collapsed;
+        ShowEditorForm(addMode: true);
+        CustomProtocolGroup.Visibility = Visibility.Visible;
+        BaseUrlPanel.Visibility = Visibility.Visible;
+        AdvancedGroup.Visibility = Visibility.Visible;
+        UpdateEditorIdentity("自定义引擎", "https://api.openai.com/v1", ProviderType.OpenAiCompatible, "custom");
         UpdatePresetTierHint(null);
         _selectingCliTool = true;
         try { CliToolsListBox.SelectedItem = null; }
@@ -1767,6 +2219,8 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
         {
             VisionEndpointTextBox.Text = endpoint;
         }
+        UpdateAnthropicVersionVisibility(providerType);
+        UpdateEditorIdentity(ServiceNameTextBox.Text, BaseUrlTextBox.Text, providerType, modelId: TextModelCombo.Text);
         _cachedCatalogDescriptors = null;
         _catalogSourceHost = null;
         _catalogFetchedAtUtc = null;
@@ -2682,11 +3136,13 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
             }
 
             CredentialStore.DeleteApiKey(target);
+            InvalidateStoredKeyCache(target);
             try
             {
                 if (profile is not null && !ProfileManager.NoteCredentialChanged(profile.Id))
                 {
                     TryRestoreCredential(target, previousKey, hadPreviousKey);
+                    InvalidateStoredKeyCache(target);
                     StatusChanged?.Invoke("清除 API Key 失败。原来的密钥还在。", StatusTone.Error);
                     return;
                 }
@@ -2694,6 +3150,7 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
             catch (Exception)
             {
                 TryRestoreCredential(target, previousKey, hadPreviousKey);
+                InvalidateStoredKeyCache(target);
                 StatusChanged?.Invoke("清除 API Key 失败。原来的密钥还在。", StatusTone.Error);
                 return;
             }
@@ -2737,24 +3194,18 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
     private void StartAddMode()
     {
         _editingProfileId = null;
-        _testOutcomes.Clear();
-        _suppressListEvents = true;
-        try
-        {
-            ProfilesListBox.SelectedIndex = -1;
-        }
-        finally
-        {
-            _suppressListEvents = false;
-        }
-        CustomProtocolGroup.Visibility = Visibility.Collapsed;
+        _pendingTestOutcome = null;
+        _pendingTestedAtUtc = null;
+        _pendingTestFingerprint = null;
+        _pendingTestElapsedMs = null;
+        ClearSidebarSelectionsExcept(InspectorKind.ProfileOrDraft);
         AdvancedGroup.Visibility = Visibility.Visible;
         ApplyEditorLayout();
         SetTestResult(StatusTone.Info, string.Empty, null);
         ShowSourcePicker();
         RefreshApiKeyState();
         ClearEditorDirty();
-        StatusChanged?.Invoke("选择来源，再连接账号和模型。", StatusTone.Info);
+        StatusChanged?.Invoke("填写接口地址与密钥后保存。", StatusTone.Info);
     }
 
     private void ProfilesListBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -2766,17 +3217,9 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
         }
         if (ProfilesListBox.SelectedItem is not ProfilesRow row)
         {
-            if (ProfileManager.Load().Profiles.Count == 0)
-            {
-                EditorForm.Visibility = Visibility.Collapsed;
-                EditorEmpty.Visibility = Visibility.Visible;
-            }
             return;
         }
-        // An unsaved draft must be handled before another service is opened;
-        // the inline guard bar resolves it, and cancelling snaps the
-        // selection back to what was being edited.
-        if (_editorDirty && EditorForm.Visibility == Visibility.Visible)
+        if (HasBlockingDraft)
         {
             var previousId = _editingProfileId;
             _suppressListEvents = true;
@@ -2793,6 +3236,7 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
                 () => OpenProfileInEditor(row.Id));
             return;
         }
+        ClearSidebarSelectionsExcept(InspectorKind.ProfileOrDraft);
         OpenProfileInEditor(row.Id);
     }
 
@@ -2913,6 +3357,7 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
                 try
                 {
                     CredentialStore.DeleteApiKey(profile.CredentialTarget);
+                    InvalidateStoredKeyCache(profile.CredentialTarget);
                 }
                 catch
                 {
@@ -2927,23 +3372,33 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
             }
 
             _editingProfileId = null;
+            _editingCredentialTarget = null;
+            _editingProfileIsManaged = false;
             _isAdding = false;
             _testOutcomes.Remove(profile.Id);
             _testLatencies.Remove(profile.Id);
             _editorDirty = false;
-            EditorForm.Visibility = Visibility.Collapsed;
-            EditorEmpty.Visibility = Visibility.Visible;
-            EditorOpenStateChanged?.Invoke();
             RefreshProfilesList();
+            SyncInitialInspectorSelection();
+            EditorOpenStateChanged?.Invoke();
             ProfileChanged?.Invoke();
             if (config.Profiles.Count == 0)
             {
                 StatusChanged?.Invoke("引擎已删除。未配置翻译引擎时，将使用已开启的公共翻译线路。", StatusTone.Info);
             }
-            else
+            else if (config.PreferFreeEngine)
+            {
+                StatusChanged?.Invoke("引擎已删除。当前文字翻译继续使用公共翻译线路。", StatusTone.Info);
+            }
+            else if (isTextDefault)
             {
                 StatusChanged?.Invoke(
                     $"引擎已删除，默认引擎切换为「{config.TryGetActiveProfile()?.Name ?? "（无）"}」。", StatusTone.Info);
+            }
+            else
+            {
+                StatusChanged?.Invoke(
+                    $"引擎「{profile.Name}」已删除。", StatusTone.Info);
             }
         }
         catch (Exception exception)
@@ -2953,6 +3408,38 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
     }
 
     private async void SaveService_Click(object sender, RoutedEventArgs e) => await TrySaveServiceAsync();
+
+    private async void SaveAndUseService_Click(object sender, RoutedEventArgs e)
+    {
+        if (!await TrySaveServiceAsync())
+        {
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(_editingProfileId))
+        {
+            return;
+        }
+        try
+        {
+            var profileId = _editingProfileId;
+            if (!ProfileManager.TrySwitchActiveProfile(profileId, out var error))
+            {
+                StatusChanged?.Invoke($"配置已保存，但未能设为当前引擎：{error}", StatusTone.Warning);
+                return;
+            }
+            RefreshProfilesList();
+            UpdateSplitInspectorHeaders();
+            RefreshActiveSummaryPill();
+            ProfileChanged?.Invoke();
+            var savedName = ProfileManager.Load().Profiles.FirstOrDefault(p => p.Id == profileId)?.Name
+                ?? ServiceNameTextBox.Text.Trim();
+            StatusChanged?.Invoke($"引擎「{savedName}」已保存并设为当前引擎。", StatusTone.Success);
+        }
+        catch (Exception ex)
+        {
+            StatusChanged?.Invoke($"配置已保存，但切换为当前引擎失败：{ex.Message}", StatusTone.Warning);
+        }
+    }
 
     /// <summary>
     /// Validates and persists the editor draft asynchronously. Returns false when nothing
@@ -3014,6 +3501,7 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
             if (!string.IsNullOrEmpty(typedKey))
             {
                 CredentialStore.SaveApiKey(typedKey, credentialTarget);
+                InvalidateStoredKeyCache(credentialTarget);
                 keyWritten = true;
                 // Clear only after the profile commit succeeds; a failed save keeps the draft key.
             }
@@ -3070,6 +3558,7 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
                 if (keyWritten)
                 {
                     TryRestoreCredential(credentialTarget, previousKey, hadPreviousKey);
+                    InvalidateStoredKeyCache(credentialTarget);
                 }
                 _pendingTestOutcome = null;
                 _pendingTestedAtUtc = null;
@@ -3081,6 +3570,9 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
             }
 
             _editingProfileId = profileId;
+            _editingCredentialTarget = credentialTarget;
+            _editingProfileIsManaged = false;
+            InvalidateStoredKeyCache(credentialTarget);
             var wasLoading = _loading;
             _loading = true;
             try { ApiKeyPasswordBox.Clear(); }
@@ -3138,7 +3630,7 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
             }
             else
             {
-                StatusChanged?.Invoke($"引擎「{draft.Name}」已保存。用「设为文字默认」启用它。", StatusTone.Success);
+                StatusChanged?.Invoke($"引擎「{draft.Name}」已保存。用「设为当前引擎」启用它。", StatusTone.Success);
             }
             return true;
         }
@@ -3159,6 +3651,7 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
     {
         ReloadEditorFromSaved();
         ShowOverview();
+        SyncInitialInspectorSelection();
         StatusChanged?.Invoke("已放弃修改。", StatusTone.Info);
     }
 
@@ -3345,14 +3838,14 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
             }
         }
 
-        var specs = new (FreeEngineProvider Provider, string Name, string Desc, string[] Tags)[]
+        var specs = new (FreeEngineProvider Provider, string BrandKey, string Name, string PrimaryTag, string ShortMeta, string Desc, string[] Tags)[]
         {
-            (FreeEngineProvider.Auto, "自动优选", "按输入与实测健康度选择；Bing 仅测速成功后参与，每次只发给一条", ["按文本择优", "免 Key"]),
-            (FreeEngineProvider.Bing, "Bing 翻译（实验性）", "匿名接口可能返回 401；请先测速，成功后才参与自动优选", ["实验性", "先测速"]),
-            (FreeEngineProvider.Youdao, "有道词典", "dict.youdao.com · 单词与短语释义准确", ["国内直连", "词典级"]),
-            (FreeEngineProvider.MyMemory, "MyMemory", "api.mymemory.translated.net · 单次不超过 500 字节", ["500字节限制", "直连"]),
-            (FreeEngineProvider.Yandex, "Yandex 翻译", "translate.yandex.net · 免密钥句子翻译；手动选择，不区分中文简繁", ["免 Key", "手动选用"]),
-            (FreeEngineProvider.Google, "Google 翻译", "translate.google.com · 同提供商多节点与长文 POST", ["需代理", "长句"]),
+            (FreeEngineProvider.Auto, "route:auto", "自动优选", "智能优选", "按文本与健康度自动择优", "按输入与实测健康度选择；Bing 仅测速成功后参与，每次只发给一条", ["按文本择优", "免 Key"]),
+            (FreeEngineProvider.Bing, "route:bing", "Bing 翻译", "实验性", "匿名接口 · 建议先测速", "匿名接口可能返回 401；请先测速，成功后才参与自动优选", ["实验性", "先测速"]),
+            (FreeEngineProvider.Youdao, "route:youdao", "有道词典", "国内直连", "dict.youdao.com · 词典级释义", "dict.youdao.com · 单词与短语释义准确", ["国内直连", "词典级"]),
+            (FreeEngineProvider.MyMemory, "route:mymemory", "MyMemory", "国内直连", "mymemory.translated.net · ≤ 500 字节", "api.mymemory.translated.net · 单次不超过 500 字节", ["500字节限制", "直连"]),
+            (FreeEngineProvider.Yandex, "route:yandex", "Yandex 翻译", "手动选用", "translate.yandex.net · 句子翻译", "translate.yandex.net · 免密钥句子翻译；手动选择，不区分中文简繁", ["免 Key", "手动选用"]),
+            (FreeEngineProvider.Google, "route:google", "Google 翻译", "需代理", "translate.google.com · 长句多节点", "translate.google.com · 同提供商多节点与长文 POST", ["需代理", "长句"]),
         };
 
         var rows = new List<FreeRouteRow>(specs.Length);
@@ -3391,6 +3884,8 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
                 }
             }
 
+            var visual = ResolveBrandVisual(spec.BrandKey, highlight: isCurrentActiveFreeRoute);
+            var routeEnabled = !shell.IsFreeRouteDisabled(spec.Provider);
             rows.Add(new FreeRouteRow(
                 Provider: spec.Provider,
                 Name: spec.Name,
@@ -3403,10 +3898,41 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
                 SelectVisibility: isCurrentActiveFreeRoute ? Visibility.Collapsed : Visibility.Visible,
                 IsActive: isCurrentActiveFreeRoute,
                 ProbeButtonName: $"测速 {spec.Name}",
-                SelectButtonName: $"设为当前 {spec.Name}"));
+                SelectButtonName: $"设为当前 {spec.Name}",
+                Icon: visual.Icon,
+                IconForeground: visual.IconForeground,
+                IconBackground: visual.IconBackground,
+                PrimaryTag: spec.PrimaryTag,
+                ShortMeta: spec.ShortMeta,
+                TooltipDetail: $"{spec.Name}（{string.Join(" · ", spec.Tags)}）\n{spec.Desc}",
+                IsEnabled: routeEnabled,
+                RowOpacity: routeEnabled ? 1.0 : 0.55,
+                ToggleVisibility: spec.Provider == FreeEngineProvider.Auto ? Visibility.Collapsed : Visibility.Visible,
+                ToggleAutomationName: $"启用 {spec.Name}"));
         }
 
-        FreeRoutesList.ItemsSource = rows;
+        _suppressListEvents = true;
+        try
+        {
+            var prev = _selectedFreeRoute;
+            FreeRoutesList.ItemsSource = rows;
+            if (_activeInspector == InspectorKind.FreeRoute && prev is { } activeProvider)
+            {
+                var currentRow = rows.FirstOrDefault(r => r.Provider == activeProvider);
+                FreeRoutesList.SelectedItem = currentRow;
+                if (currentRow is not null)
+                {
+                    SyncRouteInspectorContent(currentRow);
+                }
+            }
+        }
+        finally
+        {
+            _suppressListEvents = false;
+        }
+        RefreshCustomApisList(shell, hasActiveUserEngine);
+        SyncCustomApiInspectorState();
+        RefreshActiveSummaryPill();
         if (GoogleProxyHintBanner is not null)
         {
             GoogleProxyHintBanner.Visibility = googleFailed ? Visibility.Visible : Visibility.Collapsed;
@@ -3660,11 +4186,13 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
         }
     }
 
+    internal Action? OpenProxySettings { get; set; }
+
     private void OpenGeneralProxySettings_Click(object sender, RoutedEventArgs e)
     {
-        if (Window.GetWindow(this) is SettingsWindow settingsWindow)
+        if (OpenProxySettings is { } open)
         {
-            settingsWindow.ShowPage("General");
+            open();
         }
         else if (QuickProxyPanel is not null)
         {
@@ -3785,6 +4313,10 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
             ScanLocalAndEnvButton.IsEnabled = false;
             ScanLocalAndEnvButton.Content = "扫描中…";
         }
+        if (DiscoveryPanel is not null)
+        {
+            DiscoveryPanel.Visibility = Visibility.Visible;
+        }
         DiscoveryStatusText.Text = "正在扫描本机模型服务与环境变量密钥…";
         DiscoveryStatusText.Visibility = Visibility.Visible;
         try
@@ -3797,6 +4329,7 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
                 var detail = local.DiscoveredModels.Count > 0
                     ? $"发现 {local.DiscoveredModels.Count} 个模型：{string.Join("、", local.DiscoveredModels.Take(3))}"
                     : local.StatusSummary;
+                var visual = ResolveBrandVisual(ResolveBrandKey(local.DisplayName, local.BaseUrl, local.ProviderType, hint: local.Id, modelId: local.DiscoveredModels.FirstOrDefault()));
                 rows.Add(new DiscoveredSourceRow(
                     Id: local.Id,
                     DisplayName: local.DisplayName,
@@ -3810,7 +4343,10 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
                     DetailText: detail,
                     DefaultModel: local.DiscoveredModels.FirstOrDefault() ?? string.Empty,
                     DiscoveredModels: local.DiscoveredModels,
-                    AddButtonName: $"一键添加 {local.DisplayName}"));
+                    AddButtonName: $"一键添加 {local.DisplayName}",
+                    Icon: visual.Icon,
+                    IconForeground: visual.IconForeground,
+                    IconBackground: visual.IconBackground));
             }
 
             foreach (var env in result.EnvConfiguredSources)
@@ -3819,6 +4355,7 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
                     .FirstOrDefault(p => string.Equals(p.Id, env.Id, StringComparison.OrdinalIgnoreCase))
                     ?.DefaultModel;
                 var fallbackModel = curatedDefault ?? DefaultModelForDiscoveredSource(env.Id);
+                var visual = ResolveBrandVisual(ResolveBrandKey(env.DisplayName, env.BaseUrl, env.ProviderType, hint: env.Id, modelId: fallbackModel));
                 rows.Add(new DiscoveredSourceRow(
                     Id: env.Id,
                     DisplayName: env.DisplayName,
@@ -3832,21 +4369,28 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
                     DetailText: env.StatusSummary,
                     DefaultModel: fallbackModel,
                     DiscoveredModels: env.DiscoveredModels,
-                    AddButtonName: $"一键添加 {env.DisplayName}"));
+                    AddButtonName: $"一键添加 {env.DisplayName}",
+                    Icon: visual.Icon,
+                    IconForeground: visual.IconForeground,
+                    IconBackground: visual.IconBackground));
             }
 
+            if (DiscoveryPanel is not null)
+            {
+                DiscoveryPanel.Visibility = Visibility.Visible;
+            }
             if (rows.Count == 0)
             {
                 DiscoveredSourcesList.ItemsSource = null;
                 DiscoveredSourcesList.Visibility = Visibility.Collapsed;
-                DiscoveryStatusText.Text = "未发现运行中的本地模型（Ollama / LM Studio / LiteLLM）或环境变量密钥；可点击上方「添加引擎」手动选择预设。";
+                DiscoveryStatusText.Text = "未发现运行中的本地模型或环境变量密钥；可在左侧预置服务直接开启。";
                 StatusChanged?.Invoke("扫描完成，暂未发现可自动添加的本地服务或环境变量密钥。", StatusTone.Info);
             }
             else
             {
                 DiscoveredSourcesList.ItemsSource = rows;
                 DiscoveredSourcesList.Visibility = Visibility.Visible;
-                DiscoveryStatusText.Text = $"发现 {rows.Count} 个可用来源，点击右侧「一键添加」即可配置并测试。";
+                DiscoveryStatusText.Text = $"发现 {rows.Count} 个可用来源，点击「一键添加」即可配置。";
                 StatusChanged?.Invoke($"扫描完成，发现 {rows.Count} 个可添加来源。", StatusTone.Success);
             }
         }
@@ -3861,7 +4405,7 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
             if (ScanLocalAndEnvButton is not null)
             {
                 ScanLocalAndEnvButton.IsEnabled = true;
-                ScanLocalAndEnvButton.Content = "扫描本机与环境";
+                ScanLocalAndEnvButton.Content = "扫描本机";
             }
         }
     }
@@ -3924,65 +4468,84 @@ public partial class ServicesSection : System.Windows.Controls.UserControl
 
             var config = ProfileManager.Load();
             var (profileId, credentialTarget) = ProfileManager.ResolveSaveTarget(config, null);
+            string? previousKey = null;
+            var hadPreviousKey = false;
             var keyWritten = false;
             if (!string.IsNullOrWhiteSpace(apiKey))
             {
+                previousKey = CredentialStore.LoadApiKey(credentialTarget);
+                hadPreviousKey = !string.IsNullOrEmpty(previousKey);
                 CredentialStore.SaveApiKey(apiKey, credentialTarget);
+                InvalidateStoredKeyCache(credentialTarget);
                 keyWritten = true;
             }
 
-            var profile = ServiceDraftCoordinator.BuildDraft(new ServiceDraftInputs(
-                Name: row.DisplayName,
-                BaseUrl: row.BaseUrl,
-                ProviderType: row.ProviderType,
-                TextEndpoint: row.TextEndpoint,
-                VisionEndpoint: row.TextEndpoint,
-                TextModel: modelId,
-                VisionModel: string.Empty,
-                ExtraHeaders: new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase),
-                AnthropicVersion: "2023-06-01",
-                AllowInsecureTls: false));
-            profile.Id = profileId;
-            profile.CredentialTarget = credentialTarget;
-            profile.CredentialRevision = keyWritten ? 1 : 0;
-
-            long? verifiedMs = null;
-            if (!string.IsNullOrWhiteSpace(modelId))
+            try
             {
-                var testSettings = profile.ToProviderSettings(coreSettings) with
+                var profile = ServiceDraftCoordinator.BuildDraft(new ServiceDraftInputs(
+                    Name: row.DisplayName,
+                    BaseUrl: row.BaseUrl,
+                    ProviderType: row.ProviderType,
+                    TextEndpoint: row.TextEndpoint,
+                    VisionEndpoint: row.TextEndpoint,
+                    TextModel: modelId,
+                    VisionModel: string.Empty,
+                    ExtraHeaders: new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase),
+                    AnthropicVersion: "2023-06-01",
+                    AllowInsecureTls: false));
+                profile.Id = profileId;
+                profile.CredentialTarget = credentialTarget;
+                profile.CredentialRevision = keyWritten ? 1 : 0;
+
+                long? verifiedMs = null;
+                if (!string.IsNullOrWhiteSpace(modelId))
                 {
-                    ApiKeyConfigured = row.IsLocalRuntime || keyWritten,
-                };
-                var watch = Stopwatch.StartNew();
-                try
-                {
-                    _ = await ConnectionTestExecutor(testSettings, string.IsNullOrWhiteSpace(apiKey) ? "local" : apiKey);
-                    watch.Stop();
-                    verifiedMs = watch.ElapsedMilliseconds;
-                    profile.LastTestOutcome = "ok";
-                    profile.LastTestedAtUtc = DateTime.UtcNow;
-                    profile.LastTestFingerprint = CreateProfileFingerprint(profile, row.IsLocalRuntime || keyWritten);
-                    _testOutcomes[profileId] = "ok";
-                    _testLatencies[profileId] = verifiedMs.Value;
+                    var testSettings = profile.ToProviderSettings(coreSettings) with
+                    {
+                        ApiKeyConfigured = row.IsLocalRuntime || keyWritten,
+                    };
+                    var watch = Stopwatch.StartNew();
+                    try
+                    {
+                        _ = await ConnectionTestExecutor(testSettings, string.IsNullOrWhiteSpace(apiKey) ? "local" : apiKey);
+                        watch.Stop();
+                        verifiedMs = watch.ElapsedMilliseconds;
+                        profile.LastTestOutcome = "ok";
+                        profile.LastTestedAtUtc = DateTime.UtcNow;
+                        profile.LastTestFingerprint = CreateProfileFingerprint(profile, row.IsLocalRuntime || keyWritten);
+                        _testOutcomes[profileId] = "ok";
+                        _testLatencies[profileId] = verifiedMs.Value;
+                    }
+                    catch (Exception testEx)
+                    {
+                        watch.Stop();
+                        var outcome = ClassifyTestFailure(testEx);
+                        profile.LastTestOutcome = outcome;
+                        profile.LastTestedAtUtc = DateTime.UtcNow;
+                        profile.LastTestFingerprint = CreateProfileFingerprint(profile, row.IsLocalRuntime || keyWritten);
+                        _testOutcomes[profileId] = outcome;
+                    }
                 }
-                catch (Exception testEx)
-                {
-                    watch.Stop();
-                    var outcome = ClassifyTestFailure(testEx);
-                    profile.LastTestOutcome = outcome;
-                    profile.LastTestedAtUtc = DateTime.UtcNow;
-                    profile.LastTestFingerprint = CreateProfileFingerprint(profile, row.IsLocalRuntime || keyWritten);
-                    _testOutcomes[profileId] = outcome;
-                }
+
+                await Task.Run(() => ProfileManager.SaveApiProfile(profile, editingId: null));
+                await ProfileManager.ApplyLatestToCoreAsync();
+                RefreshProfilesList();
+                ProfileChanged?.Invoke();
+
+                var latencySuffix = verifiedMs is { } ms ? $" · 验证通过（{TranslationElapsedText.ForMilliseconds(ms)}）" : string.Empty;
+                StatusChanged?.Invoke($"已添加「{profile.Name}」{latencySuffix}。", StatusTone.Success);
             }
-
-            await Task.Run(() => ProfileManager.SaveApiProfile(profile, editingId: null));
-            await ProfileManager.ApplyLatestToCoreAsync();
-            RefreshProfilesList();
-            ProfileChanged?.Invoke();
-
-            var latencySuffix = verifiedMs is { } ms ? $" · 验证通过（{TranslationElapsedText.ForMilliseconds(ms)}）" : string.Empty;
-            StatusChanged?.Invoke($"已添加「{profile.Name}」{latencySuffix}。", StatusTone.Success);
+            catch
+            {
+                if (keyWritten)
+                {
+                    TryRestoreCredential(credentialTarget, previousKey, hadPreviousKey);
+                    InvalidateStoredKeyCache(credentialTarget);
+                }
+                _testOutcomes.Remove(profileId);
+                _testLatencies.Remove(profileId);
+                throw;
+            }
         }
         catch (Exception ex)
         {

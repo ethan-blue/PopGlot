@@ -5,7 +5,6 @@ using System.Net;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using System.Web;
 using PopGlot.Windows.Services;
 
@@ -34,6 +33,9 @@ internal enum FreeTranslateFailureKind
 
     /// <summary>免费服务返回了无法解析的响应。</summary>
     Unparsable,
+
+    /// <summary>线路被停用或配置不可用，未发送任何请求。</summary>
+    Configuration,
 }
 
 /// <summary>
@@ -188,32 +190,6 @@ internal static class FreeTranslateService
     private static long _successOrderSeq;
     private static long _cacheBytes;
 
-    // Bing IG / IID / AbusePreventionHelper token cache.
-    private static readonly SemaphoreSlim BingTokenGate = new(1, 1);
-    private static readonly TimeSpan BingTokenTtl = TimeSpan.FromMinutes(10);
-    private static BingTokenState? _bingTokenCache;
-    private static int _bingSequence;
-
-    internal sealed record BingTokenState(
-        string Ig,
-        string Iid,
-        string Key,
-        string Token,
-        long ExpiresAtMs);
-
-    private static readonly Regex BingIgRegex = new(
-        "IG:\"([^\"]+)\"",
-        RegexOptions.Compiled);
-    private static readonly Regex BingDataIidRegex = new(
-        "data-iid=\"([^\"]+)\"",
-        RegexOptions.Compiled);
-    private static readonly Regex BingIidFallbackRegex = new(
-        "IID\\s*[:=]\\s*\"([^\"]+)\"",
-        RegexOptions.Compiled);
-    private static readonly Regex BingAbuseParamsRegex = new(
-        "params_AbusePreventionHelper\\s*=\\s*\\[\\s*(\\d+)\\s*,\\s*\"([^\"]+)\"",
-        RegexOptions.Compiled);
-
     /// <summary>
     /// Test seam: overrides the monotonic millisecond source the cooldowns and
     /// hourly budget are measured against (Environment.TickCount64 in production).
@@ -344,7 +320,8 @@ internal static class FreeTranslateService
         string targetLang = "zh-CN",
         FreeEngineAuthorization? authorization = null,
         CancellationToken cancellationToken = default,
-        FreeEngineProvider? provider = null)
+        FreeEngineProvider? provider = null,
+        CustomTranslationApiOptions? customApiOptionsOverride = null)
     {
         ArgumentNullException.ThrowIfNull(text);
         // The last send boundary: without an authorization issued by
@@ -373,6 +350,12 @@ internal static class FreeTranslateService
         var selected = provider ?? authorization.ResolvedProvider ?? ReadSelectedProvider();
         var isAuto = selected == FreeEngineProvider.Auto || authorization.WasAutoSelected;
         var effective = selected == FreeEngineProvider.Auto ? SelectAutoProvider(trimmed, sl, tl) : selected;
+        if (IsRouteDisabledInSettings(effective))
+        {
+            throw new FreeTranslateException(
+                FreeTranslateFailureKind.Configuration,
+                $"公共翻译线路「{EngineWording.DisplayNameFor(effective)}」已在设置中停用，未发送任何请求。");
+        }
         using var requestBudget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         requestBudget.CancelAfter(WholeRequestTimeout);
 
@@ -384,7 +367,8 @@ internal static class FreeTranslateService
                 sl,
                 tl,
                 authorization,
-                requestBudget.Token);
+                requestBudget.Token,
+                customApiOptionsOverride);
 
             if (isAuto)
             {
@@ -422,10 +406,12 @@ internal static class FreeTranslateService
         string sl,
         string tl,
         FreeEngineAuthorization authorization,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        CustomTranslationApiOptions? customApiOptionsOverride = null)
     {
         if (selected == FreeEngineProvider.Custom)
-            return await CustomTranslationApi.TranslateAsync(trimmed, sl, tl, authorization, cancellationToken).ConfigureAwait(false);
+            return await CustomTranslationApi.TranslateAsync(trimmed, sl, tl, authorization, cancellationToken,
+                optionsOverride: customApiOptionsOverride).ConfigureAwait(false);
 
         if (selected == FreeEngineProvider.MyMemory &&
             Encoding.UTF8.GetByteCount(trimmed) > MyMemoryMaxQueryBytes)
@@ -626,6 +612,13 @@ internal static class FreeTranslateService
                     }
                     if (string.IsNullOrWhiteSpace(translated))
                     {
+                        if (endpoint.Provider == FreeEngineProvider.Youdao && IsYoudaoNoEntryResponse(json))
+                        {
+                            lastError = new FreeTranslateException(
+                                FreeTranslateFailureKind.Unavailable,
+                                "有道词典未收录该句释义（仅适合中英单词与短语），建议使用 Google、Bing 或 AI 引擎。");
+                            continue;
+                        }
                         lastError = UnparsableResponseError();
                         continue;
                     }
@@ -730,7 +723,8 @@ internal static class FreeTranslateService
     internal static FreeEngineProvider SelectAutoProvider(
         string text,
         string sourceLang = "auto",
-        string targetLang = "zh-CN")
+        string targetLang = "zh-CN",
+        IReadOnlyCollection<FreeEngineProvider>? excludedProviders = null)
     {
         var trimmed = text?.Trim() ?? string.Empty;
         var sl = LanguageCatalog.Normalize(sourceLang);
@@ -741,8 +735,11 @@ internal static class FreeTranslateService
         }
 
         var isShortLookup = IsYoudaoShortLookup(trimmed, sl, tl);
+        var youdaoFallbackEligible = !isShortLookup &&
+            IsYoudaoLanguagePairSupported(sl, tl) &&
+            !IsYoudaoTooLongOrMultiSentence(trimmed);
         var candidates = new List<FreeEngineProvider>(4);
-        if (IsYoudaoLanguagePairSupported(sl, tl) && !IsYoudaoTooLongOrMultiSentence(trimmed))
+        if (isShortLookup)
         {
             candidates.Add(FreeEngineProvider.Youdao);
         }
@@ -758,10 +755,35 @@ internal static class FreeTranslateService
             candidates.Add(FreeEngineProvider.MyMemory);
         }
 
-        var available = candidates.Where(p => !IsProviderCoolingDown(p)).ToList();
+        bool IsRouteDisabled(FreeEngineProvider route)
+        {
+            try
+            {
+                return OutboundPolicy.SettingsLoader().IsFreeRouteDisabled(route);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        var enabledCandidates = candidates.Where(p => !IsRouteDisabled(p)).ToList();
+        if (enabledCandidates.Count == 0 && youdaoFallbackEligible && !IsRouteDisabled(FreeEngineProvider.Youdao))
+        {
+            enabledCandidates.Add(FreeEngineProvider.Youdao);
+        }
+        if (enabledCandidates.Count == 0)
+        {
+            throw new FreeTranslateException(
+                FreeTranslateFailureKind.Configuration,
+                "当前没有支持此文本长度的已启用公共翻译线路，请在设置中开启可用线路或配置 AI 引擎。");
+        }
+        var pool = enabledCandidates;
+
+        var available = pool.Where(p => !IsProviderCoolingDown(p)).ToList();
         if (available.Count == 0)
         {
-            var anyTransportCooldown = candidates.Any(IsProviderTransportCoolingDown);
+            var anyTransportCooldown = pool.Any(IsProviderTransportCoolingDown);
             if (anyTransportCooldown)
             {
                 throw new FreeTranslateException(
@@ -769,6 +791,15 @@ internal static class FreeTranslateService
                     TransportCooldownMessage(FreeEngineProvider.Auto));
             }
             throw RateLimitedError(inCooldown: true);
+        }
+
+        if (excludedProviders is { Count: > 0 })
+        {
+            var nonDuplicate = available.Where(p => !excludedProviders.Contains(p)).ToList();
+            if (nonDuplicate.Count > 0)
+            {
+                available = nonDuplicate;
+            }
         }
 
         int ShapeRank(FreeEngineProvider p) => isShortLookup
@@ -811,6 +842,18 @@ internal static class FreeTranslateService
             .First();
     }
 
+    private static bool IsRouteDisabledInSettings(FreeEngineProvider route)
+    {
+        try
+        {
+            return OutboundPolicy.SettingsLoader().IsFreeRouteDisabled(route);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     private static string[] HostsForProvider(FreeEngineProvider provider) => provider switch
     {
         FreeEngineProvider.Google =>
@@ -822,10 +865,10 @@ internal static class FreeTranslateService
         FreeEngineProvider.Yandex => [FreeEndpointCatalog.HostOf(FreeEndpointCatalog.YandexTranslateUrl)],
         FreeEngineProvider.MyMemory => [FreeEndpointCatalog.HostOf(FreeEndpointCatalog.MyMemoryUrl)],
         FreeEngineProvider.Youdao => [FreeEndpointCatalog.HostOf(FreeEndpointCatalog.YoudaoDictUrl)],
-        FreeEngineProvider.Bing => [FreeEndpointCatalog.HostOf(FreeEndpointCatalog.BingTranslateV3Url)],
+        FreeEngineProvider.Bing => [FreeEndpointCatalog.HostOf(FreeEndpointCatalog.BingTranslateUrl)],
         FreeEngineProvider.Auto =>
         [
-            FreeEndpointCatalog.HostOf(FreeEndpointCatalog.BingTranslateV3Url),
+            FreeEndpointCatalog.HostOf(FreeEndpointCatalog.BingTranslateUrl),
             FreeEndpointCatalog.HostOf(FreeEndpointCatalog.YoudaoDictUrl),
             FreeEndpointCatalog.HostOf(FreeEndpointCatalog.GtxSingleUrl),
         ],
@@ -867,12 +910,27 @@ internal static class FreeTranslateService
     public static async Task WarmupFreeRoutesAsync(
         ShellSettings settings,
         CancellationToken cancellationToken = default,
-        ProviderSettings? providerSettingsOverride = null)
+        ProviderSettings? providerSettingsOverride = null,
+        bool skipActiveProfileCheck = false)
     {
         ArgumentNullException.ThrowIfNull(settings);
         if (!RuntimeGate.NewWorkAllowed || settings.FreeEngineConsent != FreeEngineConsent.Allowed)
         {
             return;
+        }
+        if (!skipActiveProfileCheck)
+        {
+            try
+            {
+                var config = ProfileManager.Load();
+                if (!config.PreferFreeEngine && config.TryGetActiveProfile() is not null)
+                {
+                    return;
+                }
+            }
+            catch (Exception)
+            {
+            }
         }
 
         var coreSettings = providerSettingsOverride ?? TryResolveLiveProviderSettings();
@@ -885,12 +943,20 @@ internal static class FreeTranslateService
         {
             FreeEngineProvider.Auto => new[]
             {
-                FreeEndpointCatalog.HostOf(FreeEndpointCatalog.BingTranslateV3Url),
-                FreeEndpointCatalog.HostOf(FreeEndpointCatalog.YoudaoDictUrl),
-                FreeEndpointCatalog.HostOf(FreeEndpointCatalog.GoogleWebsiteUrl),
-            },
-            var specific => HostsForProvider(specific).Take(1).ToArray(),
+                (Provider: FreeEngineProvider.Youdao, Host: FreeEndpointCatalog.HostOf(FreeEndpointCatalog.YoudaoDictUrl)),
+                (Provider: FreeEngineProvider.Google, Host: FreeEndpointCatalog.HostOf(FreeEndpointCatalog.GoogleWebsiteUrl)),
+            }
+            .Where(item => !settings.IsFreeRouteDisabled(item.Provider))
+            .Select(item => item.Host)
+            .ToArray(),
+            var specific => settings.IsFreeRouteDisabled(specific)
+                ? []
+                : HostsForProvider(specific).Take(1).ToArray(),
         };
+        if (hosts.Length == 0)
+        {
+            return;
+        }
 
         var client = HttpClientOverrideForTest ??
             ProxyHttpClientFactory.GetClient(ProxyConfig.FromShellSettings(settings), ConnectTimeout, WholeRequestTimeout);
@@ -992,17 +1058,19 @@ internal static class FreeTranslateService
         TransportCooldownUntilMsByHost.Clear();
         LastSuccessAtMsByHost.Clear();
         LastSuccessOrderByHost.Clear();
-        _bingTokenCache = null;
-        HealthByProvider.Clear();
-        HealthCompletedTicks.Clear();
+        ResetHealthCacheForTest();
     }
 
-    internal static void ResetBingTokenCacheForTest() => _bingTokenCache = null;
 
     internal static void ResetHealthCacheForTest()
     {
-        HealthByProvider.Clear();
-        HealthCompletedTicks.Clear();
+        lock (HealthGate)
+        {
+            HealthByProvider.Clear();
+            HealthCompletedTicks.Clear();
+            HealthProbes.Clear();
+            HealthProbeIds.Clear();
+        }
     }
 
     private static string TransportCooldownMessage(FreeEngineProvider provider) => provider switch
@@ -1010,7 +1078,7 @@ internal static class FreeTranslateService
         FreeEngineProvider.Google =>
             "当前网络无法直连 Google 公共线路，可切换 Bing / 有道词典 / MyMemory，或检查代理设置。",
         FreeEngineProvider.Bing =>
-            "当前网络无法连接 Bing 翻译，可切换有道词典 / MyMemory，或检查网络与代理设置。",
+            "未能连接微软翻译服务。可检查代理设置，或切换有道词典 / MyMemory。",
         FreeEngineProvider.Youdao =>
             "当前网络无法连接有道词典，可切换 Bing / MyMemory，或检查网络设置。",
         FreeEngineProvider.MyMemory =>
@@ -1093,12 +1161,50 @@ internal static class FreeTranslateService
             return false;
         }
         var trimmed = text.Trim();
-        if (trimmed[^1] is '.' or '。' or '!' or '！' or '?' or '？')
+        foreach (var ch in trimmed)
         {
-            return false;
+            if (ch is '.' or '。' or '!' or '！' or '?' or '？' or ',' or '，' or '、' or ';' or '；' or ':' or '：')
+            {
+                return false;
+            }
+        }
+        if (ContainsCjk(trimmed))
+        {
+            // Chinese/CJK phrases have no spaces between words; dict.youdao.com only
+            // reliably serves dictionary entries for single words/idioms (<= 6 chars),
+            // not multi-clause sentences.
+            return trimmed.Length <= 6;
         }
         var words = trimmed.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
         return words.Length <= 3;
+    }
+
+    private static bool ContainsCjk(string text)
+    {
+        foreach (var ch in text)
+        {
+            if (ch is (>= '\u3400' and <= '\u4DBF') or (>= '\u4E00' and <= '\u9FFF') or (>= '\uF900' and <= '\uFAFF'))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool IsYoudaoNoEntryResponse(string json)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            var root = document.RootElement;
+            return root.ValueKind == JsonValueKind.Object &&
+                   root.TryGetProperty("meta", out var meta) &&
+                   meta.ValueKind == JsonValueKind.Object;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     internal static bool IsYoudaoTooLongOrMultiSentence(string text)
@@ -1400,7 +1506,7 @@ internal static class FreeTranslateService
         return string.Empty;
     }
 
-    // ================= Bing IG / IID / ttranslatev3 Route =================
+    // ================= Microsoft Edge translation =================
 
     private static async Task<TranslationResponse> TranslateBingAsync(
         string trimmed,
@@ -1410,7 +1516,7 @@ internal static class FreeTranslateService
         FreeEngineAuthorization authorization,
         CancellationToken cancellationToken)
     {
-        var bingHost = FreeEndpointCatalog.HostOf(FreeEndpointCatalog.BingTranslateV3Url);
+        var bingHost = FreeEndpointCatalog.HostOf(FreeEndpointCatalog.BingTranslateUrl);
         if (IsHostCoolingDown(bingHost))
         {
             if (IsHostTransportCoolingDown(bingHost))
@@ -1430,309 +1536,78 @@ internal static class FreeTranslateService
         }
 
         var started = Stopwatch.GetTimestamp();
-        Exception? lastError = null;
-
-        for (var attempt = 0; attempt < 2; attempt++)
+        var source = MapBingLanguage(sl, isSource: true);
+        var target = Uri.EscapeDataString(MapBingLanguage(tl, isSource: false));
+        var fromQuery = source == LanguageCatalog.Auto ? string.Empty : $"&from={Uri.EscapeDataString(source)}";
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"{FreeEndpointCatalog.BingTranslateUrl}?to={target}{fromQuery}")
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            var tokenState = await GetOrRefreshBingTokenAsync(
-                bingHost, authorization, forceRefresh: attempt > 0, cancellationToken).ConfigureAwait(false);
+            Content = new StringContent(JsonSerializer.Serialize(new[] { trimmed }), Encoding.UTF8, "application/json"),
+        };
+        request.Headers.UserAgent.ParseAdd(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36 Edg/141.0.0.0");
 
-            var seq = Interlocked.Increment(ref _bingSequence);
-            var postUrl = $"{FreeEndpointCatalog.BingTranslateV3Url}?isVertical=1&IG={Uri.EscapeDataString(tokenState.Ig)}&IID={Uri.EscapeDataString(tokenState.Iid)}.{seq}";
-            using var request = new HttpRequestMessage(HttpMethod.Post, postUrl)
-            {
-                Content = new FormUrlEncodedContent(new Dictionary<string, string>
-                {
-                    ["fromLang"] = MapBingLanguage(sl, isSource: true),
-                    ["text"] = trimmed,
-                    ["to"] = MapBingLanguage(tl, isSource: false),
-                    ["token"] = tokenState.Token,
-                    ["key"] = tokenState.Key,
-                }),
-            };
-            request.Headers.Add(
-                "User-Agent",
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36");
-            request.Headers.TryAddWithoutValidation("Origin", "https://cn.bing.com");
-            request.Headers.TryAddWithoutValidation("Referer", FreeEndpointCatalog.BingTranslatorPageUrl);
-
-            try
-            {
-                if (!authorization.TryClaimSend(out var sendRefusal))
-                {
-                    throw new InvalidOperationException(sendRefusal);
-                }
-                using var response = HttpSenderOverride is { } sender
-                    ? await sender(request, cancellationToken).ConfigureAwait(false)
-                    : await GetActiveHttpClient().SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
-
-                if ((int)response.StatusCode == 429)
-                {
-                    MarkHostRateLimited(bingHost);
-                    throw RateLimitedError(inCooldown: false);
-                }
-
-                if ((int)response.StatusCode is 401 or 403)
-                {
-                    InvalidateBingTokenCache(tokenState);
-                    lastError = new FreeTranslateException(
-                        FreeTranslateFailureKind.Unauthorized,
-                        $"Bing 翻译令牌已失效（HTTP {(int)response.StatusCode}）；请稍后重试或切换其他线路。");
-                    if (attempt == 0)
-                    {
-                        continue;
-                    }
-                    MarkHostTransportCooldown(bingHost);
-                    throw lastError;
-                }
-
-                if (!response.IsSuccessStatusCode)
-                {
-                    throw new FreeTranslateException(
-                        FreeTranslateFailureKind.Unavailable,
-                        $"Bing 翻译服务不可用（HTTP {(int)response.StatusCode}）；请稍后重试或切换其他线路。");
-                }
-
-                var mediaType = response.Content.Headers.ContentType?.MediaType;
-                if (mediaType is not null &&
-                    mediaType.Contains("html", StringComparison.OrdinalIgnoreCase))
-                {
-                    InvalidateBingTokenCache(tokenState);
-                    lastError = new FreeTranslateException(
-                        FreeTranslateFailureKind.Unavailable,
-                        "Bing 翻译返回了网页而不是翻译结果（可能需要刷新令牌或人机验证）；请稍后重试或切换其他线路。");
-                    if (attempt == 0)
-                    {
-                        continue;
-                    }
-                    throw lastError;
-                }
-
-                if (response.Content.Headers.ContentLength is { } declaredLength &&
-                    declaredLength > MaxResponseBytes)
-                {
-                    throw new FreeTranslateException(
-                        FreeTranslateFailureKind.Unavailable,
-                        $"免费翻译响应超过 {MaxResponseBytes / 1024 / 1024} MiB 上限，已中止读取。");
-                }
-
-                var json = await ReadCappedAsync(response.Content, cancellationToken).ConfigureAwait(false);
-                if (json is null)
-                {
-                    throw new FreeTranslateException(
-                        FreeTranslateFailureKind.Unavailable,
-                        $"免费翻译响应超过 {MaxResponseBytes / 1024 / 1024} MiB 上限，已中止读取。");
-                }
-
-                string translated;
-                try
-                {
-                    (translated, _) = ParseBing(json);
-                }
-                catch (JsonException)
-                {
-                    lastError = UnparsableResponseError();
-                    if (attempt == 0)
-                    {
-                        InvalidateBingTokenCache(tokenState);
-                        continue;
-                    }
-                    throw lastError;
-                }
-
-                if (string.IsNullOrWhiteSpace(translated))
-                {
-                    InvalidateBingTokenCache(tokenState);
-                    lastError = new FreeTranslateException(
-                        FreeTranslateFailureKind.Unparsable,
-                        "Bing 翻译未返回有效译文（令牌可能已过期），请重试或切换其他线路。");
-                    if (attempt == 0)
-                    {
-                        continue;
-                    }
-                    throw lastError;
-                }
-
-                MarkHostSucceeded(bingHost);
-                var elapsedMs = (ulong)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
-                var result = new TranslationResponse(
-                    new TranslationResult(
-                        translated,
-                        Transcription: string.Empty,
-                        Explanation: string.Empty,
-                        ProtectedTerms: [],
-                        Warnings: [],
-                        Phonetic: string.Empty),
-                    new ProviderDiagnostics(
-                        RequestId,
-                        ProviderType.OpenAiCompatible,
-                        bingHost,
-                        (byte)(attempt + 1),
-                        (ushort)response.StatusCode,
-                        elapsedMs),
-                    OverrideEngineLabel: EngineWording.BingEngineName);
-                AddToCache(cacheKey, result);
-                return result;
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException)
-            {
-                MarkHostTransportCooldown(bingHost);
-                throw new FreeTranslateException(
-                    FreeTranslateFailureKind.NetworkOrTimeout,
-                    "Bing 翻译暂时无法访问（连接、代理、DNS 或超时）；请检查本机网络后重试。");
-            }
-        }
-
-        throw lastError ?? new FreeTranslateException(FreeTranslateFailureKind.Unavailable, "Bing 翻译服务不可用。");
-    }
-
-    private static async Task<BingTokenState> GetOrRefreshBingTokenAsync(
-        string bingHost,
-        FreeEngineAuthorization authorization,
-        bool forceRefresh,
-        CancellationToken cancellationToken)
-    {
-        if (!forceRefresh && TryGetValidBingToken(out var cached))
-        {
-            return cached;
-        }
-
-        await BingTokenGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            if (!forceRefresh && TryGetValidBingToken(out cached))
+            if (!authorization.TryClaimSend(out var refusal))
             {
-                return cached;
+                throw new InvalidOperationException(refusal);
             }
 
-            if (!authorization.TryClaimSend(out var sendRefusal))
+            using var response = HttpSenderOverride is { } sender
+                ? await sender(request, cancellationToken).ConfigureAwait(false)
+                : await GetActiveHttpClient().SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+            if ((int)response.StatusCode == 429)
             {
-                throw new InvalidOperationException(sendRefusal);
+                MarkHostRateLimited(bingHost);
+                throw RateLimitedError(inCooldown: false);
+            }
+            if (!response.IsSuccessStatusCode)
+            {
+                var status = (int)response.StatusCode;
+                var kind = status is 401 or 403 ? FreeTranslateFailureKind.Unauthorized : FreeTranslateFailureKind.Unavailable;
+                throw new FreeTranslateException(kind, $"微软翻译服务返回 HTTP {status}。可稍后重试或切换其他线路。");
             }
 
-            using var pageRequest = new HttpRequestMessage(HttpMethod.Get, FreeEndpointCatalog.BingTranslatorPageUrl);
-            pageRequest.Headers.Add(
-                "User-Agent",
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36");
+            var json = await ReadCappedAsync(response.Content, cancellationToken).ConfigureAwait(false);
+            if (json is null)
+            {
+                throw new FreeTranslateException(FreeTranslateFailureKind.Unavailable,
+                    $"免费翻译响应超过 {MaxResponseBytes / 1024 / 1024} MiB 上限，已中止读取。");
+            }
 
+            string translated;
             try
             {
-                using var pageResponse = HttpSenderOverride is { } sender
-                    ? await sender(pageRequest, cancellationToken).ConfigureAwait(false)
-                    : await GetActiveHttpClient().SendAsync(pageRequest, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
-
-                if ((int)pageResponse.StatusCode == 429)
-                {
-                    MarkHostRateLimited(bingHost);
-                    throw RateLimitedError(inCooldown: false);
-                }
-                if ((int)pageResponse.StatusCode is 401 or 403)
-                {
-                    throw new FreeTranslateException(
-                        FreeTranslateFailureKind.Unauthorized,
-                        $"Bing 翻译令牌页拒绝访问（HTTP {(int)pageResponse.StatusCode}）。");
-                }
-                if (!pageResponse.IsSuccessStatusCode)
-                {
-                    throw new FreeTranslateException(
-                        FreeTranslateFailureKind.Unavailable,
-                        $"无法获取 Bing 翻译令牌（HTTP {(int)pageResponse.StatusCode}）。");
-                }
-
-                if (pageResponse.Content.Headers.ContentLength is { } len && len > MaxResponseBytes)
-                {
-                    throw new FreeTranslateException(
-                        FreeTranslateFailureKind.Unavailable,
-                        $"Bing 翻译页面超过 {MaxResponseBytes / 1024 / 1024} MiB 上限，已中止读取。");
-                }
-
-                var html = await ReadCappedAsync(pageResponse.Content, cancellationToken).ConfigureAwait(false);
-                if (string.IsNullOrWhiteSpace(html) || !TryParseBingTokens(html, out var parsed))
-                {
-                    throw new FreeTranslateException(
-                        FreeTranslateFailureKind.Unavailable,
-                        "无法解析 Bing 翻译页面令牌；请稍后重试或切换其他公共线路。");
-                }
-
-                var state = parsed with
-                {
-                    ExpiresAtMs = MonotonicMilliseconds + (long)BingTokenTtl.TotalMilliseconds,
-                };
-                _bingTokenCache = state;
-                return state;
+                (translated, _) = ParseBing(json);
             }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            catch (JsonException)
             {
-                throw;
+                throw UnparsableResponseError();
             }
-            catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException)
+            if (string.IsNullOrWhiteSpace(translated))
             {
-                MarkHostTransportCooldown(bingHost);
-                throw new FreeTranslateException(
-                    FreeTranslateFailureKind.NetworkOrTimeout,
-                    "Bing 翻译暂时无法访问（连接、代理、DNS 或超时）；请检查本机网络后重试。");
+                throw UnparsableResponseError();
             }
-        }
-        finally
-        {
-            BingTokenGate.Release();
-        }
-    }
 
-    private static bool TryGetValidBingToken([NotNullWhen(true)] out BingTokenState? state)
-    {
-        var current = Volatile.Read(ref _bingTokenCache);
-        if (current is not null && current.ExpiresAtMs - MonotonicMilliseconds > 0)
-        {
-            state = current;
-            return true;
+            MarkHostSucceeded(bingHost);
+            var result = new TranslationResponse(
+                new TranslationResult(translated, string.Empty, string.Empty, [], [], string.Empty),
+                new ProviderDiagnostics(RequestId, ProviderType.OpenAiCompatible, bingHost, 1,
+                    (ushort)response.StatusCode, (ulong)Stopwatch.GetElapsedTime(started).TotalMilliseconds),
+                OverrideEngineLabel: EngineWording.BingEngineName);
+            AddToCache(cacheKey, result);
+            return result;
         }
-        state = null;
-        return false;
-    }
-
-    private static void InvalidateBingTokenCache(BingTokenState? expected)
-    {
-        if (expected is null)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            Volatile.Write(ref _bingTokenCache, null);
-            return;
+            throw;
         }
-        Interlocked.CompareExchange(ref _bingTokenCache, null, expected);
-    }
-
-    internal static bool TryParseBingTokens(string html, out BingTokenState state)
-    {
-        state = null!;
-        var igMatch = BingIgRegex.Match(html);
-        var abuseMatch = BingAbuseParamsRegex.Match(html);
-        if (!igMatch.Success || !abuseMatch.Success)
+        catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException)
         {
-            return false;
+            MarkHostTransportCooldown(bingHost);
+            throw new FreeTranslateException(FreeTranslateFailureKind.NetworkOrTimeout,
+                "未能连接微软翻译服务。可检查代理设置，或切换有道词典 / MyMemory。");
         }
-
-        var iidMatch = BingDataIidRegex.Match(html);
-        if (!iidMatch.Success)
-        {
-            iidMatch = BingIidFallbackRegex.Match(html);
-        }
-
-        var ig = igMatch.Groups[1].Value;
-        var iid = iidMatch.Success ? iidMatch.Groups[1].Value : "translator.5024";
-        var key = abuseMatch.Groups[1].Value;
-        var token = abuseMatch.Groups[2].Value;
-        if (string.IsNullOrWhiteSpace(ig) || string.IsNullOrWhiteSpace(key) || string.IsNullOrWhiteSpace(token))
-        {
-            return false;
-        }
-
-        state = new BingTokenState(ig, iid, key, token, ExpiresAtMs: 0);
-        return true;
     }
 
     internal static string MapBingLanguage(string lang, bool isSource)
@@ -1740,7 +1615,7 @@ internal static class FreeTranslateService
         var normalized = LanguageCatalog.Normalize(lang);
         return normalized switch
         {
-            LanguageCatalog.Auto => isSource ? "auto-detect" : "zh-Hans",
+            LanguageCatalog.Auto => isSource ? LanguageCatalog.Auto : "zh-Hans",
             "zh-CN" => "zh-Hans",
             "zh-TW" => "zh-Hant",
             _ => normalized,
@@ -1962,6 +1837,8 @@ internal static class FreeTranslateService
     private static readonly ConcurrentDictionary<FreeEngineProvider, FreeEngineHealth> HealthByProvider = new();
     private static readonly ConcurrentDictionary<FreeEngineProvider, long> HealthCompletedTicks = new();
     private static readonly ConcurrentDictionary<FreeEngineProvider, Task<FreeEngineHealth>> HealthProbes = new();
+    private static readonly Dictionary<FreeEngineProvider, long> HealthProbeIds = new();
+    private static long _nextProbeId;
     private static int _probeSequence;
 
     /// <summary>Most recent probe of the provider the user currently has selected.</summary>
@@ -1980,7 +1857,7 @@ internal static class FreeTranslateService
     {
         if (HealthByProvider.TryGetValue(provider, out health) &&
             HealthCompletedTicks.TryGetValue(provider, out var completed) &&
-            DateTime.UtcNow.Ticks - completed < HealthTtl.Ticks)
+            unchecked(MonotonicMilliseconds - completed) < (long)HealthTtl.TotalMilliseconds)
         {
             return true;
         }
@@ -2010,7 +1887,7 @@ internal static class FreeTranslateService
             if (!force &&
                 HealthByProvider.TryGetValue(provider, out var cached) &&
                 HealthCompletedTicks.TryGetValue(provider, out var completed) &&
-                DateTime.UtcNow.Ticks - completed < HealthTtl.Ticks)
+                unchecked(MonotonicMilliseconds - completed) < (long)HealthTtl.TotalMilliseconds)
             {
                 return Task.FromResult(cached);
             }
@@ -2018,15 +1895,21 @@ internal static class FreeTranslateService
             {
                 return inflight;
             }
-            var probe = ProbeCoreAsync(provider, authorization);
-            HealthProbes[provider] = probe;
+            var probeId = ++_nextProbeId;
+            HealthProbeIds[provider] = probeId;
+            var probe = ProbeCoreAsync(provider, authorization, probeId);
+            if (!probe.IsCompleted)
+            {
+                HealthProbes[provider] = probe;
+            }
             return probe;
         }
     }
 
     private static async Task<FreeEngineHealth> ProbeCoreAsync(
         FreeEngineProvider provider,
-        FreeEngineAuthorization? authorization)
+        FreeEngineAuthorization? authorization,
+        long probeId)
     {
         var started = Stopwatch.GetTimestamp();
         FreeEngineHealth health;
@@ -2043,16 +1926,17 @@ internal static class FreeTranslateService
         {
             health = new FreeEngineHealth(false, 0, exception.Message);
         }
-        finally
+
+        lock (HealthGate)
         {
-            lock (HealthGate)
+            if (HealthProbeIds.TryGetValue(provider, out var latestId) && latestId == probeId)
             {
+                HealthByProvider[provider] = health;
+                HealthCompletedTicks[provider] = MonotonicMilliseconds;
                 HealthProbes.TryRemove(provider, out _);
             }
         }
 
-        HealthByProvider[provider] = health;
-        HealthCompletedTicks[provider] = DateTime.UtcNow.Ticks;
         return health;
     }
 

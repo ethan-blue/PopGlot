@@ -63,11 +63,13 @@ internal static class TtsService
         Stop();
         int generation;
         CancellationTokenSource synthesisCts;
+        CancellationToken synthesisToken;
         lock (Gate)
         {
             generation = ++_generation;
             synthesisCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             _synthesisCts = synthesisCts;
+            synthesisToken = synthesisCts.Token;
         }
 
         _ = Task.Run(async () =>
@@ -88,15 +90,15 @@ internal static class TtsService
                     {
                         var voice = EdgeTtsService.ResolveVoice(languageTag, text);
                         path = EdgeSynthesizer is not null
-                            ? await EdgeSynthesizer(text, voice, synthesisCts.Token)
-                            : await EdgeTtsService.SynthesizeToMp3FileAsync(text, voice, synthesisCts.Token);
+                            ? await EdgeSynthesizer(text, voice, synthesisToken)
+                            : await EdgeTtsService.SynthesizeToMp3FileAsync(text, voice, synthesisToken);
                     }
                     catch (Exception exception) when (exception is not OperationCanceledException)
                     {
                         // Fall back to offline Windows Speech Synthesis.
                         path = LocalSynthesizer is not null
                             ? await LocalSynthesizer(text)
-                            : await SynthesizeLocalToFileAsync(text);
+                            : await SynthesizeLocalToFileAsync(text, languageTag);
                     }
                 }
                 else
@@ -123,6 +125,17 @@ internal static class TtsService
             {
                 TryDelete(path);
             }
+            finally
+            {
+                lock (Gate)
+                {
+                    if (ReferenceEquals(_synthesisCts, synthesisCts))
+                    {
+                        _synthesisCts = null;
+                    }
+                }
+                synthesisCts.Dispose();
+            }
         });
     }
 
@@ -142,12 +155,11 @@ internal static class TtsService
             _synthesisCts = null;
         }
 
-        // Cancel an in-flight cloud synthesis too — stopping must not leave a
-        // request running that nobody will use.
+        // Cancel an in-flight cloud synthesis without disposing it out from
+        // under the worker task; the worker owns disposal in its finally block.
         try
         {
             synthesis?.Cancel();
-            synthesis?.Dispose();
         }
         catch (ObjectDisposedException)
         {

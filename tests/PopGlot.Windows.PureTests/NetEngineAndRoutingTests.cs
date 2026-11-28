@@ -31,7 +31,7 @@ internal static partial class Program
         await FreeEngineTransportCooldownSkipsDeadHostAndFailsFastAsync();
         await FreeEngineQuotaSkipsCoolingAndOverBudgetAndResetsAfterOneHourAsync();
         await YoudaoParsingValidationAndDegradationAsync();
-        await BingTokenScrapeCacheAndRefreshOnAuthFailureAsync();
+        await BingEdgeRequestAndFailureAsync();
         await AutoProviderSelectionStickinessCooldownAndPrivacyAsync();
         await WarmupFreeRoutesRespectsPrivacyGatesAndSendsZeroPayloadAsync();
         ProxyHttpClientFactoryAndDomesticBypassRules();
@@ -106,7 +106,11 @@ internal static partial class Program
 
         long fakeNow = 10_000;
         FreeTranslateService.MonotonicClockOverrideForTest = () => Interlocked.Read(ref fakeNow);
-        OutboundPolicy.SettingsLoader = () => ShellSettings.Default with { FreeEngineConsent = FreeEngineConsent.Allowed };
+        OutboundPolicy.SettingsLoader = () => ShellSettings.Default with
+        {
+            FreeEngineConsent = FreeEngineConsent.Allowed,
+            FreeEngineProvider = FreeEngineProvider.Google,
+        };
 
         var hostASends = 0;
         var hostBSends = 0;
@@ -147,14 +151,16 @@ internal static partial class Program
         try
         {
             // 1. A fails with HttpRequestException -> A enters 90s transport cooldown, B succeeds.
-            var first = await FreeTranslateService.TranslateAsync($"tc-1-{Guid.NewGuid():N}", "en", "zh-CN", auth);
+            var first = await FreeTranslateService.TranslateAsync(
+                $"tc-1-{Guid.NewGuid():N}", "en", "zh-CN", auth, provider: FreeEngineProvider.Google);
             Equal("B-译文", first.Result.TranslatedText, "B serves after A transport failure");
             Equal(1, Volatile.Read(ref hostASends), "A tried once");
             Equal(1, Volatile.Read(ref hostBSends), "B tried once");
 
             // 2. Second request skips dead A immediately and sticks to healthy B.
             Interlocked.Add(ref fakeNow, 5_000);
-            var second = await FreeTranslateService.TranslateAsync($"tc-2-{Guid.NewGuid():N}", "en", "zh-CN", auth);
+            var second = await FreeTranslateService.TranslateAsync(
+                $"tc-2-{Guid.NewGuid():N}", "en", "zh-CN", auth, provider: FreeEngineProvider.Google);
             Equal("B-译文", second.Result.TranslatedText, "B still serves");
             Equal(1, Volatile.Read(ref hostASends), "dead A must be skipped during 90s cooldown");
             Equal(2, Volatile.Read(ref hostBSends), "healthy B handles second request");
@@ -162,13 +168,15 @@ internal static partial class Program
             // 3. B also fails with TaskCanceledException -> both hosts now cooling down.
             failB = true;
             var secondFail = await CaptureAsync<FreeTranslateException>(() =>
-                FreeTranslateService.TranslateAsync($"tc-3-{Guid.NewGuid():N}", "en", "zh-CN", auth));
+                FreeTranslateService.TranslateAsync(
+                    $"tc-3-{Guid.NewGuid():N}", "en", "zh-CN", auth, provider: FreeEngineProvider.Google));
             Equal(FreeTranslateFailureKind.NetworkOrTimeout, secondFail.Kind, "transport failure kind preserved");
 
             // 4. Subsequent request within 90s fails fast (<= 50ms, zero sends) with helpful guidance.
             var sw = Stopwatch.StartNew();
             var fastFail = await CaptureAsync<FreeTranslateException>(() =>
-                FreeTranslateService.TranslateAsync($"tc-4-{Guid.NewGuid():N}", "en", "zh-CN", auth));
+                FreeTranslateService.TranslateAsync(
+                    $"tc-4-{Guid.NewGuid():N}", "en", "zh-CN", auth, provider: FreeEngineProvider.Google));
             sw.Stop();
             Equal(FreeTranslateFailureKind.NetworkOrTimeout, fastFail.Kind, "all-cooling reports NetworkOrTimeout");
             True(fastFail.Message.Contains("Google", StringComparison.Ordinal) &&
@@ -181,7 +189,8 @@ internal static partial class Program
             // 5. After 90s cooldown expires, B is retried again (and B goes first if stickiness or A/B recover).
             failB = false;
             Interlocked.Add(ref fakeNow, 91_000);
-            var recovered = await FreeTranslateService.TranslateAsync($"tc-5-{Guid.NewGuid():N}", "en", "zh-CN", auth);
+            var recovered = await FreeTranslateService.TranslateAsync(
+                $"tc-5-{Guid.NewGuid():N}", "en", "zh-CN", auth, provider: FreeEngineProvider.Google);
             Equal("B-译文", recovered.Result.TranslatedText, "recovered host serves after 90s cooldown");
             Equal(4, Volatile.Read(ref hostBSends), "B was attempted after cooldown expiry");
         }
@@ -209,7 +218,11 @@ internal static partial class Program
 
         long fakeNow = 1_000_000;
         FreeTranslateService.MonotonicClockOverrideForTest = () => Interlocked.Read(ref fakeNow);
-        OutboundPolicy.SettingsLoader = () => ShellSettings.Default with { FreeEngineConsent = FreeEngineConsent.Allowed };
+        OutboundPolicy.SettingsLoader = () => ShellSettings.Default with
+        {
+            FreeEngineConsent = FreeEngineConsent.Allowed,
+            FreeEngineProvider = FreeEngineProvider.Google,
+        };
 
         FreeTranslateService.EndpointsOverride =
         [
@@ -242,17 +255,20 @@ internal static partial class Program
             Equal(FreeTranslateService.HourlySendBudget, initial, "fresh quota starts at full budget");
 
             // Request 1: A fails (1 quota), B succeeds (1 quota) => 2 consumed.
-            await FreeTranslateService.TranslateAsync($"q-1-{Guid.NewGuid():N}", "en", "zh-CN", auth);
+            await FreeTranslateService.TranslateAsync(
+                $"q-1-{Guid.NewGuid():N}", "en", "zh-CN", auth, provider: FreeEngineProvider.Google);
             Equal(initial - 2, FreeTranslateService.QuotaRemaining, "attempted endpoints consume quota");
 
             // Request 2: A is cooling down (skipped -> 0 quota!), B succeeds (1 quota) => only 1 consumed!
-            await FreeTranslateService.TranslateAsync($"q-2-{Guid.NewGuid():N}", "en", "zh-CN", auth);
+            await FreeTranslateService.TranslateAsync(
+                $"q-2-{Guid.NewGuid():N}", "en", "zh-CN", auth, provider: FreeEngineProvider.Google);
             Equal(initial - 3, FreeTranslateService.QuotaRemaining, "cooling host must NOT consume quota");
 
             // Request 3: Over-budget URL is skipped locally -> 0 quota consumed!
             var longText = new string('x', 2200);
             await ThrowsAsync<FreeTranslateException>(() =>
-                FreeTranslateService.TranslateAsync(longText, "en", "zh-CN", auth));
+                FreeTranslateService.TranslateAsync(
+                    longText, "en", "zh-CN", auth, provider: FreeEngineProvider.Google));
             Equal(initial - 3, FreeTranslateService.QuotaRemaining, "over-budget URL must NOT consume quota");
 
             // Advance monotonic clock >= 1 hour -> QuotaRemaining immediately reflects full budget BEFORE any new send!
@@ -348,6 +364,52 @@ internal static partial class Program
             Equal(FreeTranslateFailureKind.LongContent, multiSentence.Kind, "multi-sentence rejected locally");
 
             Equal(1L, Interlocked.Read(ref sends), "invalid Youdao inputs must send nothing");
+
+            // Valid Youdao meta-only response (no dictionary hit for sentence) yields clear Unavailable error, not Unparsable.
+            FreeTranslateService.HttpSenderOverride = (_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    """{"input":"把修复后的文件复制并覆盖到软件的安","meta":{"isHasSimpleDict":"0","dicts":["meta"]}}""",
+                    Encoding.UTF8,
+                    "application/json"),
+            });
+            var noEntry = await CaptureAsync<FreeTranslateException>(() =>
+                FreeTranslateService.TranslateAsync("把修复后的文件复制并覆盖到软件的安", "auto", "en", auth, provider: FreeEngineProvider.Youdao));
+            Equal(FreeTranslateFailureKind.Unavailable, noEntry.Kind, "meta-only Youdao response should classify as Unavailable");
+            True(noEntry.Message.Contains("未收录该句释义", StringComparison.Ordinal),
+                $"meta-only Youdao message should explain dictionary scope, got: {noEntry.Message}");
+            FreeTranslateService.HttpSenderOverride = (request, _) =>
+            {
+                lastUrl = request.RequestUri?.ToString();
+                Interlocked.Increment(ref sends);
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"ec":{"word":[{"usphone":"həˈloʊ","trs":[{"pos":"int.","tran":"你好"}]}]}}""", Encoding.UTF8, "application/json"),
+                });
+            };
+
+            // Synchronous probe failure (e.g. null authorization) must not wedge HealthProbes after TTL expires.
+            var origClock = FreeTranslateService.MonotonicClockOverrideForTest;
+            long healthNow = 50_000;
+            FreeTranslateService.MonotonicClockOverrideForTest = () => Interlocked.Read(ref healthNow);
+            try
+            {
+                FreeTranslateService.ResetHealthCacheForTest();
+                var deniedHealth = await FreeTranslateService.GetHealthAsync(
+                    FreeEngineProvider.Youdao, force: false, authorization: null);
+                True(!deniedHealth.Ok, "null authorization probe fails");
+
+                Interlocked.Add(ref healthNow, 660_000);
+                var recoveredHealth = await FreeTranslateService.GetHealthAsync(
+                    FreeEngineProvider.Youdao, force: false, authorization: auth);
+                True(recoveredHealth.Ok,
+                    "expired failed synchronous probe must not wedge subsequent healthy GetHealthAsync calls");
+            }
+            finally
+            {
+                FreeTranslateService.MonotonicClockOverrideForTest = origClock;
+                FreeTranslateService.ResetHealthCacheForTest();
+            }
         }
         finally
         {
@@ -358,7 +420,7 @@ internal static partial class Program
         }
     }
 
-    private static async Task BingTokenScrapeCacheAndRefreshOnAuthFailureAsync()
+    private static async Task BingEdgeRequestAndFailureAsync()
     {
         var originalSender = FreeTranslateService.HttpSenderOverride;
         var originalLoader = OutboundPolicy.SettingsLoader;
@@ -366,44 +428,20 @@ internal static partial class Program
         FreeTranslateService.ResetTransportStateForTest();
         FreeTranslateService.ResetQuotaForTest();
 
-        var pageGets = 0;
-        var apiPosts = 0;
-        var return401OnNextPost = false;
-        var currentToken = "tok-v1";
-
+        var requests = new List<(string Query, string Body)>();
+        var refuse = false;
         FreeTranslateService.HttpSenderOverride = async (request, _) =>
         {
-            var url = request.RequestUri?.ToString() ?? string.Empty;
-            if (url.Contains("cn.bing.com/translator", StringComparison.Ordinal))
+            Equal(HttpMethod.Post, request.Method, "Bing uses one direct POST");
+            Equal("edge.microsoft.com", request.RequestUri!.Host);
+            Equal("/translate/translatetext", request.RequestUri.AbsolutePath);
+            True(request.Headers.Authorization is null && !request.Headers.Contains("Cookie"),
+                "Bing never sends credentials");
+            Equal("application/json", request.Content!.Headers.ContentType!.MediaType);
+            requests.Add((request.RequestUri.Query, await request.Content.ReadAsStringAsync()));
+            return new HttpResponseMessage(refuse ? HttpStatusCode.Forbidden : HttpStatusCode.OK)
             {
-                var n = Interlocked.Increment(ref pageGets);
-                currentToken = $"tok-v{n}";
-                var html = $"""
-                    <html><script>
-                    var IG:"IG-KEY-{n}",IID:"translator.5024";
-                    var params_AbusePreventionHelper = [1710000000{n},"{currentToken}",3600000];
-                    </script></html>
-                    """;
-                return new HttpResponseMessage(HttpStatusCode.OK)
-                {
-                    Content = new StringContent(html, Encoding.UTF8, "text/html"),
-                };
-            }
-
-            Interlocked.Increment(ref apiPosts);
-            var body = request.Content is not null ? await request.Content.ReadAsStringAsync() : string.Empty;
-            if (return401OnNextPost)
-            {
-                return401OnNextPost = false;
-                return new HttpResponseMessage(HttpStatusCode.Unauthorized);
-            }
-            True(body.Contains($"token={currentToken}", StringComparison.Ordinal),
-                $"Bing POST must send latest scraped token {currentToken}, got: {body}");
-            return new HttpResponseMessage(HttpStatusCode.OK)
-            {
-                Content = new StringContent(
-                    """[{"translations":[{"text":"必应译文","to":"zh-Hans"}]}]""",
-                    Encoding.UTF8, "application/json"),
+                Content = new StringContent("""[{"translations":[{"text":"必应译文"}]}]""", Encoding.UTF8, "application/json"),
             };
         };
 
@@ -416,25 +454,21 @@ internal static partial class Program
 
         try
         {
-            // 1. First translation scrapes page + posts
-            var r1 = await FreeTranslateService.TranslateAsync($"bing-1-{Guid.NewGuid():N}", "en", "zh-CN", auth, provider: FreeEngineProvider.Bing);
-            Equal("必应译文", r1.Result.TranslatedText, "Bing translation parsed");
-            Equal("Bing", r1.EngineLabel, "Bing engine label");
-            Equal(1, Volatile.Read(ref pageGets), "first call scrapes token page once");
-            Equal(1, Volatile.Read(ref apiPosts), "first call posts once");
+            var text = $"bing-{Guid.NewGuid():N}";
+            var result = await FreeTranslateService.TranslateAsync(text, "auto", "zh-TW", auth, provider: FreeEngineProvider.Bing);
+            Equal("必应译文", result.Result.TranslatedText);
+            Equal("Bing", result.EngineLabel);
+            Equal("?to=zh-Hant", requests.Single().Query, "automatic source omits the query parameter");
+            Equal(text, System.Text.Json.JsonSerializer.Deserialize<string[]>(requests.Single().Body)!.Single());
+            await FreeTranslateService.TranslateAsync(text, "auto", "zh-TW", auth, provider: FreeEngineProvider.Bing);
+            Equal(1, requests.Count, "cache hits do not send again");
 
-            // 2. Second translation reuses cached token (0 new GETs!)
-            var r2 = await FreeTranslateService.TranslateAsync($"bing-2-{Guid.NewGuid():N}", "en", "zh-CN", auth, provider: FreeEngineProvider.Bing);
-            Equal("必应译文", r2.Result.TranslatedText, "second Bing call succeeds");
-            Equal(1, Volatile.Read(ref pageGets), "cached IG/IID/token reused without re-scraping");
-            Equal(2, Volatile.Read(ref apiPosts), "second POST executed");
-
-            // 3. 401 invalidates cache, refreshes token ONCE, and retries POST -> succeeds!
-            return401OnNextPost = true;
-            var r3 = await FreeTranslateService.TranslateAsync($"bing-3-{Guid.NewGuid():N}", "en", "zh-CN", auth, provider: FreeEngineProvider.Bing);
-            Equal("必应译文", r3.Result.TranslatedText, "401 triggers single refresh and succeeds");
-            Equal(2, Volatile.Read(ref pageGets), "token refreshed once on 401");
-            Equal(4, Volatile.Read(ref apiPosts), "POST retried once with fresh token");
+            refuse = true;
+            var rejected = await CaptureAsync<FreeTranslateException>(() =>
+                FreeTranslateService.TranslateAsync(text, "en", "zh-CN", auth, provider: FreeEngineProvider.Bing));
+            Equal(FreeTranslateFailureKind.Unauthorized, rejected.Kind);
+            Equal(2, requests.Count, "a rejection must not retry or resend the text");
+            Equal("?to=zh-Hans&from=en", requests[1].Query);
         }
         finally
         {
@@ -455,7 +489,7 @@ internal static partial class Program
         FreeTranslateService.ResetQuotaForTest();
 
         // Privacy disclosure check: all 4 providers explicitly disclosed
-        foreach (var host in new[] { "translate.googleapis.com", "cn.bing.com", "dict.youdao.com", "api.mymemory.translated.net" })
+        foreach (var host in new[] { "translate.googleapis.com", "edge.microsoft.com", "dict.youdao.com", "api.mymemory.translated.net" })
         {
             True(OutboundPolicy.FreeEngineDestination.Contains(host, StringComparison.Ordinal),
                 $"OutboundPolicy.FreeEngineDestination must disclose {host}");
@@ -470,21 +504,11 @@ internal static partial class Program
         {
             var host = request.RequestUri?.Host ?? string.Empty;
             contactedHosts.Add(host);
-            if (host == "cn.bing.com")
+            if (host == "edge.microsoft.com")
             {
                 if (failBing)
                 {
                     throw new HttpRequestException("bing blocked");
-                }
-                if (request.RequestUri!.AbsolutePath.Contains("translator", StringComparison.Ordinal) &&
-                    !request.RequestUri.AbsolutePath.Contains("ttranslatev3", StringComparison.Ordinal))
-                {
-                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-                    {
-                        Content = new StringContent(
-                            "var IG:\"AUTOIG\",IID:\"translator.5024\";var params_AbusePreventionHelper=[12345,\"autotok\",3600];",
-                            Encoding.UTF8, "text/html"),
-                    });
                 }
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
                 {
@@ -513,9 +537,23 @@ internal static partial class Program
 
         try
         {
-            // 1. Short word selects Youdao
+            // 1. Short word selects Youdao; CJK sentences must NOT select Youdao dictionary
             Equal(FreeEngineProvider.Youdao, FreeTranslateService.SelectAutoProvider("apple", "en", "zh-CN"),
                 "short EN->ZH word selects Youdao");
+            Equal(FreeEngineProvider.Youdao, FreeTranslateService.SelectAutoProvider("热更新", "auto", "en"),
+                "short ZH word (<= 6 chars) still selects Youdao");
+            True(!FreeTranslateService.IsYoudaoShortLookup("把修复后的文件复制并覆盖到软件的安", "auto", "en"),
+                "17-char Chinese sentence without spaces must NOT be classified as a Youdao short lookup");
+            Equal(FreeEngineProvider.Google,
+                FreeTranslateService.SelectAutoProvider("把修复后的文件复制并覆盖到软件的安", "auto", "en"),
+                "Chinese sentence selects Google rather than Youdao dictionary");
+            Equal(FreeEngineProvider.MyMemory,
+                FreeTranslateService.SelectAutoProvider(
+                    "把修复后的文件复制并覆盖到软件的安",
+                    "auto",
+                    "en",
+                    excludedProviders: [FreeEngineProvider.Google]),
+                "Auto avoids duplicating Google when Google is already in the comparison batch");
             // 2. Unverified anonymous Bing must not receive a first Auto sentence.
             Equal(FreeEngineProvider.Google,
                 FreeTranslateService.SelectAutoProvider("This is a complete sentence that needs full translation.", "en", "zh-CN"),
@@ -533,7 +571,7 @@ internal static partial class Program
                 FreeTranslateService.TranslateAsync(
                     $"This is a complete sentence {Guid.NewGuid():N}.", "en", "zh-CN", auth, provider: FreeEngineProvider.Auto));
             Equal(FreeTranslateFailureKind.NetworkOrTimeout, failed.Kind);
-            True(contactedHosts.All(h => h == "cn.bing.com"),
+            True(contactedHosts.All(h => h == "edge.microsoft.com"),
                 "Auto must NEVER silently re-send the same failed text to another provider");
 
             // Next sentence request skips cooled-down Bing and picks Google!
@@ -612,7 +650,7 @@ internal static partial class Program
         True(customHandler.Proxy!.IsBypassed(new Uri("http://localhost:11434/v1/models")), "localhost bypassed");
         True(customHandler.Proxy.IsBypassed(new Uri("http://192.168.1.50:8080/v1")), "LAN IP bypassed");
         True(customHandler.Proxy.IsBypassed(new Uri("https://dict.youdao.com/jsonapi?q=hi")), "Youdao bypassed");
-        True(customHandler.Proxy.IsBypassed(new Uri("https://cn.bing.com/ttranslatev3")), "Bing CN bypassed");
+        True(!customHandler.Proxy.IsBypassed(new Uri("https://edge.microsoft.com/translate/translatetext")), "Edge follows the configured proxy");
         True(customHandler.Proxy.IsBypassed(new Uri("https://api.deepseek.com/v1/chat/completions")), "DeepSeek bypassed");
         True(customHandler.Proxy.IsBypassed(new Uri("https://open.bigmodel.cn/api/paas/v4/chat/completions")), "Zhipu bypassed");
         True(customHandler.Proxy.IsBypassed(new Uri("https://api.siliconflow.cn/v1/chat/completions")), "SiliconFlow bypassed");
@@ -625,6 +663,84 @@ internal static partial class Program
         using var noBypassHandler = ProxyHttpClientFactory.CreateHandler(noDomesticBypass, TimeSpan.FromSeconds(2.5));
         Equal(false, noBypassHandler.Proxy!.IsBypassed(new Uri("https://dict.youdao.com/jsonapi?q=hi")),
             "disabling domestic bypass routes Youdao through custom proxy");
+
+        True(ProxyHttpClientFactory.IsLocalHost("::ffff:127.0.0.1"),
+            "IPv4-mapped loopback must classify as local");
+        True(ProxyHttpClientFactory.IsLoopbackHost("::ffff:127.0.0.1"),
+            "IPv4-mapped loopback must classify as loopback");
+        Equal(false, ProxyHttpClientFactory.TryParseProxyUri("socks4://127.0.0.1:1080", out _),
+            "socks4 is rejected to match Rust proxy contract");
+
+        var authProxy = new ProxyConfig(NetworkProxyMode.Custom, "socks5://alice:s3cr3tPass@127.0.0.1:7897", true, true);
+        using var authHandler = ProxyHttpClientFactory.CreateHandler(authProxy, TimeSpan.FromSeconds(2.5));
+        var cred = authHandler.Proxy?.Credentials?.GetCredential(new Uri("http://127.0.0.1:7897"), "Basic");
+        Equal("alice", cred?.UserName, "proxy username extracted into WebProxy.Credentials");
+        Equal("s3cr3tPass", cred?.Password, "proxy password extracted into WebProxy.Credentials");
+        True(!SecretRedactor.Redact("socks5://alice:s3cr3tPass@127.0.0.1:7897").Contains("s3cr3tPass"),
+            "SecretRedactor must mask socks5 URL credentials");
+
+        var proxySettingsPath = Path.Combine(StoragePaths.RootOverride!, "proxy-cred-test.json");
+        ShellSettingsStore.Save(
+            ShellSettings.Default with
+            {
+                NetworkProxyMode = NetworkProxyMode.Custom,
+                CustomProxyUrl = "http://bob:mySecretProxy99@127.0.0.1:8888",
+            },
+            proxySettingsPath);
+        var rawJson = File.ReadAllText(proxySettingsPath);
+        True(!rawJson.Contains("mySecretProxy99", StringComparison.Ordinal),
+            "persisted shell settings must not contain plaintext proxy password");
+        var reloadedProxy = ShellSettingsStore.Load(proxySettingsPath);
+        Equal("http://bob:mySecretProxy99@127.0.0.1:8888", reloadedProxy.CustomProxyUrl,
+            "proxy URL credentials rehydrate from CredentialStore");
+
+        // Special characters in percent-encoded proxy passwords must survive Save/Load round-trip.
+        ShellSettingsStore.Save(
+            ShellSettings.Default with
+            {
+                NetworkProxyMode = NetworkProxyMode.Custom,
+                CustomProxyUrl = "http://bob:p%40ss%231@127.0.0.1:8888",
+            },
+            proxySettingsPath);
+        var specialJson = File.ReadAllText(proxySettingsPath);
+        True(!specialJson.Contains("p%40ss%231", StringComparison.Ordinal) &&
+             !specialJson.Contains("p@ss#1", StringComparison.Ordinal),
+            "persisted shell settings must never retain encoded or decoded password");
+        var specialReloaded = ShellSettingsStore.Load(proxySettingsPath);
+        Equal("http://bob:p%40ss%231@127.0.0.1:8888", specialReloaded.CustomProxyUrl,
+            "percent-encoded proxy credentials rehydrate without corruption");
+        var specialProxy = ProxyHttpClientFactory.CreateWebProxy(
+            new ProxyConfig(NetworkProxyMode.Custom, specialReloaded.CustomProxyUrl, true, false));
+        var specialCred = specialProxy?.Credentials?.GetCredential(new Uri("https://api.openai.com"), "Basic");
+        Equal("p@ss#1", specialCred?.Password, "rehydrated WebProxy decodes reserved characters once");
+
+        // Invalid proxy URLs must also scrub any authority credentials before saving.
+        ShellSettingsStore.Save(
+            ShellSettings.Default with
+            {
+                NetworkProxyMode = NetworkProxyMode.Custom,
+                CustomProxyUrl = "http://bob:invalidLeak99@127.0.0.1:8888/bad-path",
+            },
+            proxySettingsPath);
+        True(!File.ReadAllText(proxySettingsPath).Contains("invalidLeak99", StringComparison.Ordinal),
+            "invalid proxy URL must still strip credentials before saving");
+
+        // System proxy handler must always wrap DefaultProxy for unconditional loopback bypass.
+        using (var sysHandler = ProxyHttpClientFactory.CreateHandler(
+            new ProxyConfig(NetworkProxyMode.System, null, BypassLocal: false, BypassDomesticRoutes: false),
+            TimeSpan.FromSeconds(5)))
+        {
+            True(sysHandler.Proxy is not null, "System mode must enforce loopback bypass proxy filter");
+        }
+
+        // CustomTranslationApi must gate HTTPS LAN endpoints on allowLanEndpoints as well as HTTP.
+        var httpsLan = new CustomTranslationApiOptions("LAN HTTPS", "https://192.168.1.50/translate",
+            "{\"q\":\"{text}\"}", "/translatedText");
+        var lanDenied = false;
+        try { CustomTranslationApi.Validate(httpsLan, allowLanEndpoints: false); }
+        catch (ArgumentException) { lanDenied = true; }
+        True(lanDenied, "HTTPS LAN endpoint must require AllowLanEndpoints");
+        CustomTranslationApi.Validate(httpsLan, allowLanEndpoints: true);
     }
 
     private static void TranslationElapsedTextAndConnectionTestRunnerFormatting()
@@ -645,10 +761,27 @@ internal static partial class Program
         using var handler = new MockLocalDiscoveryHandler();
         var discovery = await ModelCatalogService.DiscoverLocalAndFreeSourcesAsync(
             testHandler: handler,
-            envReader: name => name == "SILICONFLOW_API_KEY" ? baitSecret : null,
+            envReader: name => name is "SILICONFLOW_API_KEY" or "GEMINI_API_KEY" ? baitSecret : null,
             ompDbPath: Path.Combine(Path.GetTempPath(), $"missing-omp-{Guid.NewGuid():N}.db"));
 
         True(discovery.CuratedPresets.Count >= 6, "curated presets cover SiliconFlow/Groq/OpenRouter/Zhipu/Ollama/LM Studio");
+        var geminiEnv = discovery.EnvConfiguredSources.FirstOrDefault(s => s.Id == "gemini");
+        True(geminiEnv is not null && geminiEnv.TextEndpoint == "/v1beta/models/{model}:generateContent",
+            "auto-discovered Gemini source must write generation endpoint instead of catalog listing path");
+
+        // FreeTranslateFailureKind.NetworkOrTimeout must map to Timeout/Transport and never falsely report network disabled.
+        var freeTimeoutEx = new FreeTranslateException(FreeTranslateFailureKind.NetworkOrTimeout,
+            "公共翻译请求超过 30 秒预算，已取消；请检查网络、代理或切换线路。");
+        var classifiedFreeTimeout = TranslationCoordinator.ClassifyException(freeTimeoutEx);
+        Equal(TranslationErrorKind.Timeout, classifiedFreeTimeout.Kind);
+        Equal("模型响应超时", TranslationPanelWindow.FriendlyError(classifiedFreeTimeout.Message, classifiedFreeTimeout.Kind));
+
+        var freeNetEx = new FreeTranslateException(FreeTranslateFailureKind.NetworkOrTimeout,
+            "免费翻译服务暂时无法访问（连接、代理、DNS 或超时）；请检查本机网络后重试。");
+        var classifiedFreeNet = TranslationCoordinator.ClassifyException(freeNetEx);
+        Equal(TranslationErrorKind.Transport, classifiedFreeNet.Kind);
+        Equal("这次没有翻译成功", TranslationPanelWindow.FriendlyError(classifiedFreeNet.Message, classifiedFreeNet.Kind));
+        Equal("模型响应超时", TranslationPanelWindow.FriendlyError("请求超时，请检查本机网络"));
         var ollama = discovery.LocalRuntimes.First(r => r.Id == "ollama");
         Equal(true, ollama.IsReachable, "mock Ollama detected");
         Equal(2, ollama.DiscoveredModels.Count, "Ollama models parsed");

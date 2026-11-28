@@ -11,7 +11,7 @@ namespace PopGlot.Windows;
 
 public partial class QuickSearchWindow : Window
 {
-    public const double CompactWindowWidth = 430.0;
+    public const double CompactWindowWidth = 520.0;
     public const double CompactWindowMaxHeight = 380.0;
     public const double ExpandedMinWidth = 480.0;
     public const double ExpandedMaxWidth = 1200.0;
@@ -43,9 +43,16 @@ public partial class QuickSearchWindow : Window
     {
         Interval = TimeSpan.FromMilliseconds(250),
     };
-    private readonly DispatcherTimer _breathingDotTimer = new()
+    // Breathing "working" dot: a composition-driven DoubleAnimation (no UI-thread
+    // timer ticking every 140 ms while the stream runs).
+    private readonly System.Windows.Media.Animation.DoubleAnimation _breathingAnimation = new()
     {
-        Interval = TimeSpan.FromMilliseconds(140),
+        From = 1.0,
+        To = 0.36,
+        Duration = TimeSpan.FromMilliseconds(420),
+        AutoReverse = true,
+        RepeatBehavior = System.Windows.Media.Animation.RepeatBehavior.Forever,
+        EasingFunction = new System.Windows.Media.Animation.SineEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseInOut },
     };
     // Only injected test stores need polling. Production uses the persistence event,
     // avoiding ten settings-file reads per second while the window is idle.
@@ -53,9 +60,27 @@ public partial class QuickSearchWindow : Window
     {
         Interval = TimeSpan.FromMilliseconds(100),
     };
-    private sealed record LiveSettingsKey(bool Enabled, int DelayMs, LiveTranslateScope Scope,
-        FreeEngineConsent Consent, FreeEngineProvider Provider, bool IsFreeRoute, bool OutboundAllowed);
+    private readonly record struct LiveRouteInfo(
+        bool IsFreeRoute,
+        bool IsBuiltInFree,
+        bool IsCustomApi,
+        bool IsLocalLoopback,
+        bool NetworkAllowed);
+
+    private sealed record LiveSettingsKey(
+        bool Enabled,
+        int DelayMs,
+        LiveTranslateScope Scope,
+        FreeEngineConsent Consent,
+        FreeEngineProvider Provider,
+        bool IsFreeRoute,
+        bool IsBuiltInFree,
+        bool IsCustomApi,
+        bool IsLocalLoopback,
+        bool NetworkAllowed);
     private LiveSettingsKey? _liveSettingsKey;
+    private bool _syncingLanguagePickers;
+    private int _openDropDowns;
     private bool _liveQueryPending;
     private long _liveQueryDueMs;
     private CancellationTokenSource? _cts;
@@ -75,7 +100,6 @@ public partial class QuickSearchWindow : Window
     private string? _lastLiveQuery;
     private long _lastStreamRenderTicks;
     private long _lastClampTicks;
-    private int _breathingStep;
     private DateTime _lastWarmupUtc = DateTime.MinValue;
     internal Func<bool>? IsFreeRouteResolverForTest { get; set; }
     internal ModifierKeys? ModifiersOverrideForTest { get; set; }
@@ -229,6 +253,13 @@ public partial class QuickSearchWindow : Window
         _shellSettingsLoader = shellSettingsLoader;
         _shellSettingsSaver = shellSettingsSaver;
         InitializeComponent();
+        ApplyCompactThemeTokens();
+        SourceLangCombo.ItemsSource = LanguageCatalog.Sources;
+        TargetLangCombo.ItemsSource = LanguageCatalog.Targets;
+        SourceLangCombo.DropDownOpened += (_, _) => _openDropDowns++;
+        SourceLangCombo.DropDownClosed += (_, _) => _openDropDowns = Math.Max(0, _openDropDowns - 1);
+        TargetLangCombo.DropDownOpened += (_, _) => _openDropDowns++;
+        TargetLangCombo.DropDownClosed += (_, _) => _openDropDowns = Math.Max(0, _openDropDowns - 1);
         InterfaceKeys.RefreshHints(this);
         PreviewKeyDown += Window_PreviewShortcutKeyDown;
         _debounceTimer.Tick += DebounceTimer_Tick;
@@ -236,7 +267,6 @@ public partial class QuickSearchWindow : Window
         _streamFlushTimer.Tick += StreamFlushTimer_Tick;
         _clampThrottleTimer.Tick += ClampThrottleTimer_Tick;
         _expandedSizeSaveTimer.Tick += ExpandedSizeSaveTimer_Tick;
-        _breathingDotTimer.Tick += BreathingDotTimer_Tick;
         CoreBridge.LanguagePairChanged += OnLanguagePairChanged;
         // E3: the sampler must register BEFORE the Ui composition tracker —
         // it reads IsComposing, which the tracker resets on Escape during
@@ -259,11 +289,20 @@ public partial class QuickSearchWindow : Window
         {
             if (Dispatcher.CheckAccess())
             {
+                ApplyCompactThemeTokens();
                 ThemeService.ApplyWindowChrome(this);
+                RefreshHeaderEngineBadge();
+                OnWebUiThemeChanged();
             }
             else
             {
-                _ = Dispatcher.BeginInvoke(() => ThemeService.ApplyWindowChrome(this));
+                _ = Dispatcher.BeginInvoke(() =>
+                {
+                    ApplyCompactThemeTokens();
+                    ThemeService.ApplyWindowChrome(this);
+                    RefreshHeaderEngineBadge();
+                    OnWebUiThemeChanged();
+                });
             }
         };
         ThemeService.ApplyWindowChrome(this);
@@ -279,11 +318,13 @@ public partial class QuickSearchWindow : Window
             SyncUiWithState();
             UpdateEmptyStateVisuals();
             UpdateStatusDot();
+            OnWebUiLoaded();
         };
         // The window hides instead of closing; on every re-show the engine
         // (and therefore style support) may have changed.
         IsVisibleChanged += (_, _) =>
         {
+            OnWebUiVisibilityChanged(IsVisible);
             if (IsVisible)
             {
                 _liveSettingsKey = ReadLiveSettingsKey();
@@ -335,6 +376,11 @@ public partial class QuickSearchWindow : Window
     internal void FocusSearchBox()
     {
         if (_isClosed || SearchBox is null) return;
+        if (IsWebUiActive)
+        {
+            OnWebUiFocusRequested();
+            return;
+        }
         FocusManager.SetFocusedElement(this, SearchBox);
         SearchBox.Focus();
         Keyboard.Focus(SearchBox);
@@ -374,14 +420,17 @@ public partial class QuickSearchWindow : Window
             // trigger work-area clamps computed from the stale scale.
             return;
         }
-        if (e.Property == HeightProperty && IsLoaded && e.NewValue is double newHeight && double.IsFinite(newHeight))
+        if (e.Property == HeightProperty && IsLoaded && !_suppressWebUiHeightAdjust && e.NewValue is double newHeight && double.IsFinite(newHeight))
         {
             if (Math.Abs(newHeight - ActualHeight) > 0.5)
             {
                 if (SizeToContent == SizeToContent.Height)
                 {
                     SizeToContent = SizeToContent.Manual;
-                    UpdateExpandedEmptyGuideVisibility();
+                    if (!IsWebUiActive)
+                    {
+                        UpdateExpandedEmptyGuideVisibility();
+                    }
                 }
                 UpdateLayout();
                 ClampToWorkArea();
@@ -646,17 +695,91 @@ public partial class QuickSearchWindow : Window
     {
         var shell = LoadShellSettings();
         var core = TryGetCoreSettingsSafely();
-        return new LiveSettingsKey(shell.LiveTranslateEnabled,
+        var routeInfo = ResolveLiveRouteInfo(core, shell);
+        return new LiveSettingsKey(
+            shell.LiveTranslateEnabled,
             ShellSettings.NormalizeLiveTranslateDelayMs(shell.LiveTranslateDelayMs),
-            shell.LiveTranslateScope, shell.FreeEngineConsent, shell.FreeEngineProvider,
-            ResolveIsActiveRouteFree(core) && shell.FreeEngineProvider != FreeEngineProvider.Custom,
-            IsFreeRouteOutboundAllowed(shell, core));
+            shell.LiveTranslateScope,
+            shell.FreeEngineConsent,
+            shell.FreeEngineProvider,
+            routeInfo.IsFreeRoute,
+            routeInfo.IsBuiltInFree,
+            routeInfo.IsCustomApi,
+            routeInfo.IsLocalLoopback,
+            routeInfo.NetworkAllowed);
     }
 
-    private static bool AllowsLiveQuery(LiveSettingsKey key) => key.Enabled &&
+    private static bool AllowsLiveQuery(LiveSettingsKey key) =>
+        key.Enabled &&
         RuntimeGate.NewWorkAllowed &&
-        (key.Scope != LiveTranslateScope.FreeEngineOnly || key.IsFreeRoute) &&
-        (!key.IsFreeRoute || key.OutboundAllowed);
+        key.NetworkAllowed &&
+        (key.Scope == LiveTranslateScope.AllEngines ||
+         key.IsBuiltInFree ||
+         key.IsCustomApi ||
+         key.IsLocalLoopback);
+
+    private LiveRouteInfo ResolveLiveRouteInfo(ProviderSettings? coreSettings, ShellSettings shell)
+    {
+        if (IsFreeRouteResolverForTest is not null)
+        {
+            var free = IsFreeRouteResolverForTest();
+            var custom = free && shell.FreeEngineProvider == FreeEngineProvider.Custom;
+            var builtIn = free && !custom;
+            var loopback = custom && IsCustomApiLoopback();
+            var coreOnline = coreSettings is null || (!coreSettings.SafeDevMode && coreSettings.NetworkEnabled);
+            var allowed = loopback ||
+                (coreOnline &&
+                 (!builtIn || shell.FreeEngineConsent != FreeEngineConsent.Denied));
+            return new LiveRouteInfo(free, builtIn, custom, loopback, allowed);
+        }
+
+        try
+        {
+            var effectiveCore = coreSettings ?? new ProviderSettings(
+                1, ProviderType.OpenAiCompatible, string.Empty, "/chat/completions", "/chat/completions",
+                string.Empty, string.Empty, new Dictionary<string, string>(), "2023-06-01",
+                true, false, true, TranslationMode.Auto, false, false, false, false, false,
+                LanguageCatalog.Auto, "zh-CN", true, true);
+
+            var (textRoute, _) = ProfileManager.ResolveRoutes();
+            var textApiKey = textRoute is null || textRoute.Profile.ExecutionFacts.IsManagedExecution
+                ? null
+                : (CredentialStore.HasApiKey(textRoute.CredentialTarget) ? TextRouteMenu.KeyPresent : null);
+            var textRuntimeSettings = textRoute?.Profile.ToProviderSettings(effectiveCore);
+            var capability = TranslationCoordinator.ResolveTextRouteCapability(
+                textRuntimeSettings, textApiKey, effectiveCore, textRoute?.Profile);
+
+            var isFree = !capability.HasConfiguredProvider && !capability.ConfiguredButUnsupported;
+            var isCustomApi = isFree && shell.FreeEngineProvider == FreeEngineProvider.Custom;
+            var isBuiltInFree = isFree && !isCustomApi;
+            var isLocalLoopback =
+                (capability.HasConfiguredProvider && !capability.ConfiguredButUnsupported && capability.IsLocal) ||
+                (isCustomApi && IsCustomApiLoopback());
+            var coreOnline = coreSettings is null || (!coreSettings.SafeDevMode && coreSettings.NetworkEnabled);
+            var networkAllowed = isLocalLoopback ||
+                (coreOnline &&
+                 (!isBuiltInFree || shell.FreeEngineConsent != FreeEngineConsent.Denied));
+
+            return new LiveRouteInfo(isFree, isBuiltInFree, isCustomApi, isLocalLoopback, networkAllowed);
+        }
+        catch
+        {
+            return new LiveRouteInfo(false, false, false, false, false);
+        }
+    }
+
+    private static bool IsCustomApiLoopback()
+    {
+        try
+        {
+            var active = CustomTranslationApi.LoadActive();
+            return QuickSearchLivePolicy.IsEndpointLoopback(active?.Endpoint);
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
     private void ScheduleLiveQuery(LiveSettingsKey key)
     {
@@ -683,6 +806,7 @@ public partial class QuickSearchWindow : Window
         if (key == _liveSettingsKey) return;
         _liveSettingsKey = key;
         StopPendingLiveQuery();
+        UpdateAiLivePromptVisibility();
         if (_currentResultAutoTriggered && _cts is { IsCancellationRequested: false })
         {
             CancelRunningRequest();
@@ -711,12 +835,21 @@ public partial class QuickSearchWindow : Window
         LiveSettingsTimer_Tick(sender, e);
         if (!_liveQueryPending) return;
         // A previously queued Tick cannot submit a newer edit before its delay.
-        if (Environment.TickCount64 - _liveQueryDueMs < 0) return;
+        var remainingMs = _liveQueryDueMs - Environment.TickCount64;
+        if (remainingMs > 0)
+        {
+            _debounceTimer.Stop();
+            _debounceTimer.Interval = TimeSpan.FromMilliseconds(Math.Max(15, remainingMs));
+            _debounceTimer.Start();
+            return;
+        }
         _debounceTimer.Stop();
         if (Ui.GetIsComposing(SearchBox))
         {
             // Reschedule while IME is actively composing; when composition finishes,
             // either the next TextChanged or this rescheduled tick picks up the final text.
+            var delayMs = ShellSettings.NormalizeLiveTranslateDelayMs(LoadShellSettings().LiveTranslateDelayMs);
+            _debounceTimer.Interval = TimeSpan.FromMilliseconds(delayMs);
             _debounceTimer.Start();
             return;
         }
@@ -766,9 +899,10 @@ public partial class QuickSearchWindow : Window
         }
 
         var coreSettings = TryGetCoreSettingsSafely();
-        var isFreeRoute = ResolveIsActiveRouteFree(coreSettings);
-        if (shell.LiveTranslateScope == LiveTranslateScope.FreeEngineOnly &&
-            (!isFreeRoute || shell.FreeEngineProvider == FreeEngineProvider.Custom))
+        var routeInfo = ResolveLiveRouteInfo(coreSettings, shell);
+        if (!routeInfo.NetworkAllowed ||
+            (!routeInfo.IsBuiltInFree && !routeInfo.IsCustomApi && !routeInfo.IsLocalLoopback &&
+             shell.LiveTranslateScope == LiveTranslateScope.FreeEngineOnly))
         {
             _lastLiveQuery = null;
             if (trimmed != _state.CurrentQuery)
@@ -779,21 +913,10 @@ public partial class QuickSearchWindow : Window
             return;
         }
 
-        if (isFreeRoute)
+        if (routeInfo.IsBuiltInFree)
         {
-            if (!IsFreeRouteOutboundAllowed(shell, coreSettings))
-            {
-                _lastLiveQuery = null;
-                if (trimmed != _state.CurrentQuery)
-                {
-                    _state.OnQueryTextChanged(text);
-                    SyncUiWithState();
-                }
-                return;
-            }
-
-            var sourceLang = coreSettings?.SourceLanguage ?? LanguageCatalog.Auto;
-            var targetLang = coreSettings?.TargetLanguage ?? "zh-CN";
+            var sourceLang = _sessionSourceLanguage ?? coreSettings?.SourceLanguage ?? LanguageCatalog.Auto;
+            var targetLang = _sessionTargetLanguage ?? coreSettings?.TargetLanguage ?? "zh-CN";
             if (LanguageCatalog.Normalize(sourceLang) == LanguageCatalog.Auto)
             {
                 targetLang = LanguageCatalog.ResolveAutoTarget(trimmed, targetLang);
@@ -819,11 +942,11 @@ public partial class QuickSearchWindow : Window
         _ = ExecuteTranslateAsync(autoTriggered: true);
     }
 
-    private static ProviderSettings? TryGetCoreSettingsSafely()
+    private ProviderSettings? TryGetCoreSettingsSafely()
     {
         try
         {
-            return CoreBridge.GetSettings();
+            return _coordinator is not null ? _coordinator.GetCurrentSettings() : CoreBridge.GetSettings();
         }
         catch
         {
@@ -1018,9 +1141,9 @@ public partial class QuickSearchWindow : Window
 
         try
         {
-            var settings = CoreBridge.GetSettings();
-            var sourceLang = settings.SourceLanguage ?? LanguageCatalog.Auto;
-            var targetLang = settings.TargetLanguage ?? "zh-CN";
+            var settings = TryGetCoreSettingsSafely();
+            var sourceLang = _sessionSourceLanguage ?? settings?.SourceLanguage ?? LanguageCatalog.Auto;
+            var targetLang = _sessionTargetLanguage ?? settings?.TargetLanguage ?? "zh-CN";
             if (LanguageCatalog.Normalize(sourceLang) == LanguageCatalog.Auto)
             {
                 targetLang = LanguageCatalog.ResolveAutoTarget(text, targetLang);
@@ -1028,6 +1151,12 @@ public partial class QuickSearchWindow : Window
             _sessionSourceLanguage = sourceLang;
             _sessionTargetLanguage = targetLang;
             RefreshLangBadge();
+
+            if (!ResolveIsActiveRouteFree(settings))
+            {
+                _state.DictionaryHint = DictionaryLookupFormatter.BuildDictionaryPreferenceNote(text, targetLang);
+                _state.GlossaryHint = GlossaryStore.BuildPromptInstructionForSource(text);
+            }
 
             var configVersion = ProfileManager.Revision;
             var styleIdentity = TranslationStyleMenu.ActiveIdentity();
@@ -1095,17 +1224,24 @@ public partial class QuickSearchWindow : Window
                 _richRenderFailed = false;
                 if (_state.IsRichBoxVisible && !string.IsNullOrWhiteSpace(_state.FinalRenderedText))
                 {
-                    try
+                    if (IsWebUiActive)
                     {
-                        MarkdownPresenter.RenderToFlowDocument(
-                            ResultRichBox.Document,
-                            _state.FinalRenderedText,
-                            Application.Current?.Resources ?? Resources,
-                            resultActionsEnabled: _state.CanCopy);
+                        ResultRichBox.Document.Blocks.Clear();
                     }
-                    catch
+                    else
                     {
-                        _richRenderFailed = true;
+                        try
+                        {
+                            MarkdownPresenter.RenderToFlowDocument(
+                                ResultRichBox.Document,
+                                _state.FinalRenderedText,
+                                Application.Current?.Resources ?? Resources,
+                                resultActionsEnabled: _state.CanCopy);
+                        }
+                        catch
+                        {
+                            _richRenderFailed = true;
+                        }
                     }
                 }
                 SyncUiWithState();
@@ -1157,6 +1293,8 @@ public partial class QuickSearchWindow : Window
         if (_isClosed) return;
 
         if (_windowMode == QuickSearchWindowMode.Compact &&
+            !IsWebUiActive &&
+            !_suppressWebUiHeightAdjust &&
             !_state.IsStreamLayerVisible &&
             SizeToContent != SizeToContent.Height)
         {
@@ -1173,6 +1311,7 @@ public partial class QuickSearchWindow : Window
             ResultStreamBox.Visibility = _state.IsStreamLayerVisible ? Visibility.Visible : Visibility.Collapsed;
             if (_state.IsStreamLayerVisible)
             {
+                DictionaryEntryPanel.Visibility = Visibility.Collapsed;
                 // Stick-to-bottom: follow the stream only while the reader sits at
                 // the bottom, so scrolling up to re-read is never overridden.
                 var stickToBottom = Ui.IsScrolledToBottom(ResultScroll);
@@ -1195,7 +1334,37 @@ public partial class QuickSearchWindow : Window
             }
 
             var usePlainFinal = _state.IsRichBoxVisible && _richRenderFailed;
-            ResultRichBox.Visibility = _state.IsRichBoxVisible && !usePlainFinal ? Visibility.Visible : Visibility.Collapsed;
+            if (_state.IsRichBoxVisible && !usePlainFinal)
+            {
+                if (TryRenderStructuredDictionaryEntry(_state.CurrentQuery, _state.FinalRenderedText, _state.Phonetic))
+                {
+                    DictionaryEntryPanel.Visibility = Visibility.Visible;
+                    ResultRichBox.Visibility = Visibility.Collapsed;
+                    if (QueryTitleText is not null)
+                    {
+                        QueryTitleText.Text = _state.CurrentQuery;
+                        QueryTitleText.Visibility = Visibility.Visible;
+                    }
+                }
+                else
+                {
+                    DictionaryEntryPanel.Visibility = Visibility.Collapsed;
+                    ResultRichBox.Visibility = Visibility.Visible;
+                    if (QueryTitleText is not null)
+                    {
+                        QueryTitleText.Visibility = Visibility.Collapsed;
+                    }
+                }
+            }
+            else
+            {
+                DictionaryEntryPanel.Visibility = Visibility.Collapsed;
+                ResultRichBox.Visibility = Visibility.Collapsed;
+                if (QueryTitleText is not null)
+                {
+                    QueryTitleText.Visibility = Visibility.Collapsed;
+                }
+            }
             if (usePlainFinal)
             {
                 ResultStreamBox.Text = _state.FinalRenderedText;
@@ -1285,7 +1454,7 @@ public partial class QuickSearchWindow : Window
         }
         else
         {
-            FooterStatus.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
+            FooterStatus.SetResourceReference(TextBlock.ForegroundProperty, "CpFgDimBrush");
         }
 
         if (_state.IsIncompleteBadgeVisible)
@@ -1305,6 +1474,7 @@ public partial class QuickSearchWindow : Window
             PhoneticLabel.Visibility = Visibility.Collapsed;
         }
 
+        UpdateDictionaryModeBadge();
         UpdateExplanationVisibility();
 
         // T9.30：Partial 带错误时也显示错误卡（含「打开设置」恢复入口），
@@ -1314,7 +1484,7 @@ public partial class QuickSearchWindow : Window
             !string.IsNullOrWhiteSpace(_state.ErrorMessage))
         {
             ErrorCard.Visibility = Visibility.Visible;
-            ErrorTitle.Text = TranslationPanelWindow.FriendlyError(_state.ErrorMessage);
+            ErrorTitle.Text = TranslationPanelWindow.FriendlyError(_state.ErrorMessage, _state.ErrorKind);
             ErrorDetail.Text = _state.ErrorMessage;
         }
         else
@@ -1328,6 +1498,97 @@ public partial class QuickSearchWindow : Window
         }
         UpdateEmptyStateVisuals();
         UpdateStatusDot();
+        UpdateAiLivePromptVisibility();
+        if (IsWebUiActive &&
+            _webUiStreamLayerActive &&
+            _state.IsResultVisible &&
+            !_state.IsDimmingPreviousResult &&
+            _state.IsStreamLayerVisible &&
+            _state.Stage == QuickSearchUiStage.Streaming &&
+            !string.IsNullOrEmpty(_state.AccumulatedText))
+        {
+            PushWebUiStreamDelta(_state.AccumulatedText);
+        }
+        else
+        {
+            PushWebUiSnapshot();
+        }
+    }
+
+    private void UpdateDictionaryModeBadge()
+    {
+        if (_isClosed || DictionaryModeBadge is null || DictionaryModeBadgeText is null) return;
+        var hasDict = !string.IsNullOrWhiteSpace(_state.DictionaryHint);
+        var hasGlossary = !string.IsNullOrWhiteSpace(_state.GlossaryHint);
+        if (!hasDict && !hasGlossary)
+        {
+            DictionaryModeBadge.Visibility = Visibility.Collapsed;
+            DictionaryModeBadge.ToolTip = null;
+            return;
+        }
+
+        DictionaryModeBadgeText.Text = (hasDict, hasGlossary) switch
+        {
+            (true, true) => "词典 · 术语",
+            (true, false) => "词典",
+            _ => "术语",
+        };
+        DictionaryModeBadge.ToolTip = string.Join("\n\n",
+            new[] { _state.DictionaryHint, _state.GlossaryHint }.Where(s => !string.IsNullOrWhiteSpace(s)));
+        DictionaryModeBadge.Visibility = Visibility.Visible;
+    }
+
+    private void UpdateAiLivePromptVisibility()
+    {
+        if (_isClosed || EnableAiLiveButton is null || FooterStatus is null) return;
+
+        var showPrompt = false;
+        try
+        {
+            if (RuntimeGate.NewWorkAllowed &&
+                _state.PendingNotice is null &&
+                _state.Stage == QuickSearchUiStage.Idle &&
+                !_state.IsDimmingPreviousResult)
+            {
+                var shell = LoadShellSettings();
+                var core = TryGetCoreSettingsSafely();
+                var routeInfo = ResolveLiveRouteInfo(core, shell);
+                showPrompt = shell.LiveTranslateEnabled &&
+                    shell.LiveTranslateScope == LiveTranslateScope.FreeEngineOnly &&
+                    !routeInfo.IsFreeRoute &&
+                    !routeInfo.IsLocalLoopback &&
+                    routeInfo.NetworkAllowed;
+            }
+        }
+        catch
+        {
+            showPrompt = false;
+        }
+
+        EnableAiLiveButton.Visibility = showPrompt ? Visibility.Visible : Visibility.Collapsed;
+        FooterStatus.Visibility = showPrompt ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void EnableAiLiveButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isClosed) return;
+        UpdateShellSettings(current => current with
+        {
+            LiveTranslateScope = LiveTranslateScope.AllEngines,
+            LiveTranslateDelayMs = 600,
+        });
+        var key = ReadLiveSettingsKey();
+        _liveSettingsKey = key;
+        UpdateAiLivePromptVisibility();
+        _state.PostPendingNotice("已开启 AI 边输边译（600ms 防抖）");
+        SyncUiWithState();
+        if (!string.IsNullOrWhiteSpace(SearchBox.Text) &&
+            QuickSearchLivePolicy.MeetsMinimumLength(SearchBox.Text.Trim()))
+        {
+            _lastLiveQuery = null;
+            ScheduleLiveQuery(key);
+        }
+        FocusSearchBox();
     }
 
     private void UpdateExplanationVisibility()
@@ -1360,6 +1621,7 @@ public partial class QuickSearchWindow : Window
         if (_isClosed) return;
         _isCompactExplanationExpanded = !_isCompactExplanationExpanded;
         UpdateExplanationVisibility();
+        PushWebUiSnapshot();
     }
 
     private async void SearchEnterKeycap_Click(object sender, RoutedEventArgs e)
@@ -1403,9 +1665,12 @@ public partial class QuickSearchWindow : Window
     private void UpdateExpandedEmptyGuideVisibility()
     {
         if (_isClosed || ExpandedEmptyGuide is null) return;
-        ExpandedEmptyGuide.Visibility = _windowMode == QuickSearchWindowMode.Expanded || SizeToContent == SizeToContent.Manual
-            ? Visibility.Visible
-            : Visibility.Collapsed;
+        var visible = _windowMode == QuickSearchWindowMode.Expanded || SizeToContent == SizeToContent.Manual;
+        ExpandedEmptyGuide.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        if (visible)
+        {
+            RefreshRecentChips();
+        }
     }
 
     private void UpdateStatusDot()
@@ -1429,40 +1694,24 @@ public partial class QuickSearchWindow : Window
             _state.Stage is QuickSearchUiStage.Streaming or QuickSearchUiStage.Finalizing;
         if (shouldBreathe)
         {
-            if (!_breathingDotTimer.IsEnabled)
+            if (!_breathing)
             {
-                _breathingStep = 0;
-                _breathingDotTimer.Start();
+                _breathing = true;
+                StatusDot.BeginAnimation(UIElement.OpacityProperty, _breathingAnimation);
             }
         }
         else
         {
-            if (_breathingDotTimer.IsEnabled)
+            if (_breathing)
             {
-                _breathingDotTimer.Stop();
+                _breathing = false;
+                StatusDot.BeginAnimation(UIElement.OpacityProperty, null);
             }
             StatusDot.Opacity = 1.0;
         }
     }
 
-    private void BreathingDotTimer_Tick(object? sender, EventArgs e)
-    {
-        if (_isClosed || StatusDot is null)
-        {
-            _breathingDotTimer.Stop();
-            return;
-        }
-        _breathingStep = (_breathingStep + 1) % 6;
-        StatusDot.Opacity = _breathingStep switch
-        {
-            0 => 1.0,
-            1 => 0.78,
-            2 => 0.52,
-            3 => 0.36,
-            4 => 0.52,
-            _ => 0.78,
-        };
-    }
+    private bool _breathing;
 
     // ================= Compact vs Expanded Mode, Pin & Warmup =================
 
@@ -1497,6 +1746,14 @@ public partial class QuickSearchWindow : Window
 
     private void ModeToggle_Click(object sender, RoutedEventArgs e) => ToggleWindowMode();
 
+    private void SetCompactWindowWidth(double width)
+    {
+        // Both limits keep a delayed WM_SIZE from restoring the previous shell width.
+        MaxWidth = width;
+        MinWidth = width;
+        Width = width;
+    }
+
     private void ApplyWindowModeLayout(bool isInitial)
     {
         if (_isClosed) return;
@@ -1506,24 +1763,31 @@ public partial class QuickSearchWindow : Window
             if (_windowMode == QuickSearchWindowMode.Compact)
             {
                 ResizeMode = ResizeMode.NoResize;
-                MinWidth = CompactWindowWidth;
-                MaxWidth = CompactWindowWidth;
-                Width = CompactWindowWidth;
+                SetCompactWindowWidth(IsWebUiActive ? WebUiCompactWidth : CompactWindowWidth);
                 MinHeight = 52.0;
                 MaxHeight = CompactWindowMaxHeight;
                 SizeToContent = SizeToContent.Height;
                 ClearValue(HeightProperty);
 
-                SearchBox.MaxHeight = 40.0;
+                SearchBox.MaxHeight = 28.0;
+                SearchBox.FontSize = 14.5;
                 SearchEnterKeycap.Visibility = Visibility.Visible;
+                CompactLangPillButton.Visibility = Visibility.Visible;
+                LanguagePickerPanel.Visibility = Visibility.Collapsed;
                 StyleSelectorButton.Visibility = Visibility.Collapsed;
                 SettingsButton.Visibility = Visibility.Collapsed;
                 OpenInMainButton.Visibility = Visibility.Collapsed;
                 CopySourceButton.Visibility = Visibility.Collapsed;
+                SourceLangCombo.MinWidth = 84.0;
+                TargetLangCombo.MinWidth = 84.0;
+                SourceLangCombo.MaxWidth = 132.0;
+                TargetLangCombo.MaxWidth = 132.0;
+                SourceLangCombo.FontSize = 11.5;
+                TargetLangCombo.FontSize = 11.5;
 
-                HeaderBar.Padding = new Thickness(12, 8, 10, 8);
-                ResultContainer.Padding = new Thickness(10, 8, 10, 8);
-                FooterBar.Padding = new Thickness(12, 5, 12, 5);
+                HeaderBar.Padding = new Thickness(10, 0, 10, 0);
+                ResultContainer.Padding = new Thickness(14, 12, 14, 12);
+                FooterBar.Padding = new Thickness(10, 4, 10, 4);
                 RouteLatencyText.MaxWidth = 132.0;
                 RouteSelectorButton.MaxWidth = 108.0;
 
@@ -1550,15 +1814,24 @@ public partial class QuickSearchWindow : Window
                 Height = targetHeight;
 
                 SearchBox.MaxHeight = 140.0;
+                SearchBox.FontSize = 14.5;
                 SearchEnterKeycap.Visibility = Visibility.Visible;
+                CompactLangPillButton.Visibility = Visibility.Collapsed;
+                LanguagePickerPanel.Visibility = Visibility.Visible;
                 StyleSelectorButton.Visibility = Visibility.Visible;
                 SettingsButton.Visibility = Visibility.Visible;
                 OpenInMainButton.Visibility = Visibility.Visible;
                 CopySourceButton.Visibility = Visibility.Visible;
+                SourceLangCombo.MinWidth = 84.0;
+                TargetLangCombo.MinWidth = 84.0;
+                SourceLangCombo.MaxWidth = 156.0;
+                TargetLangCombo.MaxWidth = 156.0;
+                SourceLangCombo.FontSize = 12.0;
+                TargetLangCombo.FontSize = 12.0;
 
-                HeaderBar.Padding = new Thickness(16, 12, 16, 12);
-                ResultContainer.Padding = new Thickness(16, 14, 16, 14);
-                FooterBar.Padding = new Thickness(16, 6, 16, 6);
+                HeaderBar.Padding = new Thickness(12, 8, 12, 8);
+                ResultContainer.Padding = new Thickness(14, 12, 14, 12);
+                FooterBar.Padding = new Thickness(10, 4, 10, 4);
                 RouteLatencyText.MaxWidth = 210.0;
                 RouteSelectorButton.MaxWidth = 136.0;
 
@@ -1594,6 +1867,7 @@ public partial class QuickSearchWindow : Window
         {
             _applyingWindowMode = false;
         }
+        PushWebUiSnapshot();
     }
 
     private void ScheduleExpandedSizeSave()
@@ -1637,6 +1911,7 @@ public partial class QuickSearchWindow : Window
         }
         FooterStatus.Text = pinned ? "查词栏已固定" : "查词栏已取消固定";
         RefreshPinTooltip();
+        PushWebUiSnapshot();
     }
 
     private void RefreshPinTooltip()
@@ -1676,16 +1951,7 @@ public partial class QuickSearchWindow : Window
         };
 
         if (Application.Current is App app)
-        {
-            // Use the app-owned main window, not the first (possibly stale/hidden)
-            // MainWindow in WPF's collection.
             app.OpenInMainWindow(text, targetLang, sourceLang, translation, sessionState);
-        }
-        else
-        {
-            var mainWindow = Application.Current?.Windows.OfType<MainWindow>().FirstOrDefault(w => w.IsVisible);
-            mainWindow?.FocusTranslate(text, targetLang, sourceLang, translation, sessionState);
-        }
         Hide();
     }
 
@@ -1696,16 +1962,19 @@ public partial class QuickSearchWindow : Window
         if ((now - _lastWarmupUtc).TotalSeconds < 60) return;
 
         var shell = LoadShellSettings();
+        if (shell.FreeEngineProvider == FreeEngineProvider.Custom) return;
         var coreSettings = TryGetCoreSettingsSafely();
         if (!IsFreeRouteOutboundAllowed(shell, coreSettings)) return;
         if (!ResolveIsActiveRouteFree(coreSettings)) return;
 
         _lastWarmupUtc = now;
+        var skipProfileCheck = IsFreeRouteResolverForTest is not null;
         _ = Task.Run(async () =>
         {
             try
             {
-                await FreeTranslateService.WarmupFreeRoutesAsync(shell, default, coreSettings).ConfigureAwait(false);
+                await FreeTranslateService.WarmupFreeRoutesAsync(
+                    shell, default, coreSettings, skipActiveProfileCheck: skipProfileCheck).ConfigureAwait(false);
             }
             catch
             {
@@ -1734,11 +2003,14 @@ public partial class QuickSearchWindow : Window
             RouteSelectorButton.ToolTip = "无法读取引擎配置，请打开设置检查。";
         }
         RouteSelectorButton.IsEnabled = !_switchingRoute;
+        RefreshHeaderEngineBadge();
         RefreshStyleSelector();
+        UpdateAiLivePromptVisibility();
+        PushWebUiSnapshot();
     }
 
     internal System.Windows.Controls.ContextMenu BuildTextRouteMenu() =>
-        TextRouteMenu.Create(id => _ = SwitchProfileRouteAsync(id), SwitchPublicRouteAsync, () => OpenSettings("Provider"));
+        TextRouteMenu.Create(id => _ = SwitchProfileRouteAsync(id), SwitchPublicRouteAsync, () => OpenSettings("Provider"), SwitchCustomApiRouteAsync);
 
     private void RouteSelector_Click(object sender, RoutedEventArgs e)
     {
@@ -1779,6 +2051,12 @@ public partial class QuickSearchWindow : Window
     private Task SwitchPublicRouteAsync(FreeEngineProvider provider) => ChangeTextRouteAsync(() =>
     {
         var ok = ProfileManager.TrySwitchToFreeEngine(provider, out var error);
+        return (ok, error);
+    });
+
+    private Task SwitchCustomApiRouteAsync(string customApiId) => ChangeTextRouteAsync(() =>
+    {
+        var ok = ProfileManager.TrySwitchToCustomTranslationApi(customApiId, out var error);
         return (ok, error);
     });
 
@@ -1842,6 +2120,10 @@ public partial class QuickSearchWindow : Window
     {
         if (_isClosed) return;
         SearchBox.Clear();
+        if (IsLoaded && IsVisible)
+        {
+            SearchBox.Focus();
+        }
     }
 
     // ================= Language badge =================
@@ -1869,14 +2151,61 @@ public partial class QuickSearchWindow : Window
             var settings = CoreBridge.GetSettings();
             var source = _sessionSourceLanguage ?? settings.SourceLanguage;
             var target = _sessionTargetLanguage ?? settings.TargetLanguage;
-            LangBadge.Text = $"{ShortLanguage(source)} → {ShortLanguage(target)}";
+            var badgeText = $"{ShortLanguage(source)} → {ShortLanguage(target)}";
+            LangBadge.Text = badgeText;
             var tip = $"{LanguageCatalog.DisplayName(source)} → {LanguageCatalog.DisplayName(target)}（点击交换方向）";
             if (LangBadgeButton is not null) LangBadgeButton.ToolTip = tip;
+            if (CompactLangPillText is not null) CompactLangPillText.Text = badgeText;
+            if (CompactLangPillButton is not null) CompactLangPillButton.ToolTip = tip;
             LangBadge.ToolTip = tip;
+
+            _syncingLanguagePickers = true;
+            try
+            {
+                if (SourceLangCombo is not null)
+                {
+                    SourceLangCombo.SelectedItem = LanguageCatalog.ResolveSource(source);
+                }
+                if (TargetLangCombo is not null)
+                {
+                    TargetLangCombo.SelectedItem = LanguageCatalog.ResolveTarget(target);
+                }
+            }
+            finally
+            {
+                _syncingLanguagePickers = false;
+            }
         }
         catch (Exception)
         {
             // Headless/offline contexts keep the last badge.
+        }
+        PushWebUiSnapshot();
+    }
+
+    private async void LanguageCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_isClosed || _syncingLanguagePickers || !IsLoaded) return;
+        var source = (SourceLangCombo.SelectedItem as LanguageOption)?.Tag ?? LanguageCatalog.Auto;
+        var target = (TargetLangCombo.SelectedItem as LanguageOption)?.Tag ?? "zh-CN";
+        _sessionSourceLanguage = source;
+        _sessionTargetLanguage = target;
+        RefreshLangBadge();
+        try
+        {
+            await CoreBridge.UpdateSettingsAsync(current => current with
+            {
+                SourceLanguage = source,
+                TargetLanguage = target,
+            });
+            if (!string.IsNullOrWhiteSpace(SearchBox.Text))
+            {
+                await PerformTranslateAsync();
+            }
+        }
+        catch
+        {
+            // Ignore transient persistence/translation errors on selection change
         }
     }
 
@@ -1986,33 +2315,8 @@ public partial class QuickSearchWindow : Window
             return;
         }
 
-        if (Application.Current is not null)
-        {
-            foreach (Window w in Application.Current.Windows)
-            {
-                if (w is MainWindow main && main.OpenSettings is not null)
-                {
-                    main.OpenSettings.Invoke(page);
-                    return;
-                }
-            }
-
-            try
-            {
-                var settingsWindow = Application.Current.Windows.OfType<SettingsWindow>().FirstOrDefault()
-                    ?? new SettingsWindow(ShellSettingsStore.Load(), _history, _vocabulary);
-                if (page is not null) settingsWindow.ShowPage(page);
-                // The XAML is Manual: without convergence this fallback would
-                // open at the shell's cascade position with no work-area clamp.
-                WindowPositioner.ConvergeFirstShow(settingsWindow);
-                settingsWindow.Show();
-                settingsWindow.Activate();
-            }
-            catch (Exception exception)
-            {
-                FooterStatus.Text = $"无法打开设置：{exception.Message}";
-            }
-        }
+        if (Application.Current is App app)
+            app.ShowSettings(page: page);
     }
 
 
@@ -2201,22 +2505,23 @@ public partial class QuickSearchWindow : Window
             System.Windows.Automation.AutomationProperties.SetName(
                 SpeakButton,
                 isSpeaking ? "停止朗读" : "朗读译文");
+            PushWebUiSnapshot();
         });
     }
 
     private void UpdateStarButton()
     {
         var word = SearchBox.Text.Trim();
-        var settings = CoreBridge.GetSettings();
+        var settings = TryGetCoreSettingsSafely();
         var starred = !string.IsNullOrWhiteSpace(word) &&
             _vocabulary.IsStarred(
                 word,
-                _sessionSourceLanguage ?? settings.SourceLanguage ?? LanguageCatalog.Auto,
-                _sessionTargetLanguage ?? settings.TargetLanguage ?? "zh-CN");
-        StarIcon.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, starred ? "AccentBrush" : "TextSecondaryBrush");
+                _sessionSourceLanguage ?? settings?.SourceLanguage ?? LanguageCatalog.Auto,
+                _sessionTargetLanguage ?? settings?.TargetLanguage ?? "zh-CN");
+        StarIcon.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, starred ? "CpAccentBrush" : "CpFgMutedBrush");
         if (starred)
         {
-            StarButton.SetResourceReference(Button.BackgroundProperty, "AccentSoftBrush");
+            StarButton.SetResourceReference(Button.BackgroundProperty, "CpAccentSoftBrush");
         }
         else
         {
@@ -2328,6 +2633,12 @@ public partial class QuickSearchWindow : Window
                 _routeMenu.IsOpen = false;
                 return;
             }
+            if (_openDropDowns > 0)
+            {
+                if (SourceLangCombo is not null) SourceLangCombo.IsDropDownOpen = false;
+                if (TargetLangCombo is not null) TargetLangCombo.IsDropDownOpen = false;
+                return;
+            }
             // C05/A06 Esc ladder: ANY active phase cancels first (the live
             // _cts is the truth, not a UI stage snapshot), keeping the
             // partial; an idle/final window hides with its session.
@@ -2337,6 +2648,15 @@ public partial class QuickSearchWindow : Window
                 return;
             }
             Hide();
+        }
+        else if (e.Key == Key.K && modifiers == ModifierKeys.Control)
+        {
+            e.Handled = true;
+            SearchBox.Clear();
+            if (IsLoaded && IsVisible)
+            {
+                SearchBox.Focus();
+            }
         }
         else if (e.Key == Key.R && modifiers == ModifierKeys.Control)
         {
@@ -2399,17 +2719,8 @@ public partial class QuickSearchWindow : Window
     private bool ForegroundBelongsToThisProcess()
     {
         var foreground = NativeMethods.GetForegroundWindow();
-        if (foreground == 0)
-        {
-            return false;
-        }
         var handle = new System.Windows.Interop.WindowInteropHelper(this).Handle;
-        if (handle != 0 && foreground == handle)
-        {
-            return false;
-        }
-        _ = NativeMethods.GetWindowThreadProcessId(foreground, out var processId);
-        return processId == Environment.ProcessId;
+        return CompactWebUiHost.IsOwnOrWebViewProcessWindow(foreground, _webView, excludeHandle: handle);
     }
 
     private static partial class NativeMethods
@@ -2522,12 +2833,12 @@ public partial class QuickSearchWindow : Window
         _clampThrottleTimer.Tick -= ClampThrottleTimer_Tick;
         _expandedSizeSaveTimer.Stop();
         _expandedSizeSaveTimer.Tick -= ExpandedSizeSaveTimer_Tick;
-        _breathingDotTimer.Stop();
-        _breathingDotTimer.Tick -= BreathingDotTimer_Tick;
+        StatusDot?.BeginAnimation(UIElement.OpacityProperty, null);
         CoreBridge.LanguagePairChanged -= OnLanguagePairChanged;
         ThemeService.ThemeChanged -= _themeChangedHandler;
         TtsService.SpeakingStateChanged -= OnTtsSpeakingStateChanged;
         _state.OnClose();
+        DisposeWebUi();
         try
         {
             _cts?.Cancel();
@@ -2535,5 +2846,387 @@ public partial class QuickSearchWindow : Window
         }
         catch { }
         _cts = null;
+    }
+
+    // ================= Native structured dictionary entry rendering =================
+
+    internal sealed record NativeDictSense(string Pos, string Meaning);
+    internal sealed record NativeDictExample(string Source, string Target);
+    internal sealed record NativeDictEntry(
+        string? PhoneticLine,
+        IReadOnlyList<NativeDictSense> Senses,
+        string? FormsLine,
+        IReadOnlyList<NativeDictExample> Examples);
+
+    private static readonly string[] PosTags =
+    [
+        "vt.", "vi.", "adj.", "adv.", "prep.", "conj.", "pron.",
+        "interj.", "aux.", "abbr.", "num.", "art.", "n.", "v.",
+    ];
+
+    private bool TryRenderStructuredDictionaryEntry(string? query, string? rawText, string? phoneticFallback)
+    {
+        if (DictionaryEntryPanel is null || string.IsNullOrWhiteSpace(rawText))
+        {
+            return false;
+        }
+        if (!TryParseNativeDictionaryEntry(query, rawText, phoneticFallback, out var entry))
+        {
+            return false;
+        }
+
+        DictionaryEntryPanel.Children.Clear();
+
+        if (!string.IsNullOrWhiteSpace(entry.PhoneticLine))
+        {
+            var phoneticBlock = new TextBlock
+            {
+                Text = entry.PhoneticLine,
+                FontSize = 12,
+                Margin = new Thickness(0, 0, 0, 8),
+                TextWrapping = TextWrapping.Wrap,
+            };
+            if (TryFindResource("MonoFontFamily") is FontFamily monoFont)
+            {
+                phoneticBlock.FontFamily = monoFont;
+            }
+            phoneticBlock.SetResourceReference(TextBlock.ForegroundProperty, "CpFgMutedBrush");
+            DictionaryEntryPanel.Children.Add(phoneticBlock);
+        }
+
+        foreach (var sense in entry.Senses)
+        {
+            var row = new Grid { Margin = new Thickness(0, 0, 0, 4) };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(34) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            var posText = new TextBlock
+            {
+                Text = sense.Pos,
+                FontSize = 11.5,
+                FontWeight = FontWeights.SemiBold,
+                VerticalAlignment = VerticalAlignment.Top,
+                Margin = new Thickness(0, 2, 0, 0),
+            };
+            if (TryFindResource("MonoFontFamily") is FontFamily mono)
+            {
+                posText.FontFamily = mono;
+            }
+            posText.SetResourceReference(TextBlock.ForegroundProperty, "CpAccentBrush");
+            Grid.SetColumn(posText, 0);
+            row.Children.Add(posText);
+
+            var defText = new TextBlock
+            {
+                Text = sense.Meaning,
+                FontSize = 13,
+                LineHeight = 19,
+                TextWrapping = TextWrapping.Wrap,
+                VerticalAlignment = VerticalAlignment.Top,
+            };
+            defText.SetResourceReference(TextBlock.ForegroundProperty, "CpFgBrush");
+            Grid.SetColumn(defText, 1);
+            row.Children.Add(defText);
+
+            DictionaryEntryPanel.Children.Add(row);
+        }
+
+        if (!string.IsNullOrWhiteSpace(entry.FormsLine))
+        {
+            var formsBox = new Border
+            {
+                Margin = new Thickness(0, 5, 0, 0),
+                Padding = new Thickness(0, 5, 0, 0),
+                BorderThickness = new Thickness(0, 1, 0, 0),
+            };
+            formsBox.SetResourceReference(Border.BorderBrushProperty, "CpBorderBrush");
+
+            var formsText = new TextBlock
+            {
+                Text = entry.FormsLine,
+                FontSize = 11,
+                TextWrapping = TextWrapping.Wrap,
+            };
+            if (TryFindResource("MonoFontFamily") is FontFamily formsMono)
+            {
+                formsText.FontFamily = formsMono;
+            }
+            formsText.SetResourceReference(TextBlock.ForegroundProperty, "CpFgDimBrush");
+            formsBox.Child = formsText;
+            DictionaryEntryPanel.Children.Add(formsBox);
+        }
+
+        if (entry.Examples.Count > 0)
+        {
+            var exSection = new StackPanel { Margin = new Thickness(0, 8, 0, 0) };
+
+            foreach (var example in entry.Examples)
+            {
+                var card = new Border
+                {
+                    Margin = new Thickness(0, 0, 0, 6),
+                    Padding = new Thickness(9, 7, 9, 7),
+                    BorderThickness = new Thickness(2, 0, 0, 0),
+                    CornerRadius = new CornerRadius(0),
+                };
+                card.SetResourceReference(Border.BackgroundProperty, "CpSubtleBrush");
+                card.SetResourceReference(Border.BorderBrushProperty, "CpBorderStrongBrush");
+
+                var stack = new StackPanel();
+                var srcText = new TextBlock
+                {
+                    Text = example.Source,
+                    FontSize = 12.5,
+                    LineHeight = 18.75,
+                    TextWrapping = TextWrapping.Wrap,
+                };
+                srcText.SetResourceReference(TextBlock.ForegroundProperty, "CpFgBrush");
+                stack.Children.Add(srcText);
+
+                if (!string.IsNullOrWhiteSpace(example.Target))
+                {
+                    var dstText = new TextBlock
+                    {
+                        Text = example.Target,
+                        FontSize = 12,
+                        LineHeight = 18,
+                        Margin = new Thickness(0, 2, 0, 0),
+                        TextWrapping = TextWrapping.Wrap,
+                    };
+                    dstText.SetResourceReference(TextBlock.ForegroundProperty, "CpFgMutedBrush");
+                    stack.Children.Add(dstText);
+                }
+
+                card.Child = stack;
+                exSection.Children.Add(card);
+            }
+
+            DictionaryEntryPanel.Children.Add(exSection);
+        }
+
+        return true;
+    }
+
+    internal static bool TryParseNativeDictionaryEntry(
+        string? query,
+        string? rawText,
+        string? phoneticFallback,
+        out NativeDictEntry entry)
+    {
+        entry = new NativeDictEntry(null, [], null, []);
+        if (string.IsNullOrWhiteSpace(rawText))
+        {
+            return false;
+        }
+        var lines = rawText.Replace("\r\n", "\n")
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (lines.Length == 0)
+        {
+            return false;
+        }
+
+        string? phonetic = string.IsNullOrWhiteSpace(phoneticFallback) ? null : $"[{phoneticFallback.Trim()}]";
+        var senses = new List<NativeDictSense>();
+        var formsParts = new List<string>();
+        var examples = new List<NativeDictExample>();
+
+        var section = 0; // 0: general/auto, 1: senses, 2: forms, 3: examples
+        string? pendingExampleSource = null;
+
+        foreach (var rawLine in lines)
+        {
+            var line = CleanMarkdownDecorations(rawLine);
+            if (string.IsNullOrWhiteSpace(line))
+            {
+                continue;
+            }
+
+            if (IsSectionHeader(line, out var nextSection, out var headerRemainder))
+            {
+                if (nextSection == 4 && !string.IsNullOrWhiteSpace(headerRemainder))
+                {
+                    phonetic = headerRemainder;
+                }
+                else
+                {
+                    section = nextSection;
+                    if (!string.IsNullOrWhiteSpace(headerRemainder))
+                    {
+                        if (section == 2) formsParts.Add(headerRemainder);
+                        else if (section == 1 && TryExtractPosSense(headerRemainder, out var posH, out var meanH))
+                            senses.Add(new NativeDictSense(posH, meanH));
+                    }
+                }
+                continue;
+            }
+
+            if ((line.Contains('/') || line.Contains('[')) &&
+                (line.Contains("英", StringComparison.Ordinal) ||
+                 line.Contains("美", StringComparison.Ordinal) ||
+                 line.Contains("UK", StringComparison.OrdinalIgnoreCase) ||
+                 line.Contains("US", StringComparison.OrdinalIgnoreCase)) &&
+                line.Length <= 80 &&
+                !TryExtractPosSense(line, out _, out _))
+            {
+                phonetic = line;
+                continue;
+            }
+
+            if (section != 3 && TryExtractPosSense(line, out var pos, out var meaning))
+            {
+                section = 1;
+                senses.Add(new NativeDictSense(pos, meaning));
+                continue;
+            }
+
+            if (section == 2 ||
+                line.StartsWith("复数", StringComparison.Ordinal) ||
+                line.StartsWith("过去式", StringComparison.Ordinal) ||
+                line.StartsWith("比较级", StringComparison.Ordinal))
+            {
+                section = 2;
+                formsParts.Add(line);
+                continue;
+            }
+
+            if (section == 3)
+            {
+                if (TrySplitInlineBilingualExample(line, out var inlineEx))
+                {
+                    pendingExampleSource = null;
+                    examples.Add(inlineEx);
+                }
+                else if (pendingExampleSource is null)
+                {
+                    if (!QuickSearchLivePolicy.ContainsCjk(line))
+                    {
+                        pendingExampleSource = line;
+                    }
+                    else
+                    {
+                        examples.Add(new NativeDictExample(line, string.Empty));
+                    }
+                }
+                else
+                {
+                    examples.Add(new NativeDictExample(pendingExampleSource, line));
+                    pendingExampleSource = null;
+                }
+                continue;
+            }
+
+            if (section == 1 &&
+                DictionaryLookupFormatter.IsSingleWordOrShortPhrase(query) &&
+                senses.Count > 0 &&
+                !QuickSearchLivePolicy.ContainsCjk(line))
+            {
+                section = 3;
+                pendingExampleSource = line;
+            }
+        }
+
+        if (pendingExampleSource is not null && examples.Count < 3)
+        {
+            examples.Add(new NativeDictExample(pendingExampleSource, string.Empty));
+        }
+
+        if (senses.Count == 0 && (examples.Count == 0 || !DictionaryLookupFormatter.IsSingleWordOrShortPhrase(query)))
+        {
+            return false;
+        }
+
+        var formsLine = formsParts.Count > 0 ? string.Join(" · ", formsParts) : null;
+        entry = new NativeDictEntry(phonetic, senses, formsLine, examples);
+        return entry.Senses.Count > 0;
+
+        static string CleanMarkdownDecorations(string raw)
+        {
+            var s = raw.Trim();
+            while (s.StartsWith('#')) s = s[1..].TrimStart();
+            if (s.StartsWith("- ", StringComparison.Ordinal) ||
+                s.StartsWith("* ", StringComparison.Ordinal) ||
+                s.StartsWith("• ", StringComparison.Ordinal))
+            {
+                s = s[2..].TrimStart();
+            }
+            else if (s.Length > 2 && char.IsDigit(s[0]) && s[1] == '.')
+            {
+                s = s[2..].TrimStart();
+            }
+            return s.Replace("**", string.Empty, StringComparison.Ordinal)
+                    .Replace("`", string.Empty, StringComparison.Ordinal)
+                    .Trim();
+        }
+
+        static bool IsSectionHeader(string line, out int sec, out string remainder)
+        {
+            sec = 0;
+            remainder = string.Empty;
+            var colonIdx = line.IndexOfAny([':', '：']);
+            var prefix = colonIdx >= 0 ? line[..colonIdx].Trim() : line.Trim();
+            remainder = colonIdx >= 0 ? line[(colonIdx + 1)..].Trim() : string.Empty;
+            if (prefix.Contains("音标", StringComparison.Ordinal) || prefix.Equals("Phonetics", StringComparison.OrdinalIgnoreCase))
+            {
+                sec = 4;
+                return true;
+            }
+            if (prefix.Contains("释义", StringComparison.Ordinal) || prefix.Equals("Definitions", StringComparison.OrdinalIgnoreCase))
+            {
+                sec = 1;
+                return true;
+            }
+            if (prefix.Contains("变形", StringComparison.Ordinal) || prefix.Contains("词形", StringComparison.Ordinal) || prefix.Equals("Forms", StringComparison.OrdinalIgnoreCase))
+            {
+                sec = 2;
+                return true;
+            }
+            if (prefix.Contains("例句", StringComparison.Ordinal) || prefix.Equals("Examples", StringComparison.OrdinalIgnoreCase))
+            {
+                sec = 3;
+                return true;
+            }
+            return false;
+        }
+
+        static bool TryExtractPosSense(string line, out string pos, out string meaning)
+        {
+            pos = string.Empty;
+            meaning = string.Empty;
+            foreach (var tag in PosTags)
+            {
+                if (line.StartsWith(tag, StringComparison.OrdinalIgnoreCase) &&
+                    line.Length > tag.Length)
+                {
+                    var rest = line[tag.Length..].TrimStart();
+                    if (!string.IsNullOrWhiteSpace(rest))
+                    {
+                        pos = tag;
+                        meaning = rest;
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        static bool TrySplitInlineBilingualExample(string line, out NativeDictExample example)
+        {
+            foreach (var sep in new[] { " — ", " - ", " / ", "｜" })
+            {
+                var idx = line.IndexOf(sep, StringComparison.Ordinal);
+                if (idx > 0 && idx + sep.Length < line.Length)
+                {
+                    var left = line[..idx].Trim();
+                    var right = line[(idx + sep.Length)..].Trim();
+                    if (!QuickSearchLivePolicy.ContainsCjk(left) && QuickSearchLivePolicy.ContainsCjk(right))
+                    {
+                        example = new NativeDictExample(left, right);
+                        return true;
+                    }
+                }
+            }
+            example = new NativeDictExample(string.Empty, string.Empty);
+            return false;
+        }
     }
 }

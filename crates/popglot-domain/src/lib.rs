@@ -617,7 +617,7 @@ impl Default for OutboundPolicy {
         Self {
             safe_dev_mode: false,
             network_enabled: true,
-            allow_image_upload_in_auto: true,
+            allow_image_upload_in_auto: false,
             allow_insecure_tls: false,
         }
     }
@@ -808,34 +808,33 @@ fn url_host(candidate: &str) -> Result<String, ()> {
     Ok(host.to_ascii_lowercase())
 }
 
+fn classify_ipv4(address: std::net::Ipv4Addr) -> EndpointClass {
+    let octets = address.octets();
+    match (octets[0], octets[1]) {
+        (127, _) => EndpointClass::Loopback,
+        (10, _) | (192, 168) => EndpointClass::PrivateNetwork,
+        (172, second) if (16..=31).contains(&second) => EndpointClass::PrivateNetwork,
+        _ => EndpointClass::Internet,
+    }
+}
+
 fn classify_host(host: &str) -> EndpointClass {
     if matches!(host, "localhost" | "::1") || host.ends_with(".localhost") {
         return EndpointClass::Loopback;
     }
     if let Ok(address) = host.parse::<std::net::Ipv4Addr>() {
-        let octets = address.octets();
-        return match (octets[0], octets[1]) {
-            (127, _) => EndpointClass::Loopback,
-            (10, _) | (192, 168) => EndpointClass::PrivateNetwork,
-            (172, second) if (16..=31).contains(&second) => EndpointClass::PrivateNetwork,
-            _ => EndpointClass::Internet,
-        };
+        return classify_ipv4(address);
     }
     if let Ok(address) = host.parse::<std::net::Ipv6Addr>() {
-        let segments = address.segments();
-        if segments[0] == 1
-            && segments[1] == 0
-            && segments[2] == 0
-            && segments[3] == 0
-            && segments[4] == 0
-            && segments[5] == 0
-            && segments[6] == 0
-            && segments[7] == 1
-        {
-            return EndpointClass::Loopback; // ::1
+        if address.is_loopback() {
+            return EndpointClass::Loopback;
         }
-        // Unique local addresses: fc00::/7 (fc/fd first byte).
-        if segments[0] & 0xFE00 == 0xFC00 {
+        if let Some(mapped) = address.to_ipv4_mapped() {
+            return classify_ipv4(mapped);
+        }
+        let segments = address.segments();
+        // Unique local addresses (fc00::/7) and link-local addresses (fe80::/10).
+        if (segments[0] & 0xFE00 == 0xFC00) || (segments[0] & 0xFFC0 == 0xFE80) {
             return EndpointClass::PrivateNetwork;
         }
         return EndpointClass::Internet;
@@ -2249,6 +2248,11 @@ mod tests {
             ("http://[fd00::1]:11434", PrivateNetwork),
             ("http://user:secret@10.0.0.5:11434/v1", PrivateNetwork),
             ("http://LOCALHOST:11434", Loopback),
+            ("http://[0:0:0:0:0:0:0:1]:11434", Loopback),
+            ("http://[1::1]:11434", Internet),
+            ("http://[::ffff:127.0.0.1]:11434", Loopback),
+            ("http://[::ffff:192.168.1.10]:11434", PrivateNetwork),
+            ("http://[fe80::1]:11434", PrivateNetwork),
             ("http://10.0.0.5:notaport/", Internet),
             ("not a url at all", Internet),
             ("", Internet),
@@ -2256,6 +2260,7 @@ mod tests {
         for (url, expected) in cases {
             assert_eq!(&classify_endpoint(url), expected, "fixture: {url}");
         }
+        assert!(!OutboundPolicy::default().allow_image_upload_in_auto);
     }
 
     #[test]

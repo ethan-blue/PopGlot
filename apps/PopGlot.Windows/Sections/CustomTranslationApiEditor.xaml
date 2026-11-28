@@ -4,52 +4,103 @@
  xmlns:local="clr-namespace:PopGlot.Windows">
  <Grid>
   <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-  <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="2,0,8,8">
-   <StackPanel>
-    <TextBlock Text="自定义翻译 API" Style="{StaticResource SectionTitle}"/>
-    <TextBlock Text="适用于 LibreTranslate、DeepLX 或自建 JSON 翻译接口。与 AI 聊天接口分开配置，不会自动猜测或跨站转发。"
-     Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,5,0,14"/>
-    <WrapPanel Margin="0,0,0,10">
-     <Button Content="LibreTranslate 模板" Style="{StaticResource GhostButton}" Click="LibreTemplate_Click" Margin="0,0,8,4"/>
-     <Button Content="DeepLX 模板" Style="{StaticResource GhostButton}" Click="DeepLxTemplate_Click" Margin="0,0,8,4"/>
-     <Button x:Name="DeepLApiTemplateButton" Content="DeepL API（需 Key）" Style="{StaticResource GhostButton}" Click="DeepLApiTemplate_Click" Margin="0,0,8,4"/>
-     <Button x:Name="CaiyunTemplateButton" Content="彩云 API（需 Token）" Style="{StaticResource GhostButton}" Click="CaiyunTemplate_Click" Margin="0,0,0,4"/>
+  <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="0,0,8,12">
+   <StackPanel MaxWidth="820" HorizontalAlignment="Stretch">
+    <WrapPanel VerticalAlignment="Center" Margin="0,0,0,12">
+     <Button Style="{StaticResource GhostButton}" Height="30" Padding="10,0" FontSize="12" Click="LibreTemplate_Click" Margin="0,0,8,4"
+             ToolTip="填入 LibreTranslate 模板；需填写自己的服务地址">
+      <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+       <Path Data="{StaticResource IconRouteLibre}" Width="13" Height="13" Stretch="Uniform" Fill="#10B981" Margin="0,0,6,0" VerticalAlignment="Center"/>
+       <TextBlock Text="LibreTranslate" VerticalAlignment="Center"/>
+      </StackPanel>
+     </Button>
+     <Button Style="{StaticResource GhostButton}" Height="30" Padding="10,0" FontSize="12" Click="DeepLxTemplate_Click" Margin="0,0,8,4"
+             ToolTip="填入 DeepLX 模板（语言代码自动转大写）">
+      <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+       <Path Data="{StaticResource IconRouteCustomApi}" Width="13" Height="13" Stretch="Uniform" Fill="{DynamicResource AccentBrush}" Margin="0,0,6,0" VerticalAlignment="Center"/>
+       <TextBlock Text="DeepLX" VerticalAlignment="Center"/>
+      </StackPanel>
+     </Button>
+     <Button x:Name="DeepLApiTemplateButton" Style="{StaticResource GhostButton}" Height="30" Padding="10,0" FontSize="12" Click="DeepLApiTemplate_Click" Margin="0,0,8,4"
+             ToolTip="填入 DeepL 官方 API 模板（需 API Key）">
+      <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+       <Path Data="{StaticResource IconRouteDeepL}" Width="13" Height="13" Stretch="Uniform" Fill="#0F766E" Margin="0,0,6,0" VerticalAlignment="Center"/>
+       <TextBlock Text="DeepL API" VerticalAlignment="Center"/>
+      </StackPanel>
+     </Button>
+     <Button x:Name="CaiyunTemplateButton" Style="{StaticResource GhostButton}" Height="30" Padding="10,0" FontSize="12" Click="CaiyunTemplate_Click" Margin="0,0,0,4"
+             ToolTip="填入彩云小译 API 模板（需 Token）">
+      <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+       <Path Data="{StaticResource IconRouteYoudao}" Width="13" Height="13" Stretch="Uniform" Fill="#38BDF8" Margin="0,0,6,0" VerticalAlignment="Center"/>
+       <TextBlock Text="彩云小译" VerticalAlignment="Center"/>
+      </StackPanel>
+     </Button>
     </WrapPanel>
-    <TextBlock Text="显示名称" Style="{StaticResource FieldLabel}"/>
-    <TextBox x:Name="NameInput" Style="{StaticResource FormTextBox}" MaxLength="80" Margin="0,0,0,10"/>
-    <TextBlock Text="完整请求地址（JSON POST）" Style="{StaticResource FieldLabel}"/>
-    <TextBox x:Name="EndpointInput" Style="{StaticResource FormTextBox}" MaxLength="2048" FontFamily="{StaticResource MonoFontFamily}"
-     local:Ui.Placeholder="https://your-service.example/translate" Margin="0,0,0,10"/>
-    <TextBlock Text="请求 JSON 模板" Style="{StaticResource FieldLabel}"/>
-    <TextBox x:Name="TemplateInput" Style="{StaticResource FormTextArea}" Height="110" MaxLength="32768" FontFamily="{StaticResource MonoFontFamily}"/>
-    <TextBlock Text="{}{text} = 原文；{source} / {target} = 完整语言代码；Base 后缀去除地区，Upper 后缀转大写；{apiKey} 从凭据管理器注入。按 JSON 字符串安全编码。"
-     Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,5,0,10"/>
-    <TextBlock Text="译文字段（JSON Pointer）" Style="{StaticResource FieldLabel}"/>
-    <TextBox x:Name="ResponseInput" Style="{StaticResource FormTextBox}" MaxLength="1024" FontFamily="{StaticResource MonoFontFamily}" Margin="0,0,0,10"/>
-    <TextBlock Text="例如 /translatedText、/data 或 /translations/0/text；字段必须为非空字符串。"
-     Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,12"/>
-    <Expander Header="认证与密钥（可选）">
+
+    <Grid Margin="0,0,0,12">
+     <Grid.ColumnDefinitions>
+      <ColumnDefinition Width="*" MinWidth="130"/>
+      <ColumnDefinition Width="12"/>
+      <ColumnDefinition Width="1.5*" MinWidth="180"/>
+     </Grid.ColumnDefinitions>
+     <StackPanel Grid.Column="0">
+      <TextBlock Text="显示名称" Style="{StaticResource FieldLabel}"/>
+      <TextBox x:Name="NameInput" Style="{StaticResource FormTextBox}" Height="36" MaxLength="80"
+               local:Ui.Placeholder="如 DeepLX"/>
+     </StackPanel>
+     <StackPanel Grid.Column="2">
+      <TextBlock Text="请求地址（JSON POST）" Style="{StaticResource FieldLabel}"/>
+      <TextBox x:Name="EndpointInput" Style="{StaticResource FormTextBox}" Height="36" MaxLength="2048" FontFamily="{StaticResource MonoFontFamily}"
+       local:Ui.Placeholder="https://your-service.example/translate"/>
+     </StackPanel>
+    </Grid>
+
+    <TextBlock Text="请求 JSON 模板" Style="{StaticResource FieldLabel}"
+               ToolTip="占位符：{text}、{source}、{target}（Base 去地区，Upper 转大写）、{apiKey}；按 JSON 安全编码。"/>
+    <TextBox x:Name="TemplateInput" Style="{StaticResource FormTextArea}" Height="96" MaxLength="32768" FontFamily="{StaticResource MonoFontFamily}" Margin="0,0,0,12"/>
+
+    <TextBlock Text="译文字段（JSON Pointer）" Style="{StaticResource FieldLabel}"
+               ToolTip="如 /translatedText、/data 或 /translations/0/text；提取结果须为非空字符串。"/>
+    <TextBox x:Name="ResponseInput" Style="{StaticResource FormTextBox}" Height="36" MaxLength="1024" FontFamily="{StaticResource MonoFontFamily}"
+             local:Ui.Placeholder="/translatedText 或 /data" Margin="0,0,0,12"/>
+
+    <Expander Header="认证与密钥（可选）" Margin="0,0,0,8">
      <StackPanel Margin="0,10,0,0">
-      <TextBlock Text="API Key（留空保留当前地址的密钥）" Style="{StaticResource FieldLabel}"/>
-      <PasswordBox x:Name="KeyInput" Style="{StaticResource FormPasswordBox}" Margin="0,0,0,10"/>
-      <TextBlock Text="密钥请求头（留空则仅在模板中使用）" Style="{StaticResource FieldLabel}"/>
-      <TextBox x:Name="HeaderInput" Style="{StaticResource FormTextBox}" MaxLength="128" Margin="0,0,0,10"/>
-      <TextBlock Text="密钥前缀（Bearer 后需要一个空格）" Style="{StaticResource FieldLabel}"/>
-      <TextBox x:Name="PrefixInput" Style="{StaticResource FormTextBox}" MaxLength="80" Margin="0,0,0,8"/>
-      <Button x:Name="ClearApiKeyButton" Content="清除此地址的密钥" Style="{StaticResource GhostButton}" HorizontalAlignment="Left"/>
+      <TextBlock Text="API Key" Style="{StaticResource FieldLabel}" ToolTip="留空保留当前地址的密钥；修改地址不会复用旧密钥。"/>
+      <PasswordBox x:Name="KeyInput" Style="{StaticResource FormPasswordBox}" local:Ui.Placeholder="留空保留已保存密钥" Margin="0,0,0,10"/>
+      <Grid Margin="0,0,0,10">
+       <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="*"/>
+        <ColumnDefinition Width="12"/>
+        <ColumnDefinition Width="*"/>
+       </Grid.ColumnDefinitions>
+       <StackPanel Grid.Column="0">
+        <TextBlock Text="密钥请求头" Style="{StaticResource FieldLabel}" ToolTip="留空则仅在请求模板内通过 {apiKey} 注入"/>
+        <TextBox x:Name="HeaderInput" Style="{StaticResource FormTextBox}" Height="36" MaxLength="128" local:Ui.Placeholder="Authorization"/>
+       </StackPanel>
+       <StackPanel Grid.Column="2">
+        <TextBlock Text="密钥前缀" Style="{StaticResource FieldLabel}" ToolTip="如 Bearer （含末尾空格）或 DeepL-Auth-Key "/>
+        <TextBox x:Name="PrefixInput" Style="{StaticResource FormTextBox}" Height="36" MaxLength="80" local:Ui.Placeholder="Bearer "/>
+       </StackPanel>
+      </Grid>
+      <Button local:Ui.Icon="{StaticResource IconCloseCircle}" x:Name="ClearApiKeyButton" Content="清除当前密钥" Style="{StaticResource GhostButton}" HorizontalAlignment="Left"/>
      </StackPanel>
     </Expander>
-    <TextBlock Text="只支持 JSON POST，无需模型 ID。带动态签名的百度、腾讯等官方接口需要专用适配器，不能直接套用。密钥仅存 Windows 凭据管理器，修改地址不会把旧地址的密钥自动发给新地址。此接口可能收费，默认只手动翻译。"
-     Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,12,0,0"/>
+
+    <TextBlock Text="仅支持 JSON POST；密钥按接口与地址独立加密存储。"
+     Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="2,2,2,0"/>
    </StackPanel>
   </ScrollViewer>
-  <StackPanel Grid.Row="1" Margin="0,8,0,0">
-   <TextBlock x:Name="StatusText" TextWrapping="Wrap" Style="{StaticResource Caption}" Margin="0,0,0,8"/>
-   <WrapPanel HorizontalAlignment="Right">
-    <Button x:Name="TestButton" Content="测试翻译" Style="{StaticResource GhostButton}" Click="Test_Click" Margin="0,0,8,4"/>
-    <Button Content="保存" Style="{StaticResource GhostButton}" Click="Save_Click" Margin="0,0,8,4"/>
-    <Button Content="保存并使用" Style="{StaticResource PrimaryButton}" Click="SaveUse_Click" Margin="0,0,0,4"/>
-   </WrapPanel>
-  </StackPanel>
+  <Border Grid.Row="1" Margin="0,6,0,0" Padding="0,10,0,0"
+          BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="0,1,0,0">
+   <StackPanel>
+    <TextBlock x:Name="StatusText" TextWrapping="Wrap" Style="{StaticResource Caption}" Margin="0,0,0,8"/>
+    <WrapPanel HorizontalAlignment="Right">
+     <Button local:Ui.Icon="{StaticResource IconPlayCircle}" x:Name="TestButton" Content="测试翻译" Style="{StaticResource GhostButton}" Padding="12,6" Click="Test_Click" Margin="0,0,8,4"/>
+     <Button local:Ui.Icon="{StaticResource IconSave}" Content="保存" Style="{StaticResource GhostButton}" Padding="12,6" Click="Save_Click" Margin="0,0,8,4"/>
+     <Button local:Ui.Icon="{StaticResource IconCheckCircle}" Content="保存并使用" Style="{StaticResource PrimaryButton}" Padding="16,6" Click="SaveUse_Click" Margin="0,0,0,4"/>
+    </WrapPanel>
+   </StackPanel>
+  </Border>
  </Grid>
 </UserControl>

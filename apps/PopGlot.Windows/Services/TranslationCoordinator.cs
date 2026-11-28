@@ -96,12 +96,59 @@ internal interface ITranslationExecutor
         long epoch,
         CancellationToken cancellationToken);
 
+    TranslationStreamSession StreamVisionDraft(
+        ProviderSettings draftSettings,
+        string textApiKey,
+        string visionApiKey,
+        byte[] image,
+        string sourceLang,
+        string targetLang,
+        string sessionId,
+        long epoch,
+        CancellationToken cancellationToken,
+        string? style,
+        string? promptTemplate,
+        string? preferenceNote) =>
+        StreamVisionDraft(
+            draftSettings, textApiKey, visionApiKey, image, sourceLang, targetLang,
+            sessionId, epoch, cancellationToken);
+
     Task<TranslationResponse> TranslateFreeAsync(
         string source,
         string sourceLang,
         string targetLang,
         FreeEngineAuthorization authorization,
         CancellationToken cancellationToken);
+
+    Task<TranslationResponse> TranslateFreeAsync(
+        string source,
+        string sourceLang,
+        string targetLang,
+        FreeEngineAuthorization authorization,
+        CancellationToken cancellationToken,
+        CustomTranslationApiOptions? customApiOptionsOverride) =>
+        TranslateFreeAsync(source, sourceLang, targetLang, authorization, cancellationToken);
+
+    TextProfileResolution ResolveComparisonProfileById(string profileId) =>
+        ProfileManager.ResolveTextProfileById(profileId);
+
+    IReadOnlyList<CustomTranslationApiOptions> LoadCustomApis() =>
+        CustomTranslationApi.LoadAll();
+
+    ShellSettings LoadShellSettings() =>
+        ShellSettingsStore.Load();
+
+    PromptTemplateDto? TryGetActivePromptTemplate()
+    {
+        try
+        {
+            return CoreBridge.GetActivePromptTemplate();
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
 
     /// <summary>
     /// Streams a typed reading task with a frozen route and style anchor.
@@ -154,7 +201,7 @@ internal sealed class DefaultTranslationExecutor : ITranslationExecutor
         long epoch,
         CancellationToken cancellationToken) =>
         CoreBridge.TranslateTextStream(
-            apiKey, source, sourceLang, targetLang, sessionId, sessionId, epoch, null, cancellationToken);
+            apiKey, source, sourceLang, targetLang, $"{sessionId}-{Guid.NewGuid():N}", sessionId, epoch, null, cancellationToken);
 
     public TranslationStreamSession StreamText(
         string? apiKey,
@@ -166,7 +213,7 @@ internal sealed class DefaultTranslationExecutor : ITranslationExecutor
         CancellationToken cancellationToken,
         PromptAnchorSnapshot? preferenceAnchor) =>
         CoreBridge.TranslateTextStream(
-            apiKey, source, sourceLang, targetLang, sessionId, sessionId, epoch, null, cancellationToken,
+            apiKey, source, sourceLang, targetLang, $"{sessionId}-{Guid.NewGuid():N}", sessionId, epoch, null, cancellationToken,
             preferenceAnchor);
 
     public TranslationStreamSession StreamText(
@@ -184,7 +231,7 @@ internal sealed class DefaultTranslationExecutor : ITranslationExecutor
             sessionId, sessionId, epoch,
             maxBytes: Math.Clamp(maxResponseBytes, 1, TranslationStreamBuffer.DefaultMaxBytes));
         return CoreBridge.TranslateTextStream(
-            apiKey, source, sourceLang, targetLang, sessionId, sessionId, epoch, buffer, cancellationToken,
+            apiKey, source, sourceLang, targetLang, $"{sessionId}-{Guid.NewGuid():N}", sessionId, epoch, buffer, cancellationToken,
             preferenceAnchor);
     }
 
@@ -198,7 +245,7 @@ internal sealed class DefaultTranslationExecutor : ITranslationExecutor
         long epoch,
         CancellationToken cancellationToken) =>
         CoreBridge.TranslateTextDraftStream(
-            draftSettings, apiKey, source, sourceLang, targetLang, sessionId, sessionId, epoch, null, cancellationToken);
+            draftSettings, apiKey, source, sourceLang, targetLang, $"{sessionId}-{Guid.NewGuid():N}", sessionId, epoch, null, cancellationToken);
 
     public TranslationStreamSession StreamTextDraft(
         ProviderSettings draftSettings,
@@ -211,7 +258,7 @@ internal sealed class DefaultTranslationExecutor : ITranslationExecutor
         CancellationToken cancellationToken,
         PromptAnchorSnapshot? preferenceAnchor) =>
         CoreBridge.TranslateTextDraftStream(
-            draftSettings, apiKey, source, sourceLang, targetLang, sessionId, sessionId, epoch, null, cancellationToken,
+            draftSettings, apiKey, source, sourceLang, targetLang, $"{sessionId}-{Guid.NewGuid():N}", sessionId, epoch, null, cancellationToken,
             preferenceAnchor);
 
     public TranslationStreamSession StreamTextDraft(
@@ -230,7 +277,7 @@ internal sealed class DefaultTranslationExecutor : ITranslationExecutor
             sessionId, sessionId, epoch,
             maxBytes: Math.Clamp(maxResponseBytes, 1, TranslationStreamBuffer.DefaultMaxBytes));
         return CoreBridge.TranslateTextDraftStream(
-            draftSettings, apiKey, source, sourceLang, targetLang, sessionId, sessionId, epoch, buffer,
+            draftSettings, apiKey, source, sourceLang, targetLang, $"{sessionId}-{Guid.NewGuid():N}", sessionId, epoch, buffer,
             cancellationToken, preferenceAnchor);
     }
 
@@ -245,7 +292,36 @@ internal sealed class DefaultTranslationExecutor : ITranslationExecutor
         long epoch,
         CancellationToken cancellationToken) =>
         CoreBridge.TranslateVisionDraftStream(
-            draftSettings, textApiKey, visionApiKey, image, sourceLang, targetLang, sessionId, sessionId, epoch, null, cancellationToken);
+            draftSettings, textApiKey, visionApiKey, image, sourceLang, targetLang, $"{sessionId}-{Guid.NewGuid():N}", sessionId, epoch, null, cancellationToken);
+
+    public TranslationStreamSession StreamVisionDraft(
+        ProviderSettings draftSettings,
+        string textApiKey,
+        string visionApiKey,
+        byte[] image,
+        string sourceLang,
+        string targetLang,
+        string sessionId,
+        long epoch,
+        CancellationToken cancellationToken,
+        string? style,
+        string? promptTemplate,
+        string? preferenceNote) =>
+        CoreBridge.TranslateVisionDraftStream(
+            draftSettings,
+            textApiKey,
+            visionApiKey,
+            image,
+            sourceLang,
+            targetLang,
+            $"{sessionId}-{Guid.NewGuid():N}",
+            sessionId,
+            epoch,
+            null,
+            cancellationToken,
+            style: style,
+            promptTemplate: promptTemplate,
+            preferenceNote: preferenceNote);
 
     public Task<TranslationResponse> TranslateFreeAsync(
         string source,
@@ -253,7 +329,18 @@ internal sealed class DefaultTranslationExecutor : ITranslationExecutor
         string targetLang,
         FreeEngineAuthorization authorization,
         CancellationToken cancellationToken) =>
-        FreeTranslateService.TranslateAsync(source, sourceLang, targetLang, authorization, cancellationToken);
+        TranslateFreeAsync(source, sourceLang, targetLang, authorization, cancellationToken, customApiOptionsOverride: null);
+
+    public Task<TranslationResponse> TranslateFreeAsync(
+        string source,
+        string sourceLang,
+        string targetLang,
+        FreeEngineAuthorization authorization,
+        CancellationToken cancellationToken,
+        CustomTranslationApiOptions? customApiOptionsOverride) =>
+        FreeTranslateService.TranslateAsync(
+            source, sourceLang, targetLang, authorization, cancellationToken,
+            customApiOptionsOverride: customApiOptionsOverride);
 }
 
 /// <summary>
@@ -261,7 +348,7 @@ internal sealed class DefaultTranslationExecutor : ITranslationExecutor
 /// (Selection, Screenshot, Manual, QuickSearch) through an authoritative
 /// privacy, routing, error handling, and session tracking lifecycle.
 /// </summary>
-internal sealed class TranslationCoordinator
+internal sealed partial class TranslationCoordinator
 {
     /// <summary>
     /// Hard UTF-8 budget for the translated text retained by one text
@@ -272,6 +359,9 @@ internal sealed class TranslationCoordinator
 
     private readonly IHistoryRepository? _history;
     private readonly IVocabularyRepository? _vocabulary;
+
+    internal IHistoryRepository? HistoryRepository => _history;
+    internal IVocabularyRepository? VocabularyRepository => _vocabulary;
     private readonly ITranslationExecutor _executor;
     private readonly ISettingsService? _settingsService;
 
@@ -288,6 +378,8 @@ internal sealed class TranslationCoordinator
     }
 
     public static TranslationCoordinator Instance { get; } = new(new HistoryStore(), new VocabularyStore());
+
+    internal ProviderSettings GetCurrentSettings() => _executor.GetSettings();
 
     /// <summary>
     /// 文字线路判定的唯一事实来源：coordinator 的真实路由与 UI 的
@@ -452,13 +544,36 @@ internal sealed class TranslationCoordinator
         IProgress<TranslationStreamUpdate>? progress = null,
         TranslationSession? session = null,
         long epoch = 0,
-        long startTimestampTicks = 0)
+        long startTimestampTicks = 0,
+        CustomTranslationApiOptions? customApiOptionsOverride = null,
+        Action<Task>? onTransportStarted = null,
+        IReadOnlyCollection<FreeEngineProvider>? excludedAutoFreeProviders = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var selected = authorization.ResolvedProvider ?? FreeTranslateService.CurrentProvider();
         var resolved = selected == FreeEngineProvider.Auto
-            ? FreeTranslateService.SelectAutoProvider(source, sourceLang, targetLang) : selected;
+            ? FreeTranslateService.SelectAutoProvider(source, sourceLang, targetLang, excludedAutoFreeProviders) : selected;
         authorization = authorization.ForProvider(resolved, selected == FreeEngineProvider.Auto);
+        if (resolved == FreeEngineProvider.Custom)
+        {
+            var customOptions = customApiOptionsOverride ?? CustomTranslationApi.Load();
+            if (!customOptions.IsEnabled)
+            {
+                throw new TranslationErrorException(
+                    TranslationErrorKind.Configuration,
+                    $"自定义翻译 API「{customOptions.Name}」已在设置中停用。");
+            }
+            var customKey = CustomTranslationApi.LoadApiKeyFor(customOptions);
+            if (!OutboundPolicy.TryAuthorizeCustomApi(settings, customOptions, customKey, out var customDenial, out var customAuth) ||
+                customAuth is null)
+            {
+                throw new TranslationErrorException(
+                    customDenial?.Kind ?? TranslationErrorKind.Configuration,
+                    customDenial?.Message ?? "当前策略不允许使用该自定义翻译 API。");
+            }
+            authorization = customAuth;
+            customApiOptionsOverride = customOptions;
+        }
         // Plan against the actual recipient, not Google's URL budget when Auto chose Bing.
         // Freeze that recipient for all segments; configuration changes cannot reroute a tail.
         if (FreeTranslateService.NeedsBatching(source, resolved, out var chunkChars))
@@ -468,11 +583,13 @@ internal sealed class TranslationCoordinator
             {
                 return await TranslateFreeBatchedAsync(
                     settings, sourceLang, targetLang, authorization, batches,
-                    progress, session, epoch, startTimestampTicks, cancellationToken);
+                    progress, session, epoch, startTimestampTicks, cancellationToken,
+                    customApiOptionsOverride, onTransportStarted);
             }
         }
         var single = await TranslateFreeSingleWithTokenProtectionAsync(
-            settings, source, sourceLang, targetLang, authorization, cancellationToken);
+            settings, source, sourceLang, targetLang, authorization, cancellationToken,
+            customApiOptionsOverride, onTransportStarted);
         if (progress is not null && session is not null)
         {
             progress.Report(new TranslationStreamUpdate(
@@ -507,7 +624,9 @@ internal sealed class TranslationCoordinator
         TranslationSession? session,
         long epoch,
         long startTimestampTicks,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        CustomTranslationApiOptions? customApiOptionsOverride = null,
+        Action<Task>? onTransportStarted = null)
     {
         var merged = new StringBuilder();
         var warnings = new List<string>();
@@ -533,7 +652,8 @@ internal sealed class TranslationCoordinator
             try
             {
                 batchResponse = await TranslateFreeSingleWithTokenProtectionAsync(
-                    settings, batches[i], sourceLang, targetLang, authorization, cancellationToken);
+                    settings, batches[i], sourceLang, targetLang, authorization, cancellationToken,
+                    customApiOptionsOverride, onTransportStarted);
             }
             catch (OperationCanceledException)
             {
@@ -616,7 +736,9 @@ internal sealed class TranslationCoordinator
         string sourceLang,
         string targetLang,
         FreeEngineAuthorization authorization,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        CustomTranslationApiOptions? customApiOptionsOverride = null,
+        Action<Task>? onTransportStarted = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var activeFreeProvider = authorization.ResolvedProvider ?? FreeTranslateService.CurrentProvider();
@@ -626,14 +748,21 @@ internal sealed class TranslationCoordinator
              FreeTranslateService.SelectAutoProvider(source, sourceLang, targetLang) == FreeEngineProvider.Youdao);
         if (bypassTokenProtection)
         {
-            var unprotectedResponse = await _executor.TranslateFreeAsync(source, sourceLang, targetLang, authorization, cancellationToken);
+            var unprotectedTask = customApiOptionsOverride is not null
+                ? _executor.TranslateFreeAsync(source, sourceLang, targetLang, authorization, cancellationToken, customApiOptionsOverride)
+                : _executor.TranslateFreeAsync(source, sourceLang, targetLang, authorization, cancellationToken);
+            onTransportStarted?.Invoke(unprotectedTask);
+            var unprotectedResponse = await unprotectedTask;
             cancellationToken.ThrowIfCancellationRequested();
             return unprotectedResponse;
         }
 
         var protectedText = CoreBridge.ProtectTokens(source);
-        var response = await _executor.TranslateFreeAsync(
-            protectedText.SanitizedText, sourceLang, targetLang, authorization, cancellationToken);
+        var protectedTask = customApiOptionsOverride is not null
+            ? _executor.TranslateFreeAsync(protectedText.SanitizedText, sourceLang, targetLang, authorization, cancellationToken, customApiOptionsOverride)
+            : _executor.TranslateFreeAsync(protectedText.SanitizedText, sourceLang, targetLang, authorization, cancellationToken);
+        onTransportStarted?.Invoke(protectedTask);
+        var response = await protectedTask;
         cancellationToken.ThrowIfCancellationRequested();
         if (protectedText.Tokens.Count == 0)
         {
@@ -932,7 +1061,7 @@ internal sealed class TranslationCoordinator
         catch (Exception ex)
         {
             session.Stage = TranslationSessionStage.Failed;
-            session.Error = ClassifyException(ex);
+            session.Error = ClassifySessionException(ex, SessionHasConfiguredProvider(session));
             progress?.Report(new TranslationStreamUpdate(
                 SessionId: session.SessionId,
                 Epoch: epoch,
@@ -975,18 +1104,40 @@ internal sealed class TranslationCoordinator
         InteractionTraceCollector.Publish(trace);
     }
 
+    private ProviderRoute? ResolveSummaryRoute(string? explicitProfileId)
+    {
+        var routes = _executor.ResolveRoutes();
+        if (string.IsNullOrWhiteSpace(explicitProfileId))
+        {
+            return routes.Text is { } selected
+                ? new ProviderRoute(selected.Profile.Clone(), selected.CredentialTarget)
+                : null;
+        }
+
+        var trimmed = explicitProfileId.Trim();
+        if (routes.Text is { } activeRoute && string.Equals(activeRoute.Profile.Id, trimmed, StringComparison.Ordinal))
+        {
+            return new ProviderRoute(activeRoute.Profile.Clone(), activeRoute.CredentialTarget);
+        }
+        var resolution = _executor.ResolveComparisonProfileById(trimmed);
+        return resolution is { IsMissing: false, IsDisabled: false, Route: not null }
+            ? new ProviderRoute(resolution.Route.Profile.Clone(), resolution.Route.CredentialTarget)
+            : null;
+    }
+
     public SummaryRequestSnapshot CreateSummarySnapshot(
         string source,
         string sourceLang,
         string targetLang,
         TextTaskKind taskKind,
-        long generation)
+        long generation,
+        string? explicitProfileId = null)
     {
         var configVersion = ProfileManager.Revision;
         var settings = _executor.GetSettings();
-        var routes = _executor.ResolveRoutes();
-        var textRoute = routes.Text;
-        var engineId = textRoute?.Profile.Id ?? (settings.TargetsLocalRuntime ? "local" : "none");
+        var textRoute = ResolveSummaryRoute(explicitProfileId);
+        var engineId = textRoute?.Profile.Id ??
+            (!string.IsNullOrWhiteSpace(explicitProfileId) ? explicitProfileId.Trim() : (settings.TargetsLocalRuntime ? "local" : "none"));
         var model = GetSummaryModel(textRoute?.Profile, settings);
         var prompt = BuildPromptSessionSnapshot(sourceLang, targetLang);
         if (configVersion != ProfileManager.Revision)
@@ -1020,20 +1171,26 @@ internal sealed class TranslationCoordinator
             _ => profile?.TextModel ?? settings.TextModel,
         };
 
-    internal SummaryCapability EvaluateSummaryCapability()
+    internal SummaryCapability EvaluateSummaryCapability(string? explicitProfileId = null)
     {
         var settings = _executor.GetSettings();
-        var routes = _executor.ResolveRoutes();
-        var textRoute = routes.Text;
+        var textRoute = ResolveSummaryRoute(explicitProfileId);
         var apiKey = textRoute is null || textRoute.Profile.ExecutionFacts.IsManagedExecution ? null : _executor.LoadApiKey(textRoute.CredentialTarget);
         var shell = ShellSettingsStore.Load();
         var preferFree = false;
-        try
+        if (string.IsNullOrWhiteSpace(explicitProfileId))
         {
-            preferFree = ProfileManager.Load().PreferFreeEngine;
+            try
+            {
+                preferFree = ProfileManager.Load().PreferFreeEngine;
+            }
+            catch
+            {
+            }
         }
-        catch
+        else if (textRoute is null)
         {
+            return RouteCapabilityService.EvaluateForProfile(null, null, settings);
         }
 
         return RouteCapabilityService.Evaluate(
@@ -1047,7 +1204,8 @@ internal sealed class TranslationCoordinator
     public async Task<TranslationResponse> RunSummaryTaskAsync(
         SummaryRequestSnapshot snapshot,
         CancellationToken cancellationToken = default,
-        Action<string>? onDelta = null)
+        Action<string>? onDelta = null,
+        string? explicitProfileId = null)
     {
         if (!RuntimeGate.NewWorkAllowed)
         {
@@ -1057,15 +1215,14 @@ internal sealed class TranslationCoordinator
         using var requestCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         cancellationToken = requestCancellation.Token;
         var settings = _executor.GetSettings();
-        var routes = _executor.ResolveRoutes();
-        var textRoute = routes.Text is { } selected
-            ? new ProviderRoute(selected.Profile.Clone(), selected.CredentialTarget)
-            : null;
+        var textRoute = ResolveSummaryRoute(explicitProfileId);
+        var expectedEngineId = textRoute?.Profile.Id ??
+            (!string.IsNullOrWhiteSpace(explicitProfileId) ? explicitProfileId.Trim() : (settings.TargetsLocalRuntime ? "local" : "none"));
         // The identity and cache key were captured before this method was
         // scheduled. If the user switched engines meanwhile, do not send the
         // old task through the new route or label/cache it under the old one.
         if (snapshot.Identity.ConfigVersion != ProfileManager.Revision ||
-            !string.Equals(snapshot.Identity.EngineProfileId, textRoute?.Profile.Id ?? (settings.TargetsLocalRuntime ? "local" : "none"), StringComparison.Ordinal) ||
+            !string.Equals(snapshot.Identity.EngineProfileId, expectedEngineId, StringComparison.Ordinal) ||
             !string.Equals(snapshot.Identity.ModelName, GetSummaryModel(textRoute?.Profile, settings), StringComparison.Ordinal))
         {
             throw new OperationCanceledException("引擎已切换，请重新打开要点。", cancellationToken);
@@ -1073,9 +1230,9 @@ internal sealed class TranslationCoordinator
         var apiKey = textRoute is null || textRoute.Profile.ExecutionFacts.IsManagedExecution ? null : _executor.LoadApiKey(textRoute.CredentialTarget);
         var routeSettings = textRoute?.Profile.ToProviderSettings(settings) ?? settings;
         var isLocal = routeSettings?.TargetsLocalRuntime ?? settings.TargetsLocalRuntime;
-        if (textRoute is null && !isLocal)
+        if (textRoute is null && (!string.IsNullOrWhiteSpace(explicitProfileId) || !isLocal))
         {
-            throw new InvalidOperationException("请先在设置中配置模型引擎，再使用要点。免费引擎不能整理要点。");
+            throw new InvalidOperationException("请先在设置中配置模型引擎，再使用要点。免费引擎或自定义 JSON 接口不能整理要点。");
         }
         if (textRoute?.Profile.ExecutionFacts.IsManagedExecution == true)
         {
@@ -1284,10 +1441,10 @@ internal sealed class TranslationCoordinator
                 session.Stage = TranslationSessionStage.Failed;
                 session.Error = new TranslationError(
                     TranslationErrorKind.OcrFailed,
-                    "没有可用的截图翻译线路。",
-                    "任选其一：安装 Windows OCR 语言包（设置 → 时间和语言 → 语言和区域 → 语言选项 → 光学字符识别）；" +
-                    "在「设置 → 引擎」配置并启用支持图片的模型；或在「设置 → 隐私与数据」中允许截图上传。");
+                    DescribeUnavailableScreenshotRoute(settings.Mode, route, ocrAvailable),
+                    SuggestForUnavailableScreenshotRoute(settings.Mode, route, ocrAvailable));
                 onStageChanged?.Invoke(session.Stage);
+                CloseInteractionTrace(session);
                 return session;
             }
 
@@ -1309,72 +1466,92 @@ internal sealed class TranslationCoordinator
                     throw new InvalidOperationException("所选图片服务没有可执行配置。");
                 }
 
-                var visionStreamSession = _executor.StreamVisionDraft(
-                    visionRuntimeSettings,
-                    string.Empty,
-                    visionApiKey ?? string.Empty,
-                    imageBytes,
-                    sourceLang,
-                    targetLang,
-                    session.SessionId,
-                    epoch,
-                    cancellationToken);
+                var hasDistinctTextRoute = route.ScreenshotPipeline == ScreenshotPipeline.VisionOcr &&
+                    textRoute is not null &&
+                    !string.Equals(textRoute.Profile.Id, visionRoute.Profile.Id, StringComparison.Ordinal);
 
+                TranslationStreamSession? activeVisionStream = null;
                 try
                 {
-                    imageSentToProvider = true;
-                    imageLeftDevice = !visionRuntimeSettings.TargetsLocalRuntime;
-                    var startTicks = Stopwatch.GetTimestamp();
-                    var netStopwatch = Stopwatch.StartNew();
-
-                    response = await PumpStreamAsync(
-                        visionStreamSession,
-                        session,
-                        epoch,
-                        startTicks,
-                        progress,
-                        onStageChanged,
-                        textPrefix: string.Empty,
-                        cancellationToken);
-
-                    netStopwatch.Stop();
-                    networkElapsedMs = (ulong)netStopwatch.ElapsedMilliseconds;
-                    pipelineLabel = visionRuntimeSettings.TargetsLocalRuntime
-                        ? "本地视觉模型"
-                        : "视觉模型 · 独立服务";
-
-                    // 视觉直译：图片连指令一起交给视觉模型，文本阶段不存在，
-                    // 自定义 prompt 无从参与（VisionOcr 两段式在下方改写）。
-                    session.PipelineKind = TranslationPipelineKind.VisionDirect;
-                    session.TextExecutor = TranslationTextExecutor.None;
-                    session.PromptSupport = TranslationPromptSupport.NotApplicable;
-
-                    // 两段式：视觉模型只取它的 transcription（识别原文），
-                    // 译文交给文本模型流式生成。视觉调用自己的译文被丢弃。
-                    if (route.ScreenshotPipeline == ScreenshotPipeline.VisionOcr)
+                    if (!hasDistinctTextRoute)
                     {
-                        var recognized = response.Result.Transcription?.Trim();
+                        var visionResult = await ExecuteVisionDirectAsync(
+                            session,
+                            visionRoute,
+                            visionRuntimeSettings,
+                            visionApiKey,
+                            imageBytes,
+                            sourceLang,
+                            targetLang,
+                            epoch,
+                            progress,
+                            onStageChanged,
+                            cancellationToken,
+                            stream => activeVisionStream = stream);
+
+                        response = visionResult.Response;
+                        networkElapsedMs = visionResult.NetworkElapsedMs;
+                        imageSentToProvider = visionResult.ImageSent;
+                        imageLeftDevice = visionResult.ImageLeftDevice;
+                        pipelineLabel = visionResult.PipelineLabel;
+                    }
+                    else
+                    {
+                        // 历史残留双段 VisionOcr（独立文本模型）：静默提取文字，不刷第一阶段译文上屏，
+                        // 再流式输出唯一一次最终译文。
+                        var probeSession = new TranslationSession
+                        {
+                            InputSource = TranslationInputSource.Screenshot,
+                            SourceLanguage = sourceLang,
+                            TargetLanguage = targetLang,
+                            Stage = TranslationSessionStage.OcrRunning,
+                        };
+                        var probeStream = _executor.StreamVisionDraft(
+                            visionRuntimeSettings,
+                            string.Empty,
+                            visionApiKey ?? string.Empty,
+                            imageBytes,
+                            sourceLang,
+                            targetLang,
+                            session.SessionId,
+                            epoch,
+                            cancellationToken);
+                        activeVisionStream = probeStream;
+
+                        imageSentToProvider = true;
+                        imageLeftDevice = !visionRuntimeSettings.TargetsLocalRuntime;
+                        var stage1Stopwatch = Stopwatch.StartNew();
+                        var stage1Response = await PumpStreamAsync(
+                            probeStream,
+                            probeSession,
+                            epoch,
+                            Stopwatch.GetTimestamp(),
+                            progress: null,
+                            onStageChanged: null,
+                            textPrefix: string.Empty,
+                            cancellationToken);
+                        stage1Stopwatch.Stop();
+                        networkElapsedMs = (ulong)stage1Stopwatch.ElapsedMilliseconds;
+
+                        var recognized = stage1Response.Result.Transcription?.Trim();
                         if (string.IsNullOrWhiteSpace(recognized))
                         {
                             throw new InvalidOperationException(
                                 "视觉模型没有返回识别文字，无法交给文本模型翻译。可改用「视觉模型直译」，或换识别更稳的图片模型。");
                         }
 
-                        progress?.Report(new TranslationStreamUpdate(
-                            SessionId: session.SessionId,
-                            Epoch: epoch,
-                            Kind: TranslationStreamUpdateKind.Reset,
-                            Delta: string.Empty,
-                            AccumulatedText: string.Empty,
-                            AccumulatedCharCount: 0));
-
                         session.SourceText = recognized;
                         session.Transcription = recognized;
-                        if (LanguageCatalog.Normalize(sourceLang) == LanguageCatalog.Auto)
+                        (sourceLang, targetLang) = LanguageCatalog.ResolveSelectionDirection(recognized, sourceLang, targetLang);
+                        session.SourceLanguage = sourceLang;
+                        session.TargetLanguage = targetLang;
+                        if (IsSameNonChinesePair(sourceLang, targetLang))
                         {
-                            targetLang = LanguageCatalog.ResolveAutoTarget(recognized, targetLang);
-                            session.TargetLanguage = targetLang;
+                            throw new TranslationErrorException(
+                                TranslationErrorKind.SameLanguagePair,
+                                "原文与目标语言相同，请更换语言方向。");
                         }
+
                         session.Stage = TranslationSessionStage.Translating;
                         onStageChanged?.Invoke(session.Stage);
 
@@ -1393,9 +1570,9 @@ internal sealed class TranslationCoordinator
                             cancellationToken);
                         textStopwatch.Stop();
                         networkElapsedMs += (ulong)textStopwatch.ElapsedMilliseconds;
-                        pipelineLabel = visionRuntimeSettings.TargetsLocalRuntime
-                            ? "本地视觉识别 + 文本模型"
-                            : "视觉识别 + 文本模型";
+                        var actualEngineLabel = ResolveTextEngineLabel(
+                            session, textRoute, textRuntimeSettings, settings, response);
+                        pipelineLabel = $"视觉识别 · {actualEngineLabel}";
                     }
                 }
                 catch (OperationCanceledException)
@@ -1404,7 +1581,9 @@ internal sealed class TranslationCoordinator
                 }
                 catch (Exception visionError) when (
                     visionError is not SegmentSessionException &&
-                    visionStreamSession.Buffer.DeltaCount == 0 && ocrAvailable && settings.Mode == TranslationMode.Auto)
+                    (activeVisionStream?.Buffer.DeltaCount ?? 0) == 0 &&
+                    ocrAvailable &&
+                    settings.Mode == TranslationMode.Auto)
                 {
                     // Vision failed with zero visible delta, fall back to local
                     // OCR. A TEXT-phase segment failure never re-runs OCR: its
@@ -1433,63 +1612,39 @@ internal sealed class TranslationCoordinator
 
                     session.SourceText = recognized;
                     session.Transcription = recognized;
-                    if (LanguageCatalog.Normalize(sourceLang) == LanguageCatalog.Auto)
+                    (sourceLang, targetLang) = LanguageCatalog.ResolveSelectionDirection(recognized, sourceLang, targetLang);
+                    session.SourceLanguage = sourceLang;
+                    session.TargetLanguage = targetLang;
+                    if (IsSameNonChinesePair(sourceLang, targetLang))
                     {
-                        targetLang = LanguageCatalog.ResolveAutoTarget(recognized, targetLang);
-                        session.TargetLanguage = targetLang;
+                        throw new TranslationErrorException(
+                            TranslationErrorKind.SameLanguagePair,
+                            "原文与目标语言相同，请更换语言方向。");
                     }
-                    pipelineLabel = EngineWording.LocalOcrStepName;
                     routingReason = $"视觉模型失败（{visionError.Message}），已回退到本地 OCR。";
 
                     session.Stage = TranslationSessionStage.Translating;
                     onStageChanged?.Invoke(session.Stage);
 
                     var fallbackNetStopwatch = Stopwatch.StartNew();
-                    var fallbackStartTicks = Stopwatch.GetTimestamp();
-
-                    if ((textRuntimeSettings is not null &&
-                            (textRuntimeSettings.TextIsConfigured || textRuntimeSettings.TargetsLocalRuntime))
-                        || !string.IsNullOrWhiteSpace(textApiKey) || session.TextEngineProfile?.ExecutionFacts.TextCapable == true)
-                    {
-                        // Text-phase request start: freeze identity + compiled
-                        // anchor once, shared by every segment/retry below.
-                        var promptSnapshot = AttachPromptTemplateSnapshot(session, sourceLang, targetLang);
-                session.Trace?.Mark(TracePoint.PromptPrepared);
-
-                        MarkUserTextStage(session, textRuntimeSettings?.TargetsLocalRuntime ?? false, promptSnapshot);
-
-                        response = await TranslateProviderTextAsync(
-                            recognized,
-                            sourceLang,
-                            targetLang,
-                            textRuntimeSettings,
-                            textApiKey,
-                            session,
-                            epoch,
-                            fallbackStartTicks,
-                            promptSnapshot,
-                            progress,
-                            onStageChanged,
-                            cancellationToken);
-                    }
-                    else
-                    {
-                        if (!OutboundPolicy.AllowsFreeEngine(settings, out var freeDenial, out var freeAuth))
-                        {
-                            throw new InvalidOperationException(
-                                freeDenial is null ? "未允许出网翻译。" : $"{freeDenial.Message} {freeDenial.ActionableSuggestion}".Trim());
-                        }
-
-                        // 视觉失败回退 → 本地 OCR → 免费引擎：文本阶段风格未应用。
-                        MarkFreeTextStage(session);
-
-                        response = await TranslateFreeWithTokenProtectionAsync(
-                            settings, recognized, sourceLang, targetLang, freeAuth!, cancellationToken,
-                            progress, session, epoch, fallbackStartTicks);
-                    }
-
+                    response = await TranslateRecognizedTextAsync(
+                        session,
+                        recognized,
+                        sourceLang,
+                        targetLang,
+                        settings,
+                        textRuntimeSettings,
+                        textApiKey,
+                        epoch,
+                        progress,
+                        onStageChanged,
+                        cancellationToken);
                     fallbackNetStopwatch.Stop();
                     networkElapsedMs = (ulong)fallbackNetStopwatch.ElapsedMilliseconds;
+
+                    var actualEngineLabel = ResolveTextEngineLabel(
+                        session, textRoute, textRuntimeSettings, settings, response);
+                    pipelineLabel = EngineWording.LocalOcrPipelineLabel(actualEngineLabel);
                 }
             }
             else
@@ -1504,38 +1659,75 @@ internal sealed class TranslationCoordinator
 
                 if (string.IsNullOrWhiteSpace(recognized))
                 {
-                    throw new InvalidOperationException(
-                        "本机 OCR 没有识别出文字。换个更清晰、字号更大的区域再试；也可以到「Windows 设置 → 时间和语言 → 语言和区域」补装对应语言的「光学字符识别」，或在设置里允许截图走视觉模型。");
-                }
+                    if (CanAutoFallbackToVision(settings, visionRoute, visionRuntimeSettings))
+                    {
+                        session.Stage = TranslationSessionStage.Translating;
+                        onStageChanged?.Invoke(session.Stage);
 
-                session.SourceText = recognized;
-                session.Transcription = recognized;
-                if (LanguageCatalog.Normalize(sourceLang) == LanguageCatalog.Auto)
+                        var visionResult = await ExecuteVisionDirectAsync(
+                            session,
+                            visionRoute!,
+                            visionRuntimeSettings!,
+                            visionApiKey,
+                            imageBytes,
+                            sourceLang,
+                            targetLang,
+                            epoch,
+                            progress,
+                            onStageChanged,
+                            cancellationToken);
+
+                        response = visionResult.Response;
+                        networkElapsedMs = visionResult.NetworkElapsedMs;
+                        imageSentToProvider = visionResult.ImageSent;
+                        imageLeftDevice = visionResult.ImageLeftDevice;
+                        pipelineLabel = visionResult.PipelineLabel;
+                        routingReason = "本机 OCR 未识别出文字，已自动回退使用视觉模型直译。";
+                    }
+                    else
+                    {
+                        throw new InvalidOperationException(
+                            "本机 OCR 没有识别出文字。换个更清晰、字号更大的区域再试；也可以到「Windows 设置 → 时间和语言 → 语言和区域」补装对应语言的「光学字符识别」，或在设置里允许截图走视觉模型。");
+                    }
+                }
+                else
                 {
-                    targetLang = LanguageCatalog.ResolveAutoTarget(recognized, targetLang);
+                    session.SourceText = recognized;
+                    session.Transcription = recognized;
+                    (sourceLang, targetLang) = LanguageCatalog.ResolveSelectionDirection(recognized, sourceLang, targetLang);
+                    session.SourceLanguage = sourceLang;
                     session.TargetLanguage = targetLang;
+                    if (IsSameNonChinesePair(sourceLang, targetLang))
+                    {
+                        throw new TranslationErrorException(
+                            TranslationErrorKind.SameLanguagePair,
+                            "原文与目标语言相同，请更换语言方向。");
+                    }
+
+                    session.Stage = TranslationSessionStage.Translating;
+                    onStageChanged?.Invoke(session.Stage);
+
+                    var localNetStopwatch = Stopwatch.StartNew();
+
+                    response = await TranslateRecognizedTextAsync(
+                        session,
+                        recognized,
+                        sourceLang,
+                        targetLang,
+                        settings,
+                        textRuntimeSettings,
+                        textApiKey,
+                        epoch,
+                        progress,
+                        onStageChanged,
+                        cancellationToken);
+
+                    localNetStopwatch.Stop();
+                    networkElapsedMs = (ulong)localNetStopwatch.ElapsedMilliseconds;
+                    var actualEngineLabel = ResolveTextEngineLabel(
+                        session, textRoute, textRuntimeSettings, settings, response);
+                    pipelineLabel = EngineWording.LocalOcrPipelineLabel(actualEngineLabel);
                 }
-
-                session.Stage = TranslationSessionStage.Translating;
-                onStageChanged?.Invoke(session.Stage);
-
-                var localNetStopwatch = Stopwatch.StartNew();
-
-                response = await TranslateRecognizedTextAsync(
-                    session,
-                    recognized,
-                    sourceLang,
-                    targetLang,
-                    settings,
-                    textRuntimeSettings,
-                    textApiKey,
-                    epoch,
-                    progress,
-                    onStageChanged,
-                    cancellationToken);
-
-                localNetStopwatch.Stop();
-                networkElapsedMs = (ulong)localNetStopwatch.ElapsedMilliseconds;
             }
 
             session.PipelineLabel = pipelineLabel;
@@ -1543,7 +1735,10 @@ internal sealed class TranslationCoordinator
             session.ImageSentToProvider = imageSentToProvider;
             session.ImageLeftDevice = imageLeftDevice;
             session.ImageUploaded = imageLeftDevice;
-            var textLeavesDevice = session.TextEngineProfile?.ExecutionFacts.IsManagedExecution == true || textRuntimeSettings is not null && !textRuntimeSettings.TargetsLocalRuntime;
+            var textLeavesDevice =
+                session.TextEngineProfile?.ExecutionFacts.IsManagedExecution == true ||
+                (textRuntimeSettings is not null && !textRuntimeSettings.TargetsLocalRuntime) ||
+                session.TextExecutor == TranslationTextExecutor.FreeEngine;
             session.OutboundOccurred = imageLeftDevice || textLeavesDevice ||
                 (textRuntimeSettings is null && !string.IsNullOrWhiteSpace(textApiKey));
 
@@ -1603,7 +1798,7 @@ internal sealed class TranslationCoordinator
         catch (Exception ex)
         {
             session.Stage = TranslationSessionStage.Failed;
-            session.Error = ClassifyException(ex);
+            session.Error = ClassifySessionException(ex, SessionHasConfiguredProvider(session));
             progress?.Report(new TranslationStreamUpdate(
                 SessionId: session.SessionId,
                 Epoch: epoch,
@@ -1625,6 +1820,72 @@ internal sealed class TranslationCoordinator
     /// 行但截图路径尚无 CLI 通道"都不发送——绝不把 CLI/Unknown 档案当
     /// HTTP 档案执行，也绝不落回免费引擎。
     /// </summary>
+    /// <summary>
+    /// 截图线路「不可用」的如实文案：保留 Rust 路由表给出的具体原因
+    /// （<see cref="ResolvedRoute.ExplanationZh"/>），而不是用一句笼统的
+    /// 「没有可用的截图翻译线路」把它吞掉。用户在设置里明明有带图片模型的
+    /// 引擎却被告知没有线路时，必须能看到是哪一段（视觉服务、上传授权、
+    /// OCR 语言包）没有就绪。
+    /// </summary>
+    internal static string DescribeUnavailableScreenshotRoute(
+        TranslationMode mode,
+        ResolvedRoute route,
+        bool ocrAvailable)
+    {
+        var reason = route.ExplanationZh?.Trim();
+        var hasVisionService = route.Vision is not null;
+        var modeName = mode switch
+        {
+            TranslationMode.LocalOcr => "本机识别文字",
+            TranslationMode.VisionDirect => "视觉模型直接翻译图片",
+            TranslationMode.VisionOcr => "视觉模型识别，文字模型翻译",
+            _ => "自动选择",
+        };
+        if (mode == TranslationMode.VisionDirect || mode == TranslationMode.VisionOcr)
+        {
+            if (!hasVisionService)
+            {
+                return
+                    $"截图翻译方式设为「{modeName}」，但当前没有可用的图片服务：{reason} " +
+                    "文字线路切换到内置免费引擎或自定义 API 不会影响这里的视觉线路；图片服务跟随「设置 → 引擎」里已配置的默认引擎（需带图片模型）。";
+            }
+            return $"截图翻译方式设为「{modeName}」，但该图片服务当前不可用：{reason}";
+        }
+        if (mode == TranslationMode.LocalOcr)
+        {
+            return $"截图翻译方式设为「{modeName}」，但本机没有可用的 OCR 语言包：{reason}";
+        }
+        return $"没有可用的截图翻译线路：{reason}";
+    }
+
+    /// <summary>按当前模式与缺环给出最短的可操作建议，而不是把三条通用建议一起堆给用户。</summary>
+    internal static string SuggestForUnavailableScreenshotRoute(
+        TranslationMode mode,
+        ResolvedRoute route,
+        bool ocrAvailable)
+    {
+        var hasVisionService = route.Vision is not null;
+        if (mode is TranslationMode.VisionDirect or TranslationMode.VisionOcr)
+        {
+            if (!hasVisionService)
+            {
+                return ocrAvailable
+                    ? "任选其一：到「设置 → 引擎」给默认引擎选择图片模型；或把「设置 → 隐私与数据 → 截图翻译方式」改为「自动选择」/「本机识别文字」，用本机 OCR 识别后走当前文字线路。"
+                    : "到「设置 → 引擎」给默认引擎选择图片模型；或安装 Windows OCR 语言包后改为「自动选择」。";
+            }
+            return route.ExplanationZh?.Contains("未允许截图离开设备", StringComparison.Ordinal) == true || !route.MayUploadImage
+                ? "在「设置 → 隐私与数据」允许截图上传，或改用本机 OCR / 本地视觉服务。"
+                : "检查该图片服务的地址、密钥与模型名，或换一个图片服务。";
+        }
+        if (mode == TranslationMode.LocalOcr)
+        {
+            return "安装 Windows OCR 语言包（设置 → 时间和语言 → 语言和区域 → 语言选项 → 光学字符识别），或把截图翻译方式改为「自动选择」。";
+        }
+        return
+            "任选其一：安装 Windows OCR 语言包（设置 → 时间和语言 → 语言和区域 → 语言选项 → 光学字符识别）；" +
+            "在「设置 → 引擎」配置并启用支持图片的模型；或在「设置 → 隐私与数据」中允许截图上传。";
+    }
+
     private static TranslationError? TextStageExecutionBlocked(ProviderProfile? textProfile)
     {
         if (textProfile is null ||
@@ -1773,7 +2034,8 @@ internal sealed class TranslationCoordinator
         PromptSessionSnapshot? promptSnapshot,
         IProgress<TranslationStreamUpdate>? progress,
         Action<TranslationSessionStage>? onStageChanged,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Action<TranslationStreamSession>? onStreamStarted = null)
     {
         // CLI 托管执行不经原生 HTTP 栈，引擎级生成参数不适用：按自动预算规划。
         var budget = session.TextEngineProfile?.ExecutionFacts.IsManagedExecution == true
@@ -1801,6 +2063,7 @@ internal sealed class TranslationCoordinator
             var single = CreateTextStream(
                 segments[0], sourceLang, targetLang, textRuntimeSettings, textApiKey,
                 session.SessionId, epoch, preferenceAnchor, MaxTextSessionOutputBytes, cancellationToken, session.TextEngineProfile);
+            onStreamStarted?.Invoke(single);
             return await PumpStreamAsync(
                 single, session, epoch, startTimestampTicks, progress, onStageChanged,
                 textPrefix: string.Empty, cancellationToken);
@@ -1836,6 +2099,7 @@ internal sealed class TranslationCoordinator
             var streamSession = CreateTextStream(
                 segments[index], sourceLang, targetLang, textRuntimeSettings, textApiKey,
                 session.SessionId, epoch, preferenceAnchor, remainingOutputBytes, sessionCts.Token, session.TextEngineProfile);
+            onStreamStarted?.Invoke(streamSession);
             session.Trace?.Mark(TracePoint.TransportSubmitted);
 
             TranslationResponse segmentResponse;
@@ -2113,7 +2377,25 @@ internal sealed class TranslationCoordinator
         Stopwatch totalStopwatch,
         ulong ocrElapsedMs = 0,
         ulong routingElapsedMs = 0,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        ApplyFinalResponseCore(
+            session, response, sourceKind, epoch, progress, onStageChanged,
+            networkElapsedMs, totalStopwatch, ocrElapsedMs, routingElapsedMs,
+            cancellationToken, deferHistoryWrite: false);
+
+    private void ApplyFinalResponseCore(
+        TranslationSession session,
+        TranslationResponse response,
+        TranslationInputSource sourceKind,
+        long epoch,
+        IProgress<TranslationStreamUpdate>? progress,
+        Action<TranslationSessionStage>? onStageChanged,
+        ulong networkElapsedMs,
+        Stopwatch totalStopwatch,
+        ulong ocrElapsedMs,
+        ulong routingElapsedMs,
+        CancellationToken cancellationToken,
+        bool deferHistoryWrite)
     {
         session.Stage = TranslationSessionStage.Finalizing;
         onStageChanged?.Invoke(session.Stage);
@@ -2177,7 +2459,10 @@ internal sealed class TranslationCoordinator
 
         onStageChanged?.Invoke(session.Stage);
 
-        WriteHistoryOnce(session, sourceKind);
+        if (!deferHistoryWrite)
+        {
+            WriteHistoryOnce(session, sourceKind);
+        }
     }
 
     private void WriteHistoryOnce(TranslationSession session, TranslationInputSource sourceKind)
@@ -2213,7 +2498,8 @@ internal sealed class TranslationCoordinator
             session.TargetLanguage,
             session.PromptTemplateId,
             session.PromptTemplateName,
-            session.PromptTemplateRevision);
+            session.PromptTemplateRevision,
+            ResolveHistoryEngineName(session));
         var addResult = _history.TryAdd(entry, shellSettings.HistoryEnabled);
         // "Committed" means the store actually accepted the entry — a failed
         // write must not let the session claim a save that never happened.
@@ -2227,6 +2513,159 @@ internal sealed class TranslationCoordinator
         }
     }
 
+    private static string? ResolveHistoryEngineName(TranslationSession session)
+    {
+        if (!string.IsNullOrWhiteSpace(session.PipelineLabel))
+        {
+            return session.PipelineLabel.Trim();
+        }
+        if (session.TextEngineProfile is { Name.Length: > 0 } profile)
+        {
+            return TextRouteMenu.ShortName(profile);
+        }
+        return null;
+    }
+
+    private static bool SessionHasConfiguredProvider(TranslationSession session) =>
+        session.TextEngineProfile is not null ||
+        session.PipelineKind is TranslationPipelineKind.UserProvider
+            or TranslationPipelineKind.LocalModel
+            or TranslationPipelineKind.VisionDirect
+            or TranslationPipelineKind.OcrUserText;
+
+    private static bool IsSameNonChinesePair(string sourceLang, string targetLang)
+    {
+        var normSrc = LanguageCatalog.Normalize(sourceLang);
+        var normDst = LanguageCatalog.Normalize(targetLang);
+        var isChineseConversion = normSrc == "zh-CN" && normDst == "zh-TW" ||
+                                  normSrc == "zh-TW" && normDst == "zh-CN";
+        return normSrc != LanguageCatalog.Auto && normSrc == normDst && !isChineseConversion;
+    }
+
+    private static bool CanAutoFallbackToVision(
+        ProviderSettings settings,
+        ProviderRoute? visionRoute,
+        ProviderSettings? visionRuntimeSettings)
+    {
+        if (settings.Mode != TranslationMode.Auto ||
+            visionRoute is null ||
+            visionRuntimeSettings is null ||
+            settings.SafeDevMode ||
+            !settings.NetworkEnabled)
+        {
+            return false;
+        }
+        var endpointClass = ProviderSettings.ClassifyEndpoint(visionRoute.Profile.ApiBaseUrl);
+        return endpointClass switch
+        {
+            EndpointClass.Loopback => true,
+            EndpointClass.PrivateNetwork => visionRoute.Profile.AllowLanEndpoints && settings.AllowImageUploadInAuto,
+            _ => settings.AllowImageUploadInAuto,
+        };
+    }
+
+    private async Task<(TranslationResponse Response, ulong NetworkElapsedMs, string PipelineLabel, bool ImageSent, bool ImageLeftDevice)> ExecuteVisionDirectAsync(
+        TranslationSession session,
+        ProviderRoute visionRoute,
+        ProviderSettings visionRuntimeSettings,
+        string? visionApiKey,
+        byte[] imageBytes,
+        string sourceLang,
+        string targetLang,
+        long epoch,
+        IProgress<TranslationStreamUpdate>? progress,
+        Action<TranslationSessionStage>? onStageChanged,
+        CancellationToken cancellationToken,
+        Action<TranslationStreamSession>? onStreamStarted = null)
+    {
+        var promptSnapshot = AttachPromptTemplateSnapshot(session, sourceLang, targetLang);
+        session.Trace?.Mark(TracePoint.PromptPrepared);
+        var anchor = promptSnapshot?.Anchor;
+        var styleName = anchor is not null && !string.IsNullOrWhiteSpace(promptSnapshot?.Name)
+            ? promptSnapshot.Name
+            : null;
+        var promptTemplate = anchor?.Preference;
+
+        var visionStreamSession = _executor.StreamVisionDraft(
+            visionRuntimeSettings,
+            string.Empty,
+            visionApiKey ?? string.Empty,
+            imageBytes,
+            sourceLang,
+            targetLang,
+            session.SessionId,
+            epoch,
+            cancellationToken,
+            style: styleName,
+            promptTemplate: promptTemplate,
+            preferenceNote: null);
+        onStreamStarted?.Invoke(visionStreamSession);
+
+        session.PipelineKind = TranslationPipelineKind.VisionDirect;
+        session.TextExecutor = TranslationTextExecutor.None;
+        session.PromptSupport = anchor is not null
+            ? TranslationPromptSupport.Applied
+            : TranslationPromptSupport.NotApplicable;
+
+        var startTicks = Stopwatch.GetTimestamp();
+        var netStopwatch = Stopwatch.StartNew();
+        var response = await PumpStreamAsync(
+            visionStreamSession,
+            session,
+            epoch,
+            startTicks,
+            progress,
+            onStageChanged,
+            textPrefix: string.Empty,
+            cancellationToken);
+        netStopwatch.Stop();
+
+        var actualVisionLabel = ResolveVisionEngineLabel(visionRoute, visionRuntimeSettings);
+
+        return (
+            response,
+            (ulong)netStopwatch.ElapsedMilliseconds,
+            EngineWording.VisionPipelineLabel(actualVisionLabel),
+            ImageSent: true,
+            ImageLeftDevice: !visionRuntimeSettings.TargetsLocalRuntime);
+    }
+
+    private static string ResolveVisionEngineLabel(ProviderRoute visionRoute, ProviderSettings visionRuntimeSettings)
+    {
+        var name = TextRouteMenu.ShortName(visionRoute.Profile);
+        if (!string.IsNullOrWhiteSpace(name))
+        {
+            return name;
+        }
+        return visionRuntimeSettings.TargetsLocalRuntime ? "本地视觉模型" : "视觉模型";
+    }
+
+    private static string ResolveTextEngineLabel(
+        TranslationSession session,
+        ProviderRoute? textRoute,
+        ProviderSettings? textRuntimeSettings,
+        ProviderSettings settings,
+        TranslationResponse response)
+    {
+        if (!string.IsNullOrWhiteSpace(response.OverrideEngineLabel))
+        {
+            return response.OverrideEngineLabel;
+        }
+        if (textRoute?.Profile is { } activeProfile)
+        {
+            return TextRouteMenu.ShortName(activeProfile);
+        }
+        if (textRuntimeSettings?.TargetsLocalRuntime ?? settings.TargetsLocalRuntime)
+        {
+            return EngineWording.LocalModelName;
+        }
+        if (session.TextExecutor == TranslationTextExecutor.FreeEngine)
+        {
+            return EngineWording.ActiveFreeEngineName();
+        }
+        return DescribeProvider(textRuntimeSettings?.ProviderType ?? settings.ProviderType);
+    }
+
     private static string DescribeProvider(ProviderType providerType) => providerType switch
     {
         ProviderType.OpenAiCompatible => "OpenAI 兼容服务",
@@ -2236,7 +2675,10 @@ internal sealed class TranslationCoordinator
         _ => providerType.ToString(),
     };
 
-    internal static TranslationError ClassifyException(Exception ex)
+    internal static TranslationError ClassifyException(Exception ex) =>
+        ClassifySessionException(ex, hasConfiguredProvider: false);
+
+    private static TranslationError ClassifySessionException(Exception ex, bool hasConfiguredProvider)
     {
         var msg = ex.Message;
         if (ex is TranslationErrorException typedFailure)
@@ -2244,18 +2686,34 @@ internal sealed class TranslationCoordinator
             return typedFailure.Kind switch
             {
                 TranslationErrorKind.Cancelled => new(TranslationErrorKind.Cancelled, msg),
+                TranslationErrorKind.Configuration => new(TranslationErrorKind.Configuration, msg,
+                    "请在「设置 → 服务」检查当前引擎或接口配置。"),
+                TranslationErrorKind.SameLanguagePair => new(TranslationErrorKind.SameLanguagePair, msg,
+                    "请更换源语言或目标语言。"),
+                TranslationErrorKind.OcrFailed => new(TranslationErrorKind.OcrFailed, msg,
+                    "请框选更清晰的高对比度文字区域。"),
+                TranslationErrorKind.EmptyInput => new(TranslationErrorKind.EmptyInput, msg,
+                    "请输入或选择要翻译的文字。"),
+                TranslationErrorKind.Sensitive => new(TranslationErrorKind.Sensitive, msg,
+                    "已拦截疑似敏感内容，请确认后重试。"),
                 TranslationErrorKind.Timeout => new(TranslationErrorKind.Timeout, msg,
                     "请检查连接状态后重试。", IsTransient: true),
                 TranslationErrorKind.Transport => new(TranslationErrorKind.Transport, msg,
-                    "请检查本机网络连接后重试。", IsTransient: true),
+                    "请检查本机网络连接或代理后重试。", IsTransient: true),
+                TranslationErrorKind.NetworkDisabled => new(TranslationErrorKind.NetworkDisabled, msg,
+                    SuggestForNetworkDisabled(msg)),
                 TranslationErrorKind.OfflineOnly => new(TranslationErrorKind.OfflineOnly, msg,
                     "可在设置中关闭安全离线模式或配置本地模型服务。"),
                 TranslationErrorKind.RateLimited => new(TranslationErrorKind.RateLimited, msg,
                     "请稍候重试，或在设置中配置独立 API Key。", IsTransient: true),
                 TranslationErrorKind.Unauthorized => new(TranslationErrorKind.Unauthorized, msg,
                     "请检查 API Key 是否正确或已过期。"),
+                TranslationErrorKind.ServerError => new(TranslationErrorKind.ServerError, msg,
+                    "上游模型服务返回异常或流式响应中断，请稍后重试，或在「设置 → 服务」切换备用引擎/模型。", IsTransient: true),
                 TranslationErrorKind.ParseError => new(TranslationErrorKind.ParseError, msg,
-                    "请稍候重试，或在设置中配置自己的模型服务。"),
+                    hasConfiguredProvider
+                        ? "上游服务返回了无法解析的数据格式，请检查 Base URL、接口路径与模型名称是否匹配对应协议，或稍后重试。"
+                        : "服务返回了无法解析的响应，请稍候重试，或在设置中配置自己的模型服务。"),
                 _ => new(TranslationErrorKind.Unknown, msg, "请检查网络或服务配置后重试。"),
             };
         }
@@ -2263,6 +2721,9 @@ internal sealed class TranslationCoordinator
         {
             return freeFailure.Kind switch
             {
+                FreeTranslateFailureKind.Configuration => new TranslationError(
+                    TranslationErrorKind.Configuration, msg,
+                    "请在「设置 → 服务」开启可用公共翻译线路或配置 AI 引擎。"),
                 FreeTranslateFailureKind.RateLimited => new TranslationError(
                     TranslationErrorKind.RateLimited, msg,
                     "请稍候重试，或在设置中配置自己的模型服务。", IsTransient: true),
@@ -2270,8 +2731,13 @@ internal sealed class TranslationCoordinator
                     TranslationErrorKind.Unknown, msg,
                     "内置免费引擎无需 API Key；请稍后重试，或在设置中配置自己的模型服务。"),
                 FreeTranslateFailureKind.NetworkOrTimeout => new TranslationError(
-                    TranslationErrorKind.Unknown, msg,
-                    "请检查本机网络连接后重试。"),
+                    msg.Contains("超过", StringComparison.Ordinal) ||
+                    msg.Contains("timed out", StringComparison.OrdinalIgnoreCase)
+                        ? TranslationErrorKind.Timeout
+                        : TranslationErrorKind.Transport,
+                    msg,
+                    "请检查本机网络连接或代理后重试。",
+                    IsTransient: true),
                 FreeTranslateFailureKind.LongContent => new TranslationError(
                     TranslationErrorKind.Unknown, msg,
                     "请缩短内容，或在设置中配置自己的模型服务。"),
@@ -2299,5 +2765,22 @@ internal sealed class TranslationCoordinator
         }
         return new TranslationError(TranslationErrorKind.Unknown, msg,
             "请检查网络或服务配置后重试。");
+    }
+
+    private static string SuggestForNetworkDisabled(string msg)
+    {
+        if (msg.Contains("局域网", StringComparison.Ordinal) ||
+            msg.Contains("LAN", StringComparison.OrdinalIgnoreCase) ||
+            msg.Contains("private", StringComparison.OrdinalIgnoreCase))
+        {
+            return "请在「设置 → 服务」为该引擎开启「允许局域网请求」权限，或改用本机/已授权服务。";
+        }
+        if (msg.Contains("上传", StringComparison.Ordinal) ||
+            msg.Contains("截图", StringComparison.Ordinal) ||
+            msg.Contains("image", StringComparison.OrdinalIgnoreCase))
+        {
+            return "请在「设置 → 隐私与数据」开启截图上传授权，或改用本地 OCR / 本机视觉模型。";
+        }
+        return "请在「设置 → 隐私与数据」开启允许连接云端服务，或在「设置 → 服务」配置本地模型。";
     }
 }

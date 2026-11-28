@@ -55,7 +55,12 @@ internal static class DirectTests
             if (_expectedContext is { } context)
                 Program.Assert(request.Headers.Authorization?.Parameter == context.Token,
                     "a request must use only its captured account, never another saved registration");
-            if (uri.AbsolutePath == "/v1/models") return Json(new { models = new[] { new { slug = "fixture", display_name = "Fixture direct", visibility = "list" } } });
+            if (uri.AbsolutePath == "/v1/models")
+            {
+                return _scenario == "openai_data_models"
+                    ? Json(new { @object = "list", data = new[] { new { id = "gpt-5.1" } } })
+                    : Json(new { models = new[] { new { slug = "fixture", display_name = "Fixture direct", visibility = "list" } } });
+            }
             Program.Assert(uri.AbsolutePath == "/v1/responses", "use public Responses API");
             if (_scenario == "hold") { _requestEntered!.TrySetResult(); await Task.Delay(Timeout.Infinite, ct); }
             var text = await request.Content!.ReadAsStringAsync(ct); using var doc = JsonDocument.Parse(text); var root = doc.RootElement;
@@ -131,6 +136,14 @@ internal static class DirectTests
         Program.Assert(TranslationStyleMenu.ProbeNextTextRoute() == TranslationStyleSupport.Supported, "direct route does not need an API key");
         using var backend = new ChatGptDirectBackend(profile.DirectConnection!); var models = await backend.ListModelsAsync(CancellationToken.None);
         Program.Assert(models.Count == 1, "account-specific model catalog");
+        _scenario = "openai_data_models";
+        try
+        {
+            var openAiModels = await backend.ListModelsAsync(CancellationToken.None);
+            Program.Assert(openAiModels.Count == 1 && openAiModels[0].Id == "gpt-5.1",
+                "ListModelsAsync must also accept standard OpenAI /v1/models data[].id payload");
+        }
+        finally { _scenario = null; }
         var coordinator = new TranslationCoordinator(new HistoryStore());
         var session = await coordinator.TranslateTextAsync("Hello world", "en", "zh", TranslationInputSource.Manual);
         Program.Assert(session.Stage == TranslationSessionStage.Completed && session.TextExecutor == TranslationTextExecutor.ChatGptDirect, "main route dispatches direct HTTP without spawning CLI");

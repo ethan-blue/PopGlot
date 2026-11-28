@@ -62,6 +62,19 @@ internal enum TracePoint
     CliReady,
     CliAccountChecked,
     CliTurnSubmitted,
+
+    CaptureSnapshotStarted,
+    CaptureSnapshotEnded,
+    CaptureOverlayRenderCallback,
+    OcrStarted,
+    OcrEnded,
+    WebViewEnvironmentStarted,
+    WebViewEnvironmentReady,
+    WebViewControllerReady,
+    WorkbenchNavigationStarted,
+    WorkbenchPageReady,
+    WorkbenchInitSent,
+    WorkbenchInitialized,
 }
 
 /// <summary>

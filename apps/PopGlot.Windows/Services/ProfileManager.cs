@@ -42,6 +42,7 @@ internal sealed class ProviderProfile
         ReasoningLevel = source.ReasoningLevel;
         ContextTokens = source.ContextTokens;
         OutputTokens = source.OutputTokens;
+        IsEnabled = source.IsEnabled;
     }
 
     public ProviderProfile Clone() => new(this);
@@ -114,6 +115,9 @@ internal sealed class ProviderProfile
     /// </summary>
     public AiConnections.CliConnectionSettings? CliConnection { get; set; }
     public AiConnections.DirectConnectionSettings? DirectConnection { get; set; }
+
+    /// <summary>Whether this engine is enabled in the quick switcher and routing.</summary>
+    public bool IsEnabled { get; set; } = true;
 
     /// <summary>Typed view of <see cref="ExecutionKind"/>; unknown stays unknown.</summary>
     public AiConnections.EngineExecutionKind ResolvedExecutionKind =>
@@ -260,6 +264,12 @@ internal sealed class ProviderProfile
 /// and vision can run against entirely different services.
 internal sealed record ProviderRoute(ProviderProfile Profile, string CredentialTarget);
 
+internal sealed record TextProfileResolution(
+    ProviderRoute? Route,
+    bool IsMissing,
+    bool IsDisabled,
+    string? NotReadyReason);
+
 internal enum ScreenshotPipeline
 {
     Unavailable,
@@ -319,28 +329,43 @@ internal sealed class CoreProductConfig
     public ProviderProfile? TryGetActiveProfile() =>
         PreferFreeEngine
             ? null
-            : Profiles.FirstOrDefault(p => p.Id == ActiveProfileId && p.SupportsText) ??
-              Profiles.FirstOrDefault(p => p.SupportsText);
+            : Profiles.FirstOrDefault(p => p.Id == ActiveProfileId && p.SupportsText && p.IsEnabled) ??
+              Profiles.FirstOrDefault(p => p.SupportsText && p.IsEnabled);
 
     /// <summary>
     /// The explicit default vision service, or the text service when vision
     /// is configured to follow it. Empty configuration still resolves null.
     /// P05: vision eligibility consumes the typed execution facts — a CLI
     /// profile never claims vision, so screenshots never enter a CLI channel.
+    ///
+    /// 「视觉跟随文字」跟随的是**已配置的默认引擎**（<see cref="ActiveProfileId"/>），
+    /// 而不是当前文字线路：用户把文字切到内置免费引擎或自定义翻译 API
+    /// （<see cref="PreferFreeEngine"/>）时，只替换文字这一段，截图的视觉线路
+    /// 继续跟随已配置的引擎。否则切换到免费引擎会连带让视觉线路消失，
+    /// 强制视觉模式下截图直接「没有可用的线路」，而设置里明明有一个带图片
+    /// 模型的引擎。
     /// </summary>
     public ProviderProfile? TryGetVisionProfile()
     {
         if (string.IsNullOrEmpty(VisionProfileId))
         {
-            return TryGetActiveProfile() is { } active && active.ExecutionFacts.VisionCapable
-                ? active
-                : null;
+            return TryGetConfiguredDefaultProfile() is { ExecutionFacts.VisionCapable: true } follows ? follows : null;
         }
-        return Profiles.FirstOrDefault(p => p.Id == VisionProfileId) is { } explicitVision &&
+        return Profiles.FirstOrDefault(p => p.Id == VisionProfileId && p.IsEnabled) is { } explicitVision &&
             explicitVision.ExecutionFacts.VisionCapable
             ? explicitVision
             : null;
     }
+
+    /// <summary>
+    /// The configured default text engine regardless of whether TEXT is
+    /// currently routed through the free engine or a custom API. This is the
+    /// service the screenshot vision leg follows when no explicit vision
+    /// profile is pinned. Disabled profiles are never followed.
+    /// </summary>
+    public ProviderProfile? TryGetConfiguredDefaultProfile() =>
+        Profiles.FirstOrDefault(p => p.Id == ActiveProfileId && p.IsEnabled) ??
+        Profiles.FirstOrDefault(p => p.SupportsText && p.IsEnabled);
 }
 
 /// <summary>
@@ -729,6 +754,49 @@ internal static class ProfileManager
             SaveLocked(config);
             AiConnections.CliTranslationExecutor.CancelProfile(id);
         }
+        PruneComparisonSettingsInStore();
+    }
+
+    public static CoreProductConfig SetProfileEnabled(string id, bool enabled)
+    {
+        CoreProductConfig saved;
+        var changed = false;
+        lock (Gate)
+        {
+            var config = Load();
+            var profile = config.Profiles.FirstOrDefault(p => p.Id == id);
+            if (profile is null)
+            {
+                return config;
+            }
+            profile.IsEnabled = enabled;
+            if (!enabled && config.ActiveProfileId == id)
+            {
+                var next = config.Profiles.FirstOrDefault(p => p.Id != id && p.SupportsText && p.IsEnabled);
+                config.ActiveProfileId = next?.Id ?? string.Empty;
+                if (next is null)
+                {
+                    config.PreferFreeEngine = true;
+                }
+            }
+            else if (enabled && string.IsNullOrEmpty(config.ActiveProfileId) && profile.SupportsText)
+            {
+                config.ActiveProfileId = id;
+            }
+            if (!enabled && string.Equals(config.VisionProfileId, id, StringComparison.Ordinal))
+            {
+                config.VisionProfileId = null;
+            }
+            SaveLocked(config);
+            ApplyActiveToCore(config);
+            saved = config;
+            changed = true;
+        }
+        if (changed && !enabled)
+        {
+            PruneComparisonSettingsInStore();
+        }
+        return saved;
     }
 
     private static void SaveLocked(CoreProductConfig config)
@@ -857,6 +925,7 @@ internal static class ProfileManager
     /// </summary>
     public static bool TrySwitchActiveProfile(string profileId, out string error)
     {
+        bool switched;
         lock (Gate)
         {
             var config = Load();
@@ -881,8 +950,13 @@ internal static class ProfileManager
             SaveLocked(config);
             ApplyActiveToCore(config);
             error = string.Empty;
-            return true;
+            switched = true;
         }
+        if (switched)
+        {
+            DisableComparisonIfEnabled();
+        }
+        return switched;
     }
 
     /// <summary>
@@ -903,9 +977,15 @@ internal static class ProfileManager
             return false;
         }
         var shell = ShellSettingsStore.Load();
-        if (shell.FreeEngineProvider != provider)
+        if (shell.FreeEngineProvider != provider || shell.TranslationComparison is { Enabled: true })
         {
-            ShellSettingsStore.Update(current => current with { FreeEngineProvider = provider });
+            ShellSettingsStore.Update(current => current with
+            {
+                FreeEngineProvider = provider,
+                TranslationComparison = current.TranslationComparison is { Enabled: true } comp
+                    ? comp with { Enabled = false }
+                    : current.TranslationComparison,
+            });
         }
         lock (Gate)
         {
@@ -915,6 +995,63 @@ internal static class ProfileManager
             ApplyActiveToCore(config);
             error = string.Empty;
             return true;
+        }
+    }
+
+    public static bool TrySwitchToCustomTranslationApi(string customApiId, out string error)
+    {
+        var settings = CoreBridge.GetSettings();
+        if (!OutboundPolicy.AllowsFreeEngine(settings, out var denial))
+        {
+            error = denial is null
+                ? "当前策略不允许使用免费引擎。"
+                : $"{denial.Message} {denial.ActionableSuggestion}".Trim();
+            return false;
+        }
+        var entry = CustomTranslationApi.LoadAll().FirstOrDefault(x => string.Equals(x.Id, customApiId, StringComparison.Ordinal));
+        if (entry is null)
+        {
+            error = "该自定义翻译 API 已不存在，请刷新列表。";
+            return false;
+        }
+        if (!entry.IsEnabled)
+        {
+            CustomTranslationApi.SetEnabled(entry.Id, true);
+        }
+        ShellSettingsStore.Update(current => current with
+        {
+            FreeEngineProvider = FreeEngineProvider.Custom,
+            ActiveCustomTranslationApiId = entry.Id,
+            TranslationComparison = current.TranslationComparison is { Enabled: true } comp
+                ? comp with { Enabled = false }
+                : current.TranslationComparison,
+        });
+        lock (Gate)
+        {
+            var config = Load();
+            config.PreferFreeEngine = true;
+            SaveLocked(config);
+            ApplyActiveToCore(config);
+            error = string.Empty;
+            return true;
+        }
+    }
+
+    private static void DisableComparisonIfEnabled()
+    {
+        try
+        {
+            if (ShellSettingsStore.Load().TranslationComparison is { Enabled: true })
+            {
+                ShellSettingsStore.Update(current =>
+                    current.TranslationComparison is { Enabled: true } comp
+                        ? current with { TranslationComparison = comp with { Enabled = false } }
+                        : current);
+            }
+        }
+        catch
+        {
+            // Best-effort sync; never fail single-engine switch if shell store is unavailable in tests.
         }
     }
 
@@ -1051,17 +1188,30 @@ internal static class ProfileManager
 
         wasTextDefault = profileId == config.ActiveProfileId;
         wasVisionDefault = profileId == config.VisionProfileId;
-        var nextDefault = config.Profiles.FirstOrDefault(p => p.Id != profileId && p.SupportsText);
+        var nextDefault = config.Profiles.FirstOrDefault(p => p.Id != profileId && p.IsEnabled && p.SupportsText);
 
         config.Profiles.RemoveAll(p => p.Id == profileId);
         if (wasTextDefault)
         {
             config.ActiveProfileId = nextDefault?.Id ?? string.Empty;
         }
+        if (nextDefault is null && !config.Profiles.Any(p => p.IsEnabled && p.SupportsText))
+        {
+            config.PreferFreeEngine = true;
+        }
         if (wasVisionDefault)
         {
             config.VisionProfileId = null;
         }
+        try
+        {
+            ApplyActiveToCore(config);
+        }
+        catch
+        {
+            // Pure unit tests may call TryDeleteProfile without an initialized native core.
+        }
+        PruneComparisonSettingsInStoreCore(config);
         return true;
     }
 
@@ -1101,19 +1251,57 @@ internal static class ProfileManager
     public static (ProviderRoute? Text, ProviderRoute? Vision) ResolveRoutes()
     {
         var config = Load();
-        var textProfile = config.TryGetActiveProfile();
-        if (textProfile is null)
+        // Text and vision are independent legs. A user who routes TEXT through
+        // the built-in free engine or a custom API (no HTTP text profile) can
+        // still own a vision-capable engine for screenshots; returning early
+        // here used to make the vision leg vanish with the text leg.
+        ProviderRoute? textRoute = null;
+        if (config.TryGetActiveProfile() is { } textProfile)
         {
-            return (null, null);
+            textRoute = new ProviderRoute(textProfile, ResolveCredentialTargetFor(textProfile));
         }
-        var textRoute = new ProviderRoute(textProfile, ResolveCredentialTargetFor(textProfile));
 
-        var visionProfile = config.TryGetVisionProfile();
-        if (visionProfile is null || !IsVisionReady(visionProfile))
+        ProviderRoute? visionRoute = null;
+        if (config.TryGetVisionProfile() is { } visionProfile && IsVisionReady(visionProfile))
         {
-            return (textRoute, null);
+            visionRoute = new ProviderRoute(visionProfile, ResolveCredentialTargetFor(visionProfile));
         }
-        return (textRoute, new ProviderRoute(visionProfile, ResolveCredentialTargetFor(visionProfile)));
+        return (textRoute, visionRoute);
+    }
+
+    public static TextProfileResolution ResolveTextProfileById(string? profileId)
+    {
+        if (string.IsNullOrWhiteSpace(profileId))
+        {
+            return new TextProfileResolution(null, IsMissing: true, IsDisabled: false, "引擎 ID 不能为空");
+        }
+        var config = Load();
+        var profile = config.Profiles.FirstOrDefault(p => string.Equals(p.Id, profileId.Trim(), StringComparison.Ordinal));
+        if (profile is null)
+        {
+            return new TextProfileResolution(null, IsMissing: true, IsDisabled: false, "该 AI 服务在当前配置中不存在或已被删除");
+        }
+        var cloned = profile.Clone();
+        var route = new ProviderRoute(cloned, ResolveCredentialTargetFor(cloned));
+        if (!cloned.IsEnabled)
+        {
+            return new TextProfileResolution(route, IsMissing: false, IsDisabled: true, $"「{cloned.Name}」已在设置中停用");
+        }
+        if (!cloned.SupportsText)
+        {
+            return new TextProfileResolution(route, IsMissing: false, IsDisabled: false, $"「{cloned.Name}」未配置文字模型");
+        }
+        if (!IsProfileExecutable(cloned, out var notReady))
+        {
+            return new TextProfileResolution(route, IsMissing: false, IsDisabled: false, notReady);
+        }
+        return new TextProfileResolution(route, IsMissing: false, IsDisabled: false, null);
+    }
+
+    public static ProviderRoute? TryResolveTextRouteById(string? profileId)
+    {
+        var resolution = ResolveTextProfileById(profileId);
+        return resolution is { IsMissing: false, Route: not null } ? resolution.Route : null;
     }
 
     /// <summary>
@@ -1145,6 +1333,8 @@ internal static class ProfileManager
              !string.IsNullOrWhiteSpace(_credentialProbe(providers.Vision.CredentialTarget)));
         var visionConfigured = providers.Vision is not null && visionReachable && visionCredentialPresent;
 
+        var config = Load();
+        var textRouteAvailable = providers.Text is not null || IsFreeOrCustomTextRouteAvailable(config, settings);
         var facts = new ScreenshotRouteFacts(
             RequestedMode: settings.Mode.ToString(),
             VisionConfigured: visionConfigured,
@@ -1157,7 +1347,7 @@ internal static class ProfileManager
             ImageUploadAllowed: settings.AllowImageUploadInAuto,
             AllowLanEndpoints: providers.Vision?.Profile.AllowLanEndpoints ?? settings.AllowLanEndpoints,
             LocalOcrAvailable: localOcrAvailable,
-            TextRouteAvailable: providers.Text is not null);
+            TextRouteAvailable: textRouteAvailable);
 
         var decision = CoreBridge.SelectRoute(facts);
         var pipeline = decision.SelectedMode switch
@@ -1204,7 +1394,7 @@ internal static class ProfileManager
     /// </summary>
     public static bool IsVisionReady(ProviderProfile profile)
     {
-        if (!profile.SupportsVision || string.IsNullOrWhiteSpace(profile.VisionModel))
+        if (!profile.IsEnabled || !profile.SupportsVision || string.IsNullOrWhiteSpace(profile.VisionModel))
         {
             return false;
         }
@@ -1223,6 +1413,174 @@ internal static class ProfileManager
             return CredentialStore.HasApiKey(resolvedTarget);
         }
         catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    internal static bool IsComparisonRefAvailable(
+        ComparisonEngineRef reference,
+        CoreProductConfig? config = null,
+        ShellSettings? shell = null)
+    {
+        if (reference is null)
+        {
+            return false;
+        }
+        IReadOnlyList<CustomTranslationApiOptions>? customApis = null;
+        if (reference.Kind == ComparisonEngineKind.CustomApi)
+        {
+            try
+            {
+                customApis = CustomTranslationApi.LoadAll();
+            }
+            catch
+            {
+                customApis = [];
+            }
+        }
+        return IsComparisonRefAvailableCore(reference, config, shell, customApis);
+    }
+
+    internal static bool IsComparisonRefAvailable(
+        ComparisonEngineRef reference,
+        CoreProductConfig? config,
+        ShellSettings? shell,
+        IReadOnlyList<CustomTranslationApiOptions>? customApis)
+    {
+        if (reference is null)
+        {
+            return false;
+        }
+        return IsComparisonRefAvailableCore(reference, config, shell, customApis);
+    }
+
+    internal static void PruneComparisonSettingsInStore() =>
+        PruneComparisonSettingsInStoreCore(configOverride: null);
+
+    private static void PruneComparisonSettingsInStoreCore(CoreProductConfig? configOverride)
+    {
+        try
+        {
+            var current = ShellSettingsStore.Load();
+            if (current.TranslationComparison is null)
+            {
+                return;
+            }
+            var config = configOverride ?? Load();
+            var customApis = CustomTranslationApi.LoadAll();
+            var pruned = current.TranslationComparison.PruneUnavailable(reference =>
+                IsComparisonRefAvailableCore(reference, config, current, customApis));
+            var persisted = ComparisonSettings.NormalizeForPersistence(pruned);
+            if (AreComparisonSettingsEquivalent(persisted, current.TranslationComparison))
+            {
+                return;
+            }
+
+            ShellSettingsStore.Update(latest =>
+            {
+                if (latest.TranslationComparison is null)
+                {
+                    return latest;
+                }
+                var latestPruned = latest.TranslationComparison.PruneUnavailable(reference =>
+                    IsComparisonRefAvailableCore(reference, config, latest, customApis));
+                var latestPersisted = ComparisonSettings.NormalizeForPersistence(latestPruned);
+                return AreComparisonSettingsEquivalent(latestPersisted, latest.TranslationComparison)
+                    ? latest
+                    : latest with { TranslationComparison = latestPersisted };
+            });
+        }
+        catch
+        {
+            // Best-effort cleanup; must not crash callers on transient IO/test hosts.
+        }
+    }
+
+    private static bool IsComparisonRefAvailableCore(
+        ComparisonEngineRef reference,
+        CoreProductConfig? config,
+        ShellSettings? shell,
+        IReadOnlyList<CustomTranslationApiOptions>? customApis)
+    {
+        var normalized = reference.Normalize();
+        if (normalized is null)
+        {
+            return false;
+        }
+        switch (normalized.Kind)
+        {
+            case ComparisonEngineKind.Profile:
+                config ??= Load();
+                var profile = config.Profiles.FirstOrDefault(p =>
+                    string.Equals(p.Id, normalized.Id, StringComparison.Ordinal));
+                return profile is { IsEnabled: true, SupportsText: true } &&
+                    (!profile.ExecutionFacts.IsManagedExecution || profile.ExecutionFacts.TextCapable);
+
+            case ComparisonEngineKind.FreeProvider:
+                if (!Enum.TryParse<FreeEngineProvider>(normalized.Id, ignoreCase: true, out var provider) ||
+                    !ComparisonEngineRef.IsSupportedFreeProvider(provider))
+                {
+                    return false;
+                }
+                shell ??= ShellSettingsStore.Load();
+                return !shell.IsFreeRouteDisabled(provider);
+
+            case ComparisonEngineKind.CustomApi:
+                customApis ??= CustomTranslationApi.LoadAll();
+                var custom = customApis.FirstOrDefault(x =>
+                    string.Equals(x.Id, normalized.Id, StringComparison.Ordinal));
+                return custom is { IsEnabled: true };
+
+            default:
+                return false;
+        }
+    }
+
+    private static bool AreComparisonSettingsEquivalent(ComparisonSettings? a, ComparisonSettings? b)
+    {
+        if (a is null && b is null) return true;
+        if (a is null || b is null) return false;
+        if (a.Enabled != b.Enabled) return false;
+        var listA = a.Engines ?? [];
+        var listB = b.Engines ?? [];
+        if (listA.Count != listB.Count) return false;
+        for (var i = 0; i < listA.Count; i++)
+        {
+            if (listA[i] != listB[i]) return false;
+        }
+        return true;
+    }
+
+    private static bool IsFreeOrCustomTextRouteAvailable(CoreProductConfig config, ProviderSettings settings)
+    {
+        if (!config.PreferFreeEngine)
+        {
+            return false;
+        }
+        try
+        {
+            var shell = ShellSettingsStore.Load();
+            if (shell.FreeEngineProvider == FreeEngineProvider.Custom)
+            {
+                var custom = CustomTranslationApi.LoadActive(shell.ActiveCustomTranslationApiId);
+                var key = CustomTranslationApi.LoadApiKeyFor(custom);
+                return OutboundPolicy.TryAuthorizeCustomApi(settings, custom, key, out _, out _);
+            }
+            if (!OutboundPolicy.AllowsFreeEngine(settings, out _))
+            {
+                return false;
+            }
+            if (shell.FreeEngineProvider == FreeEngineProvider.Auto)
+            {
+                return !shell.IsFreeRouteDisabled(FreeEngineProvider.Google) ||
+                       !shell.IsFreeRouteDisabled(FreeEngineProvider.Bing) ||
+                       !shell.IsFreeRouteDisabled(FreeEngineProvider.Youdao) ||
+                       !shell.IsFreeRouteDisabled(FreeEngineProvider.MyMemory);
+            }
+            return !shell.IsFreeRouteDisabled(shell.FreeEngineProvider);
+        }
+        catch
         {
             return false;
         }

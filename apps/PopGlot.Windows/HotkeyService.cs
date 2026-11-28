@@ -113,6 +113,14 @@ internal sealed partial class HotkeyService : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(hotkeys);
 
+        if (!_suspended && !_degraded && _registered.Count == hotkeys.Count &&
+            hotkeys.All(pair => _current.TryGetValue(pair.Key, out var current) && current == pair.Value))
+        {
+            conflict = null;
+            failure = null;
+            return true;
+        }
+
         var previous = _current;
         UnregisterAll();
         if (RegisterSet(hotkeys, out conflict, out failure))
@@ -742,7 +750,14 @@ internal sealed partial class HotkeyService : IDisposable
         if (!_suspended && message == WmHotkey && _registered.TryGetValue(wParam.ToInt32(), out var action))
         {
             handled = true;
-            Pressed?.Invoke(this, action);
+            var payload = unchecked((uint)lParam.ToInt64());
+            // Windows may have queued the old combination before this ID was reused.
+            if (_current.TryGetValue(action, out var binding) &&
+                (payload & 0xFFFF) == binding.Modifiers &&
+                (payload >> 16) == binding.VirtualKey)
+            {
+                Pressed?.Invoke(this, action);
+            }
         }
         return 0;
     }

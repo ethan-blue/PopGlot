@@ -7,11 +7,11 @@ PopGlot 首发使用 WPF 获得可靠的 Windows 桌面交互，但 Rust Core �
 ## 当前结构
 
 ```text
-apps/PopGlot.Windows       WPF Shell、托盘、四快捷键、剪贴板事务、截图、流式浮窗、控制中心、资料库、服务 Profile、Coordinator
-crates/popglot-domain      领域 DTO、自动路由、受保护 Token、Provider Profile 数据模型、流式协议
-crates/popglot-core        配置、应用编排、统一 Provider、SSE 解析、Text-first 组装、基准评测与有界 HTTP
+apps/PopGlot.Windows       WPF Shell、托盘、六快捷键、剪贴板事务、截图、流式浮窗、控制中心、资料库、多引擎 Profile、Coordinator、内置免费引擎、自定义 API 与 AI 连接器
+crates/popglot-domain      领域 DTO、自动路由、受保护 Token、Provider/代理/语言归一化模型、流式协议
+crates/popglot-core        Core 设置/Prompt 持久化、统一 Provider（含生成策略与传输池）、SSE 解析、Text-first 组装、TextJobManager、基准评测与有界 HTTP
 crates/popglot-ffi         窄 C ABI、流式 Callback 桥接；唯一允许裸指针的 Rust crate
-scripts                    构建和验证入口
+scripts                    构建、安装包与验证入口
 ```
 
 `popglot-domain` 和 `popglot-core` 禁止依赖 WPF、Win32、HWND、注册表或 Windows 路径。配置目录由 Shell 传入；API Key 的安全保存由 Windows Shell 实现。
@@ -31,13 +31,14 @@ scripts                    构建和验证入口
 ### 流式 C ABI 与 Callback 契约
 
 流式接口导出声明为：
-- `popglot_translate_text_stream(..., callback, user_data)`
-- `popglot_translate_vision_stream(..., callback, user_data)`
-- `popglot_test_connection_stream(..., callback, user_data)`
+- `popglot_translate_text_stream_v1` / `popglot_translate_text_stream_v2(..., callback, user_data)`
+- `popglot_translate_text_draft_stream_v1` / `popglot_translate_text_draft_stream_v2(..., callback, user_data)`
+- `popglot_translate_vision_draft_stream_v1(..., callback, user_data)`
+- `popglot_text_task_stream_v1` / `popglot_text_task_draft_stream_v1(..., callback, user_data)`
 
 回调函数签名遵循 C ABI：
 ```c
-int32_t (*PopGlotStreamCallback)(const uint8_t* delta_ptr, size_t delta_len, void* user_data);
+int32_t (*PopglotStreamCallbackV1)(void* user_data, int32_t event_type, const char* payload, size_t byte_len);
 ```
 - **Delta 传递**：Rust 侧将已解码的有效 UTF-8 增量切片以非空指针和字节长度传给宿主；
 - **主动 Abort 控制**：宿主回调返回 `0` 表示继续接收流，返回非零值（如 `1`）时 Rust 立即中止当前 HTTP 流并释放连接；
@@ -106,7 +107,7 @@ CaptureFrame → local OCR → layout normalization → token protection
 → text stream Provider → SSE / TextFirst → stream deltas → restoration → result
 ```
 
-该路线不上传截图。模型遗漏、复制或修改任一占位符时最多严格重试一次；仍失败则展示安全降级结果，不输出被改写的代码。
+该路线不上传截图。模型遗漏、复制或修改任一占位符时，不发起暗中重发；直接将结果标记为 `is_partial = true` 并附带明确告警，同时保留已还原部分，不输出被篡改或未还原的占位符。
 
 ### Vision Direct（支持视觉流式）
 
@@ -142,7 +143,7 @@ CaptureFrame → image limits/redaction → vision stream model
 - 同时最多一个前台翻译请求；新会话先取消并关闭旧会话。
 - 启动只创建单实例、托盘、主题和一个隐藏热键窗口；主窗口在首次使用时构建，资料库、OCR 状态与服务列表按需刷新。剪贴板等待与重试全部使用异步延迟，不在 UI 线程上 Sleep。
 - 图片最多 8 MiB、序列化请求最多 12 MiB、流式单事件最大 256 KiB、完整响应正文最多 4 MiB。
-- HTTP 连接超时 5 秒、总请求 45 秒；仅对连接/超时以及 408、429、500、502、503、504 重试一次，`Retry-After` 最多等待 2 秒。
+- HTTP 连接超时 5 秒、非流式总请求超时 120 秒、流式空闲超时 120 秒、流式总上限 600 秒；仅对连接/超时以及 408、429、500、502、503、504 在尚未输出可见增量前有限重试（默认最多 1 次），`Retry-After` 最多等待 2 秒。
 - 本地历史默认开启（`HistoryEnabled = true`），最多 200 条、90 天、4 MiB，截图位图不入库，partial 状态绝不入库。
 - 截图位图、编码流、HTTP Request/Response、取消源和计时器使用词法作用域或 `Dispose`/`await using`。
 - WPF `App` 拥有并释放托盘与热键；浮窗拥有并取消自身生命周期令牌。
@@ -160,7 +161,7 @@ CaptureFrame → image limits/redaction → vision stream model
 - Clippy 全 targets 且 warnings-as-errors
 - WPF warnings-as-errors 构建
 - 无密钥启动冒烟测试
-- 零依赖 Windows 逻辑测试：361 项逻辑测试覆盖剪贴板事务、边界定位、状态机、快捷键迁移、历史过滤、流式管道、推荐服务与主题对比度。
+- 零依赖 Windows 纯逻辑与集成测试（`PureTests`、`LogicTests`、`CliTests`）：覆盖剪贴板事务、边界定位、状态机、快捷键迁移、历史/生词本、流式管道、AI 连接器、代理路由与主题对比度。
 
 ## 依赖与协议依据
 

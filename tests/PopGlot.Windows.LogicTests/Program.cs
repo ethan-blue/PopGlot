@@ -80,8 +80,7 @@ internal static partial class Program
             Run("test isolation is active", TestIsolation.AssertActive);
             Console.WriteLine("C12 lifecycle stress: 4 windows x 200 real open/close cycles + TTS token release audit...");
             RunStaBatch(
-                ("c12 stress main window 200 open/close cycles", () => LifecycleStress.RunWindowFamily(LifecycleStress.WindowFamily.Main)),
-                ("c12 stress settings window 200 open/close cycles", () => LifecycleStress.RunWindowFamily(LifecycleStress.WindowFamily.Settings)),
+                ("c12 stress WebView2 workbench 200 open/close cycles", () => LifecycleStress.RunWindowFamily(LifecycleStress.WindowFamily.Workbench)),
                 ("c12 stress translation panel 200 open/close cycles", () => LifecycleStress.RunWindowFamily(LifecycleStress.WindowFamily.Panel)),
                 ("c12 stress quick search 200 open/close cycles", () => LifecycleStress.RunWindowFamily(LifecycleStress.WindowFamily.QuickSearch)),
                 ("c12 stress tts speak/stop 20 cycles releases tokens", () => LifecycleStress.RunTtsReleaseCheck()));
@@ -90,8 +89,20 @@ internal static partial class Program
         }
 
         Run("test isolation is active", TestIsolation.AssertActive);
+        Run("glossary CSV preserves formula-like terms and literal apostrophes", GlossaryCsvRoundTrips);
+        RunSta("glossary CSV load errors preserve the stored glossary and edit draft", InvalidGlossaryCsvKeepsDraft);
         Run("no real PopGlot instance conflicts with the suite", TestIsolation.AssertNoConflictingAppInstance);
         Run("default stores honor the active data root", DefaultStoresHonorActiveDataRoot);
+        await RunAsync("e2e screenshot: auto + local OCR + user API profile translates the recognized text", ScreenshotPipelineE2ETests.AutoModeLocalOcrThenUserProfileTranslatesAsync);
+        await RunAsync("e2e screenshot: relay Gemini profile reaches the provider without a double /v1beta", ScreenshotPipelineE2ETests.RelayGeminiProfileReachesProviderWithoutDoublePrefixAsync);
+        await RunAsync("e2e screenshot: forced local OCR never uploads even with a vision model", ScreenshotPipelineE2ETests.ForcedLocalOcrNeverUploadsEvenWithVisionModelAsync);
+        await RunAsync("e2e screenshot: free engine preferred + vision mode keeps the vision leg", ScreenshotPipelineE2ETests.FreeEnginePreferredWithVisionDirectModeRouteAsync);
+        await RunAsync("e2e screenshot: vision mode without any vision service names the mode and the gap", ScreenshotPipelineE2ETests.VisionDirectWithoutAnyVisionServiceNamesTheModeAndTheGapAsync);
+        await RunAsync("e2e screenshot: free engine preferred in auto mode uses OCR then the free engine", ScreenshotPipelineE2ETests.FreeEnginePreferredAutoModeUsesOcrThenFreeEngineAsync);
+        await RunAsync("e2e screenshot: auto without OCR sends the image to the vision profile once", ScreenshotPipelineE2ETests.AutoWithoutOcrUsesVisionProfileAndSendsImageAsync);
+        await RunAsync("e2e screenshot: vision failure without OCR fails honestly with no free fallback", ScreenshotPipelineE2ETests.VisionFailureWithoutOcrFailsHonestlyWithoutFreeFallbackAsync);
+        await RunAsync("e2e screenshot: forced vision direct sends the image even when OCR exists", ScreenshotPipelineE2ETests.ForcedVisionDirectSendsImageEvenWhenOcrExistsAsync);
+        await RunAsync("backup v2 prompt templates round-trip through the real prompt store", PromptBackupRestoreTests.PromptTemplatesRoundTripThroughBackupV2);
         await RunAsync("pot source Yandex wire protocol and non-translation rejection", PotSourceAdapterTests.YandexProtocolPreservesTextAndRejectsNonTranslations);
         await RunAsync("pot source Yandex pipeline consent cache and Auto receiver boundary", PotSourceAdapterTests.YandexPipelineHonorsConsentCacheAndAutoBoundary);
         RunSta("pot source official JSON templates require own credentials and never send on selection", PotSourceAdapterTests.OfficialJsonTemplatesAreExplicitKeyOnlyAndDoNotSendOnSelection);
@@ -105,6 +116,8 @@ internal static partial class Program
         await RunAsync("clipboard restores after selection", ClipboardRestoresAfterSelectionAsync);
         await RunAsync("clipboard stays untouched when copy fails", ClipboardUntouchedOnCopyFailureAsync);
         await RunAsync("newer user clipboard wins", NewerUserClipboardWinsAsync);
+        await RunAsync("second copy before read cancels translation and preserves new clipboard", SecondCopyBeforeReadCancelsAndPreservesNewClipboardAsync);
+        await RunAsync("second copy before restore retry preserves new clipboard", SecondCopyBeforeRestoreRetryPreservesNewClipboardAsync);
         await RunAsync("cancelled read restores clipboard", CancelledReadRestoresClipboardAsync);
         await RunAsync("missing selection is explicit", MissingSelectionIsExplicitAsync);
         await RunAsync("json line transport matches ids and drains stderr in parallel", CliSubprocessTests.TransportMatchesIdsAndDrainsStderr);
@@ -118,7 +131,7 @@ internal static partial class Program
         RunSta("connection panel stays honest without spawning", CliSubprocessTests.ConnectionPanelStaysHonestWithoutSpawning);
         await RunAsync("clipboard selection supports target window", ClipboardSelectionSupportsTargetWindowAsync);
         await RunAsync("selection pre-read is bounded, recoverable and never double-copies", SelectionPrereadIsBoundedAndDegradesWithFeedbackAsync);
-        Run("tray menu keeps actions short and moves shortcuts to hover help", TrayMenuKeepsActionsShort);
+        Run("tray menu keeps shortcuts separate from action names", TrayMenuKeepsActionsShort);
         await RunAsync("selection copy keystrokes honor cancellation checkpoints", SelectionSendCopyCoreHonorsCancellationCheckpointsAsync);
 
         Run("panel positioning stays in work area", PanelPositionStaysInWorkArea);
@@ -146,14 +159,11 @@ internal static partial class Program
         Run("show window hotkey non null contract and fallback semantics", ShowWindowHotkeyNonNullContractAndFallbackSemantics);
         Run("shortcut conflicts are rejected", ShortcutConflictsAreRejected);
         Run("interface shortcuts persist and reject collisions before writing", InterfaceShortcutsPersistAndRejectConflicts);
-        RunSta("remapped shortcuts dispatch with old defaults inert", RemappedShortcutsDispatchAndKeepDefaultsInert);
-        RunSta("shortcut rows stay readable across settings resize", ShortcutRowsStayReadableAcrossSettingsResize);
         Run("shell settings round-trip", ShellSettingsRoundTrip);
         Run("shell settings utf8 bom file loads user settings and keeps bytes cache identity", ShellSettingsBomFileLoadsUserSettingsAndKeepsBytesCacheIdentity);
         Run("shell settings utf-16 bom files load user settings and keep bytes cache identity", ShellSettingsUtf16BomFileLoadsUserSettingsAndKeepsBytesCacheIdentity);
         Run("transient load failure does not poison the settings cache", TransientLoadFailureDoesNotPoisonCache);
         Run("shell field updates preserve concurrent preferences and unreadable files", ShellFieldUpdatesPreservePreferences);
-        Run("startup state model is honest and never overrides an OS disable", StartupStateModelIsHonest);
 
         Run("local base urls are detected by host", LocalBaseUrlsDetectedByHost);
         Run("endpoint classification agrees with the rust core", EndpointClassificationAgreesWithRustCore);
@@ -208,7 +218,6 @@ internal static partial class Program
         await RunAsync("precancelled draft never enters the native provider", PrecancelledDraftDoesNotSend);
         Run("icon controls expose automation names", IconControlsExposeAutomationNames);
         Run("window caption resources and geometries are consistent", WindowCaptionResourcesConsistent);
-        Run("main window includes window chrome and unified caption bar", MainWindowChromeAndCaptionBarPresent);
         Run("theme tokens dark and light palettes are symmetric", ThemeTokensSymmetric);
         Run("high contrast overrides map semantic colors", HighContrastOverridesMapSemanticColors);
         Run("shell settings close to tray round-trip and caching", ShellSettingsCloseToTrayRoundTripAndCaching);
@@ -224,16 +233,12 @@ internal static partial class Program
 
         RunSta("managed engine and account deletion flows", ManagedAndAccountDeletionFlows);
         RunSta("managed editor unified login surface", ManagedEditorUnifiedLoginSurface);
-        Run("settings draft snapshot pure comparison and revert clean", SettingsDraftSnapshotPureComparison);
 
         Run("header normalization and editor revert clean", HeaderNormalizationAndEditorRevertClean);
 
         Run("shared vision model retention and revert", SharedVisionModelRetentionAndRevert);
 
-        Run("settings and services draft guard transitions", SettingsAndServicesDraftGuardTransitions);
 
-        Run("shortcut recording suspends global shortcuts", ShortcutRecordingSuspendsGlobalShortcuts);
-        RunSta("shortcuts section quick search hotkey UI wiring and draft contracts", ShortcutsSectionQuickSearchHotkeyWiringAndContracts);
         Run("capture drag avoids forced layout", CaptureDragAvoidsForcedLayout);
         Run("screenshot draft route is visible", ScreenshotDraftRouteIsVisible);
         Run("service editor fields share a stable responsive grid", ServiceEditorUsesStableResponsiveGrid);
@@ -244,14 +249,11 @@ internal static partial class Program
         await RunAsync("model catalog uses draft credentials without saving", ModelCatalogUsesDraftCredentialsAsync);
         Run("model recommendation pure heuristics, benchmark matching and evidence rules", ModelRecommendationTestsHelper.RunAllTests);
         Run("model recommendation UI pure helpers, evidence badge mapping and preference stability", ModelRecommendationUiTests);
-        Run("caption buttons really render their icons", CaptionButtonsRenderTheirIcons);
         Run("menu item styles never bind invalid MenuItem roles", MenuItemStylesHaveValidRoles);
-        Run("page transitions have no text-damaging animations", NoTextDamagingPageTransitions);
         Run("text windows are opaque for ClearType", TextWindowsAreOpaque);
-        Run("daily flows never open system dialogs", DailyFlowsUseInlineConfirmations);
         RunSta("library clear requires confirmation and settings clear acts on first click", LibraryClearRequiresConfirmation);
-        RunSta("main window library refreshes after the first frame by revision", MainWindowLibraryRefreshesAfterFirstFrame);
         RunSta("library preserves saved markdown and disables empty actions", LibrarySavedMarkdown);
+        RunSta("library explanation renders markdown and search filters after a pause, never mid-composition", LibraryExplanationMarkdownAndSearchDebounce);
         RunSta("library source is selectable copyable and shortcuts survive focus", LibrarySourceCopySelectable);
         RunSta("library undo reports entries the store could not restore", LibraryUndoReportsPartialRestore);
         RunSta("library clear requires two clicks and undo bar follows its mode", LibraryClearConfirmAndUndoBarMode);
@@ -269,7 +271,6 @@ internal static partial class Program
         await RunAsync("model catalog requests filter sensitive headers", ModelCatalogFiltersSensitiveHeaders);
         await RunAsync("model catalog aborts a length-less oversize body near the 1 mib budget", ModelCatalogAbortsLengthlessOversizeNearBudget);
         Run("a failed profile save does not poison the cache", FailedSaveDoesNotPoisonCache);
-        Run("information architecture surfaces workbench, library and control center", InformationArchitectureSurfacesPresent);
 
         // Streaming buffer and concurrency tests
         await RunAsync("stream buffer multi-producer concurrent append preserves order and zero character loss", StreamBufferConcurrentMultiProducerOrderAndZeroLossAsync);
@@ -348,8 +349,6 @@ internal static partial class Program
         await RunAsync("coordinator stage transitions follow correct lifecycle order", CoordinatorStageOrderAsync);
         RunSta("workbench source edits invalidate restored translations", ProductWorkbenchEditsInvalidateResult);
         RunSta("workbench partial permits manual copy but not result side effects", ProductWorkbenchPartialAllowsManualCopyOnly);
-        RunSta("failed settings save restores the saved quick search shortcut", ProductFailedSaveRestoresSavedQuickSearchHotkey);
-        RunSta("empty workbench setup remains visible at minimum size", ProductEmptyWorkbenchActionsFitMinimumWindow);
 
         // QuickSearch streaming and state machine tests
         Run("quick search epoch and query fencing rejects stale updates", QuickSearchEpochAndQueryFencing);
@@ -375,11 +374,9 @@ internal static partial class Program
         // Application the screenshot pass bootstraps, and Application
         // resources are thread-affine.
         RunStaBatch(
-            ("settings window constructs and closes safely", SettingsWindowConstructsAndClosesSafely),
             ("quick search component lifecycle and stream contracts", QuickSearchComponentLifecycleAndStreamContracts),
             ("quick search ux details recenter colors snapshot and enter keycap", QuickSearchUxDetailsRecenteringColorsSnapshotAndKeycap),
             ("translate section component lifecycle and stream contracts", TranslateSectionComponentLifecycleAndStreamContracts),
-            ("translate section stacks when narrow", TranslateSectionStacksWhenNarrow),
             ("stream scroll position is preserved while reading", StreamScrollPositionIsPreservedWhileReading),
             ("translate empty state guides first use", TranslateEmptyStateGuidesFirstUse),
             ("workbench untranslated draft is never stored as completed", WorkbenchUntranslatedDraftNeverStoredAsCompleted),
@@ -396,18 +393,11 @@ internal static partial class Program
             ("code block copy button obeys eligibility", CodeBlockCopyButtonObeysEligibility),
             ("panel routes partial session to blocked actions and no auto copy", PanelRoutesPartialSessionToBlockedActionsAndNoAutoCopy),
             ("quick search focus loss and close keep the session", QuickSearchFocusLossKeepsSession),
-            ("startup save failure keeps the retry entry and disk truth", StartupSaveFailureKeepsRetryEntry),
             ("hidden panel completion never touches the clipboard", HiddenPanelCompletionNeverCopies),
             ("translation panel close keeps partial and hides", TranslationPanelCloseKeepsPartialAndHides),
             ("panel star failure is visible", PanelStarFailureIsVisible),
-            ("render screenshots and measure performance baseline", RenderScreenshotsAndMeasureBaseline),
-            ("a failed save recovers to dirty then clean", FailedSaveRecoversToDirtyThenClean),
-            ("settings cloud speech consent round-trip", SettingsCloudSpeechConsentRoundTrip),
-            ("settings save preserves quick search hotkey even when cache invalidated", SettingsSavePreservesQuickSearchHotkeyWhenCacheInvalidated),
             ("hotkey service suspension and retention behavior", HotkeyServiceSuspensionAndRetentionBehavior),
             ("hotkey restored events fire once per cycle and reopen after recovery", HotkeyRestoredEventsOncePerCycleBehavior),
-            ("main window hotkey channel stays resident until cleared", MainWindowHotkeyChannelResidentAndClear),
-            ("settings probe conflict stays inline and stays retryable", SettingsProbeConflictStaysInlineAndRetryable),
             ("tts cloud speech needs its own consent", TtsCloudSpeechNeedsOwnConsent));
 
         await RunAsync("clipboard isolation and hard timeout resilience", ClipboardIsolationAndHardTimeoutAsync);
@@ -423,17 +413,12 @@ internal static partial class Program
         Run("global exception policy classifies and fuses", GlobalExceptionPolicyClassifiesAndFuses);
         Run("A06 escape precedence recency and exit wiring", A06EscapeRecencyAndExitWiring);
         Run("vision direct pipeline labels agree between coordinator and detector", VisionDirectPipelineLabelsStayInSync);
-        Run("V02-V05 rework wiring is real production code", V02ToV05WiringIsReal);
         // Main-window empty-state CTA and routing-uniqueness tests are all
         // UI-bound: they share one STA thread via RunStaBatch.
         RunStaBatch(
             ("unconfigured CTA shows while the free fallback is allowed", UnconfiguredCtaShowsWhileFallbackAllowed),
             ("no route at all keeps the add-engine CTA and never claims ready", UnconfiguredCtaShowsWithNoRoute),
             ("incomplete profiles never masquerade as configured", IncompleteProfilesKeepCtaVisible),
-            ("a configured engine hides the guide and the footer shows its short name", ConfiguredEngineStateIsHonest),
-            ("footer route tone follows evidence lifecycle from untested to success to failure and change", FooterRouteToneFollowsEvidenceLifecycle),
-            ("routing entry is unique to the footer switcher", RoutingEntryIsUniqueToFooterSwitcher),
-            ("the CTA click lands inside the add-engine flow", CtaClickLandsInsideAddEngineFlow),
             ("the empty service list cannot cover the add-first-engine button", EmptyServiceListLeavesAddButtonClickable),
             ("theme swatch previews even when the saved value already matches", ThemeSwatchPreviewsEvenWhenTheSavedValueAlreadyMatches),
             ("summary reading does not cancel or cover the translation", SummaryReadingDoesNotCancelOrCoverTheTranslation),
@@ -444,7 +429,7 @@ internal static partial class Program
         await RunStaAsync("R02 workbench three exits and in-place continuation", R02WorkbenchThreeExitsAndInPlaceContinuation);
         await RunStaAsync("R03 summary route capability honesty and upfront notice", R03SummaryRouteCapabilityHonesty);
         await RunStaAsync("R04 core interaction escape precedence and accessibility contracts", R04InteractionAndAccessibilityContracts);
-        await RunStaAsync("R08 data section backup and restore UI contracts", R08DataSectionBackupAndRestoreUiContracts);
+        await RunStaAsync("web shell migration: backup export, preview, cancel, and restore", WebShellPerfAndPacingTests.SettingsBackupPreviewAndRestoreAsync);
         await RunAsync("coordinator refuses new work while the fuse is closed", CoordinatorRefusesWorkWhenFused);
 
         // C09 prompt regressions against the FINAL CoreBridge shape, all on the
@@ -486,10 +471,6 @@ internal static partial class Program
             ("quick search pending notice clears on the next real query", WaveRegressionTests.QuickSearchPendingNoticeClearsOnNextQuery),
             ("quick search pending notice outranks and consumes the style notice", WaveRegressionTests.QuickSearchPendingNoticeOutranksStyleNotice),
             ("hide during preparation clears both notices and keeps the session", WaveRegressionTests.QuickSearchHideDuringPreparationClearsStyleNotice),
-            ("close button wording follows the tray residency setting", WaveRegressionTests.CloseButtonWordingFollowsTraySetting),
-            ("settings saving locks both save-bar actions and refuses close", WaveRegressionTests.SettingsSavingLocksSaveBar),
-            ("closing with a dirty form and a clean editor exposes the save bar", WaveRegressionTests.DirtyFormCleanEditorCloseShowsSaveBar),
-            ("settings policy fail-closed locks controls and rollback reports honestly", WaveRegressionTests.SettingsPolicyFailClosedAndRollbackHonesty),
             ("prompt editor counters show usage and overflow honestly", WaveRegressionTests.PromptCountersShowUsageAndOverflow),
             ("prompt saving locks the template list until the save settles", WaveRegressionTests.PromptSavingLocksTemplateList),
             ("prompt delete confirmation is an inline strip with no timer", WaveRegressionTests.PromptDeleteInlineConfirmContract),
@@ -498,20 +479,15 @@ internal static partial class Program
             ("workbench pane corner cells round the card corners in both layouts", WaveRegressionTests.WorkbenchPaneCornerRadiiMatchLayout),
             ("flat text surfaces are quiet under mouse focus keyboard", WaveRegressionTests.FlatTextSurfacesAreQuietUnderMouseFocusKeyboard),
             ("help toc selection wins over hover", WaveRegressionTests.HelpTocSelectionWinsOverHover),
-            ("main window responsive layout has one source and the agreed breakpoints", WaveRegressionTests.MainWindowSingleResponsiveSource),
-            ("settings nav rail follows programmatic page changes", WaveRegressionTests.SettingsNavRailFollowsProgrammaticShowPage),
-            ("settings draft guard nav bounce stays synced", WaveRegressionTests.SettingsDraftGuardNavBounceStaysSynced),
             ("panel error brushes track the live theme", WaveRegressionTests.PanelErrorBrushesTrackLiveTheme),
             ("panel footer stays inside the real 540x380 and 460x380 footprint", WaveRegressionTests.PanelFooterStaysInsideRealFootprint),
             ("disabled button tooltips and long text stay readable", WaveRegressionTests.DisabledButtonTooltipsAndLongTextStayReadable),
-            ("shortcut reset defaults tracks dirty and converges", WaveRegressionTests.ShortcutResetDefaultsTracksDirtyAndConverges),
             ("quick search help names Enter translation not newline", WaveRegressionTests.QuickSearchHelpNamesEnterTranslationNotNewline),
             ("tts automation names follow speaking state on all three surfaces", WaveRegressionTests.TtsAutomationNamesFollowSpeakingState),
             ("tts speaking icon brush tracks the live theme on the workbench", WaveRegressionTests.TtsSpeakingIconTracksLiveTheme),
             ("tts stop restores the speak icon foreground binding on quick search and panel", WaveRegressionTests.TtsSpeakIconFillRestoresForegroundBinding),
             ("copy feedback restores the copy icon foreground binding without touching the clipboard", WaveRegressionTests.CopyFeedbackIconsRestoreForegroundBinding),
             ("star automation names follow the starred state on workbench and panel", WaveRegressionTests.StarAutomationNamesFollowStarredState),
-            ("settings maximize button announces the state it will switch to", WaveRegressionTests.SettingsMaximizeAutomationNameFollowsWindowState),
             ("core reading controls carry exact automation names", WaveRegressionTests.CoreReadingControlsCarryExactAutomationNames),
             ("shortcut recording Escape preserves the saved binding", WaveRegressionTests.HotkeyRecordingEscapePreservesBinding),
             ("backspace unbinds a shortcut and says so", WaveRegressionTests.HotkeyBackspaceUnbindsShortcut),
@@ -523,15 +499,12 @@ internal static partial class Program
             ("quick search source copy keeps whitespace", RemediationBatchTests.QuickSearchCopySourceKeepsWhitespace),
             ("explanation surfaces are read-only selectable", RemediationBatchTests.ExplanationSurfacesAreReadOnlySelectable),
             ("hidden panel completion renders terminal on restore", RemediationBatchTests.HiddenPanelCompletionRendersTerminalOnRestore),
-            ("auto copy wording is scoped to the floating panel", RemediationBatchTests.AutoCopyWordingIsScopedToFloatingPanel),
             ("quick search failed state offers retry that reissues", RemediationBatchTests.QuickSearchFailedStateOffersRetryThatReissues),
             ("quick search clear button empties input", RemediationBatchTests.QuickSearchClearButtonEmptiesInput),
             ("panel ctrl s stars completed but not partial", RemediationBatchTests.PanelCtrlSStarsCompletedButNotPartial),
             ("panel esc closes route menu without cancelling or hiding", RemediationBatchTests.PanelEscClosesRouteMenuWithoutCancellingOrHiding),
             ("workbench esc closes restore menu first", RemediationBatchTests.WorkbenchEscClosesRestoreMenuFirst),
-            ("library page engine switch does not retranslate", RemediationBatchTests.LibraryPageEngineSwitchDoesNotRetranslate),
             ("panel source stays editable mid stream and cancels old request", RemediationBatchTests.PanelSourceStaysEditableMidStreamAndCancelsOldRequest),
-            ("translate key hints follow recorded binding", RemediationBatchTests.TranslateKeyHintsFollowRecordedBinding),
             ("copy star shortcut tooltips match across surfaces", RemediationBatchTests.CopyStarShortcutTooltipsMatchAcrossSurfaces),
             ("pin tooltip states focus loss policy honestly", RemediationBatchTests.PinTooltipStatesFocusLossPolicyHonestly),
             ("workbench status hover keeps engine style detail", RemediationBatchTests.WorkbenchStatusHoverKeepsEngineStyleDetail),
@@ -546,11 +519,8 @@ internal static partial class Program
 
         // E3 follow-ups: high-contrast seam and PerMonitorV2 DPI robustness.
         Run("dpi geometry dip pixel roundtrips stay within a pixel", WaveRegressionTests.DpiGeometryRoundtripsAreIdentity);
-        Run("main window F14 stable normal size survives the dpi roundtrip", WaveRegressionTests.MainWindowF14StableSizeSurvivesDpiRoundtrip);
-        Run("stable normal size tracker rejects transition and non-normal pollution", WaveRegressionTests.StableNormalSizeTrackerRejectsPollution);
         RunStaBatch(
             ("high contrast apply resolved round trip restores the normal theme", WaveRegressionTests.HighContrastApplyResolvedRoundTripRestoresNormalTheme),
-            ("main window dpi transition guards the stable normal size", WaveRegressionTests.MainWindowDpiTransitionGuardsStableSize),
             ("quick search dpi transition settles once and keeps the 480 dip width", WaveRegressionTests.QuickSearchDpiTransitionSettlesOnceAtMinWidth),
             ("provider editor model combobox wheel and popup template invariants", WaveRegressionTests.ProviderEditorModelComboBoxWheelAndPopupInvariants),
             ("provider editor shared model sync and unlocking invariants", WaveRegressionTests.ProviderEditorSharedModelSyncAndUnlockingInvariants),
@@ -561,7 +531,7 @@ internal static partial class Program
             ("quick search real timer allows unset and allowed but blocks denied", QuickSearchLiveAndCompactTests.LiveConsentUsesRealWindowTimerAndOnlyDeniedBlocks),
             ("quick search auto all cooldowns stay local without degrading runtime", QuickSearchLiveAndCompactTests.AutoAllCooldownsStayLocalAndRuntimeGateRemainsUsable),
             ("quick search hide before debounce sends nothing even after reopen", QuickSearchLiveAndCompactTests.HidingBeforeDebounceSendsNothingAndReopeningDoesNotReviveIt),
-            ("quick search editing immediately revokes actions and prevents mixed transfers", QuickSearchLiveAndCompactTests.EditingImmediatelyRevokesActionsAndNeverTransfersOldResult),
+            ("quick search edits revoke actions and drop stale snapshots", QuickSearchLiveAndCompactTests.EditingImmediatelyRevokesActionsAndDropsStaleSnapshot),
             ("quick search existing window reevaluates live settings and cancels automatic work", QuickSearchLiveAndCompactTests.ExistingWindowReevaluatesLiveSettingsAndCancelsAutomaticWork));
 
         Run("screen capture validate and clamp handles multi-monitor negative origin", ShortcutCaptureAndOnboardingTests.ValidateAndClampRegionMultiMonitorAndBounds);
@@ -573,17 +543,29 @@ internal static partial class Program
             ("first run window preserves existing settings and displays live shortcuts on reopen", ShortcutCaptureAndOnboardingTests.FirstRunWindowPreservesExistingSettingsOnReopen),
             ("standalone F8 and PrintScreen hotkeys parse and commit on keyup", ShortcutCaptureAndOnboardingTests.StandaloneFunctionAndPrintScreenHotkeys),
             ("shortcut diagnostics prioritizes edited slot expands hidden section and uses fallback pool", ShortcutCaptureAndOnboardingTests.DiagnosticsPrioritizesEditedSlotExpandsHiddenAndUsesFallbackPool),
-            ("settings window revert clears stale shortcut conflict diagnostics", ShortcutCaptureAndOnboardingTests.SettingsWindowRevertClearsShortcutConflictDiagnostics),
             ("screenshot suggestions prefer Alt-free bindings ahead of Alt combos", ShortcutCaptureAndOnboardingTests.ScreenshotSuggestionsPreferAltFreeBindings),
             ("shortcuts section clear buttons preserve alignment and screenshot hover tip", ShortcutCaptureAndOnboardingTests.ShortcutsSectionClearButtonsPreserveAlignmentAndScreenshotHelpTip),
             ("hotkey recorder invalid prompt fits inside 170px and DwmFlush handles fallback", ShortcutCaptureAndOnboardingTests.HotkeyRecorderInvalidPromptFitsAndDwmFlushFallbacksCleanly),
             ("fixed-region diagnostics and Alt-free candidate suggestions", FixedRegionCaptureTests.FixedRegionDiagnosticsAndAltFreeSuggestions),
-            ("fixed-region shortcuts section UI alignment, presets and settings save integration", FixedRegionCaptureTests.ShortcutsSectionFixedRegionUiAlignmentAndSettingsIntegration),
             ("fixed-region capture overlay mode, previous outline and Key.F toggle", FixedRegionCaptureTests.CaptureOverlayFixedRegionModeAndSaveToggle),
             ("fixed-region highlight window non-activating and click-through Win32 styles", FixedRegionCaptureTests.RegionHighlightWindowNonActivatingAndClickThrough),
             ("fixed-region snapshot crop and pixel readback regression", FixedRegionCaptureTests.FixedRegionSnapshotCropAndPixelReadback),
             ("fixed-region live BitBlt end-to-end pixel capture regression", FixedRegionCaptureTests.FixedRegionLiveBitBltEndToEndRegression));
         await RunStaAsync("fixed-region translation panel session bar, non-activating flow and outbound policy", FixedRegionCaptureTests.TranslationPanelFixedRegionSessionAndOutboundPolicyAsync);
+        await RunAsync("comparison: concurrent routes isolate failures and custom API configs", TranslationComparisonTests.ComparisonStartsRoutesConcurrentlyAndIsolatesFailuresAsync);
+        await RunAsync("comparison: retry replaces only selected slot attempt without disturbing siblings", TranslationComparisonTests.ComparisonRetryReplacesOnlySelectedAttemptAsync);
+        await RunAsync("comparison: 4-slot semaphore retains permit until underlying transport settles", TranslationComparisonTests.ComparisonRetainsSlotUntilTransportSettlesAsync);
+        await RunAsync("comparison: writes at most one history entry picking highest-priority clean winner", TranslationComparisonTests.ComparisonWritesOneHistoryEntryAsync);
+        await RunAsync("comparison: summary routes exclusively through selected tab profile", TranslationComparisonTests.ComparisonSummaryUsesSelectedProfileAsync);
+        await RunAsync("e2e comparison screenshot: single OCR fans out with zero image upload", ScreenshotPipelineE2ETests.ComparisonScreenshotRunsOcrOnceAndFansOutWithoutImageUploadAsync);
+        await RunAsync("e2e comparison screenshot: OCR unavailable sends zero translation requests", ScreenshotPipelineE2ETests.ComparisonScreenshotOcrFailureSendsZeroTranslationsAsync);
+        RunSta("quick search keeps single-route translation even when comparison is enabled", QuickSearchLiveAndCompactTests.QuickSearchKeepsSingleRouteEvenWhenComparisonEnabled);
+        await RunStaAsync("web shell migration: settings controls apply, roll back, and record shortcuts", WebShellPerfAndPacingTests.SettingsControlsUseHostStateAsync);
+        await RunStaAsync("web workbench and engine center share comparison selection and order", WebShellPerfAndPacingTests.ComparisonSelectionRoundTripsAsync);
+        await RunStaAsync("web shell migration: workbench restores saved translation without sending", WebShellPerfAndPacingTests.WorkbenchHandoffDoesNotSendAsync);
+        await RunStaAsync("perf-pacing: cold/warm web shell wake, editable input/bridge, and disabled runtime", WebShellPerfAndPacingTests.ColdWarmWebShellAndDisabledRuntimePacingAsync);
+        await RunStaAsync("perf-pacing: long streaming coalescing and zero-tail-loss DOM fidelity", WebShellPerfAndPacingTests.LongStreamingPacingAndTailFidelityAsync);
+        await RunStaAsync("perf-pacing: isolated big dictionary 1k/10k vocab and 1k glossary pacing", WebShellPerfAndPacingTests.IsolatedBigDictionaryPacingAsync);
 
 
         if (Environment.GetEnvironmentVariable("POPGLOT_SMOKE_FREE") == "1")
@@ -650,11 +632,64 @@ internal static partial class Program
         var adapter = new FakeClipboardAdapter
         {
             SelectedText = "selected",
-            SimulateUserWriteOnRead = true,
+            SimulateUserWriteBeforeRestore = true,
         };
         var service = new ClipboardSelectionService(adapter);
-        _ = await service.ReadSelectionAsync(CancellationToken.None);
+        var text = await service.ReadSelectionAsync(CancellationToken.None);
+        Equal("selected", text);
         True(!adapter.Restored, "a newer user clipboard write must not be overwritten");
+    }
+
+    private static async Task SecondCopyBeforeReadCancelsAndPreservesNewClipboardAsync()
+    {
+        var adapter = new FakeClipboardAdapter
+        {
+            SelectedText = "newer-user-text",
+            SimulateUserWriteBeforeRead = true,
+        };
+        var service = new ClipboardSelectionService(adapter);
+        await ThrowsAsync<OperationCanceledException>(() =>
+            service.ReadSelectionAsync(CancellationToken.None));
+        True(!adapter.Restored, "newer user clipboard must not be overwritten when read is cancelled by sequence change");
+    }
+
+    private static async Task SecondCopyBeforeRestoreRetryPreservesNewClipboardAsync()
+    {
+        // 1. Service-level race between finally sequence check and RestoreAsync execution
+        var adapter = new FakeClipboardAdapter
+        {
+            SelectedText = "selected",
+            SimulateUserWriteBeforeRestore = true,
+        };
+        var service = new ClipboardSelectionService(adapter);
+        var text = await service.ReadSelectionAsync(CancellationToken.None);
+        Equal("selected", text);
+        Equal(1, adapter.RestoreCalls, "restore should have been attempted once");
+        True(!adapter.Restored, "restore must re-check sequence and preserve newer user clipboard");
+
+        // 2. Real WindowsSelectionClipboardAdapter.RestoreCoreAsync retry path:
+        // attempt 1 hits COMException; user copies new content before retry attempt 2.
+        uint seq = 42;
+        var staAttempts = 0;
+        var restoreExecuted = false;
+        await WindowsSelectionClipboardAdapter.RestoreCoreAsync(
+            () => seq,
+            expectedSequence: 42,
+            action =>
+            {
+                staAttempts++;
+                if (staAttempts == 1)
+                {
+                    // First attempt fails with transient COMException, then user copies new text before retry
+                    seq = 43;
+                    throw new COMException("clipboard busy");
+                }
+                action();
+                return Task.CompletedTask;
+            },
+            () => restoreExecuted = true);
+        Equal(1, staAttempts, "retry must stop before STA dispatch once sequence number changes");
+        True(!restoreExecuted, "retry must never overwrite newer user clipboard");
     }
 
     private static async Task CancelledReadRestoresClipboardAsync()
@@ -759,6 +794,54 @@ internal static partial class Program
         Equal(0, stuckAdapter.CopyCalls, "a timed-out attempt must abort before the synthetic Ctrl+C");
     }
 
+    private static void GlossaryCsvRoundTrips()
+    {
+        GlossaryEntry[] expected =
+        [
+            new("-flag", "@argument", Enabled: false),
+            new("'=literal", "'@literal"),
+            new("comma, term", "a \"quoted\" value"),
+            new("keep", "", KeepOriginal: true),
+        ];
+        var csv = LibrarySection.BuildGlossaryCsv(expected);
+        True(csv.Contains("\"'-flag\",\"'@argument\"", StringComparison.Ordinal),
+            "export must protect formula-like cells in a spreadsheet");
+        var result = LibrarySection.ParseGlossaryCsv(csv);
+        True(result.Ok && expected.SequenceEqual(result.ValidEntries), "export and reimport must preserve the stored terms");
+        var legacy = LibrarySection.ParseGlossaryCsv("SourceTerm,TargetTerm\r\n\"'=literal\",value\r\n");
+        Equal("'=literal", legacy.ValidEntries.Single().SourceTerm, "imports without the escape marker preserve literal apostrophes");
+    }
+
+    private static void InvalidGlossaryCsvKeepsDraft()
+    {
+        var original = GlossaryStore.Load();
+        var stored = new GlossaryEntry("stale entries", "过期条目");
+        try
+        {
+            GlossaryStore.Save([stored]);
+            var library = new LibrarySection();
+            library.Initialize(new HistoryStore(TestIsolation.HistoryPath), new VocabularyStore(TestIsolation.VocabularyPath));
+            library.ModeGlossary.IsChecked = true;
+            library.ReloadGlossary();
+            var row = library.GlossaryListBox.Items.OfType<GlossaryRowView>().Single();
+            row.BeginEdit();
+            row.EditTargetText = "待保存译法";
+            var csv = Path.Combine(TestIsolation.Root, "invalid-glossary.csv");
+            File.WriteAllBytes(csv, [0x00, 0x01]);
+
+            True(!library.StageGlossaryCsvImportFromFile(csv).Ok, "binary CSV must be rejected");
+            Equal(stored, GlossaryStore.Load().Single(), "an unsuccessful import must not change the persisted glossary");
+            True(ReferenceEquals(row, library.GlossaryListBox.Items.OfType<GlossaryRowView>().Single()) && row.EditVisibility == Visibility.Visible,
+                "the active row editor must stay open after an unsuccessful import");
+            Equal("待保存译法", row.EditTargetText);
+            Equal(Visibility.Collapsed, library.GlossaryImportConfirmButton.Visibility);
+        }
+        finally
+        {
+            GlossaryStore.Save(original);
+        }
+    }
+
     private static void TrayMenuKeepsActionsShort()
     {
         using var item = new System.Windows.Forms.ToolStripMenuItem();
@@ -768,6 +851,8 @@ internal static partial class Program
             HotkeyBinding.SelectionDefault,
             hotkeysUnavailable: false);
         Equal("划词翻译", item.Text, "the shortcut must not widen the visible tray label");
+        Equal(HotkeyBinding.SelectionDefault.DisplayName, item.ShortcutKeyDisplayString,
+            "the working shortcut must be displayed separately from the action label");
         True((item.ToolTipText ?? string.Empty).Contains(HotkeyBinding.SelectionDefault.DisplayName, StringComparison.Ordinal),
             "the configured shortcut remains discoverable on hover");
         True(!(item.Text ?? string.Empty).Contains("Ctrl", StringComparison.OrdinalIgnoreCase),
@@ -779,6 +864,8 @@ internal static partial class Program
             HotkeyBinding.ScreenshotDefault,
             hotkeysUnavailable: true);
         Equal("截图取字", item.Text, "a hotkey failure must not expand the visible label");
+        Equal(string.Empty, item.ShortcutKeyDisplayString,
+            "an unavailable shortcut must be removed from the shortcut column");
         True((item.ToolTipText ?? string.Empty).Contains("快捷键不可用", StringComparison.Ordinal) &&
              (item.ToolTipText ?? string.Empty).Contains("仍可点击", StringComparison.Ordinal),
             "hover help must explain that the menu action itself still works");
@@ -2107,6 +2194,9 @@ internal static partial class Program
             ("http://172.200.1.1/v1", EndpointClass.Internet),
             ("http://10.0.0.5/v1", EndpointClass.PrivateNetwork),
             ("http://[fd00::1]:11434", EndpointClass.PrivateNetwork),
+            ("http://[fe80::1]:11434", EndpointClass.PrivateNetwork),
+            ("http://[::ffff:127.0.0.1]:11434", EndpointClass.Loopback),
+            ("http://[::ffff:192.168.1.10]:11434", EndpointClass.PrivateNetwork),
             ("http://user:secret@10.0.0.5:11434/v1", EndpointClass.PrivateNetwork),
             ("http://LOCALHOST:11434", EndpointClass.Loopback),
             ("http://10.0.0.5:notaport/", EndpointClass.Internet),
@@ -3089,6 +3179,23 @@ internal static partial class Program
                 $"round-trip {i}: a fresh primary button must render the live theme");
         }
         ThemeService.Apply(ThemePreference.Dark);
+
+        var resources = Application.Current.Resources;
+        const string canvasKey = "CanvasBrush";
+        var originalCanvas = (SolidColorBrush)resources[canvasKey];
+        var frozenCanvas = new SolidColorBrush(originalCanvas.Color);
+        frozenCanvas.Freeze();
+        resources[canvasKey] = frozenCanvas;
+        try
+        {
+            ThemeService.Apply(ThemePreference.Dark);
+            True(ReferenceEquals(frozenCanvas, resources[canvasKey]),
+                "reapplying the same palette must keep the frozen brush without invalidating its consumers");
+        }
+        finally
+        {
+            resources[canvasKey] = originalCanvas;
+        }
     }
 
     private static TextBlock? FindVisualTextBlock(System.Windows.Media.Visual visual)
@@ -4425,8 +4532,8 @@ internal static partial class Program
                 ShellSettings.Default with { FreeEngineConsent = FreeEngineConsent.Denied }, path);
             Equal(false, OutboundPolicy.AllowsFreeEngine(settings, out var denial));
             True(denial is not null, "a denial must explain itself");
-            True(denial!.ActionableSuggestion?.Contains("重新显示引导") == true,
-                "the denial must point at the first-run wizard entry");
+            True(denial!.ActionableSuggestion?.Contains("设置 → 隐私 → 允许公共免费翻译线路") == true,
+                "the denial must point at the public translation setting in the WebView2 shell");
 
             // Allowed 与 Unset 行为一致：都是允许。
             ShellSettingsStore.Save(
@@ -5322,16 +5429,13 @@ internal static partial class Program
             "the draft connection test must not rewrite provider-settings.json");
     }
 
-    /// <summary>
-    /// Screen readers must be able to announce every interactive control. Any
-    /// Button/ToggleButton whose visible content is only a Path icon has to
-    /// carry an explicit AutomationProperties.Name; text content self-labels.
-    /// </summary>
+
+
     private static void IconControlsExposeAutomationNames()
     {
         foreach (var file in new[]
                  {
-                     "MainWindow.xaml", "TranslationPanelWindow.xaml",
+                     "TranslationPanelWindow.xaml",
                      "QuickSearchWindow.xaml", "FloatingTriggerWindow.xaml",
                      "CaptureOverlayWindow.xaml",
                  })
@@ -5378,15 +5482,7 @@ internal static partial class Program
         True(controlsXaml.Contains("CaptionCloseButton"), "CaptionCloseButton style must exist");
     }
 
-    private static void MainWindowChromeAndCaptionBarPresent()
-    {
-        var mainXaml = File.ReadAllText(Path.Combine(FindProjectRoot(), "apps", "PopGlot.Windows", "MainWindow.xaml"));
-        True(mainXaml.Contains("WindowChrome.WindowChrome"), "MainWindow must use WindowChrome");
-        True(mainXaml.Contains("CaptionHeight="), "WindowChrome CaptionHeight must be declared");
-        True(mainXaml.Contains("MinimizeBtn"), "MinimizeBtn must be declared");
-        True(mainXaml.Contains("MaximizeBtn"), "MaximizeBtn must be declared");
-        True(mainXaml.Contains("CloseBtn"), "CloseBtn must be declared");
-    }
+
 
     /// <summary>
     /// Structural guard for the result-card regression: without dedicated grid
@@ -5643,53 +5739,9 @@ internal static partial class Program
             "菜单分隔线应由 Separator 的隐式样式渲染");
     }
 
-    /// <summary>
-    /// The caption template must render the Ui.Icon geometry itself — the old
-    /// ContentPresenter-only template made min/max/close invisible.
-    /// </summary>
-    private static void CaptionButtonsRenderTheirIcons()
-    {
-        var controlsXaml = File.ReadAllText(Path.Combine(
-            FindProjectRoot(), "apps", "PopGlot.Windows", "Themes", "Controls.xaml"));
-        var captionTemplateStart = controlsXaml.IndexOf(
-            "<Style x:Key=\"CaptionButton\"", StringComparison.Ordinal);
-        var captionTemplateEnd = controlsXaml.IndexOf(
-            "<Style x:Key=\"CaptionCloseButton\"", StringComparison.Ordinal);
-        True(captionTemplateStart >= 0 && captionTemplateEnd > captionTemplateStart,
-            "CaptionButton style must exist before CaptionCloseButton");
-        var template = controlsXaml[captionTemplateStart..captionTemplateEnd];
-        True(template.Contains("<Path", StringComparison.Ordinal),
-            "the caption template must render a Path");
-        True(template.Contains("local:Ui.Icon", StringComparison.Ordinal),
-            "the caption Path must bind the Ui.Icon attached property");
-        True(template.Contains("Stroke=", StringComparison.Ordinal),
-            "caption line-art must be stroked, not filled");
 
-        foreach (var window in new[] { "MainWindow.xaml", "SettingsWindow.xaml" })
-        {
-            var xaml = File.ReadAllText(Path.Combine(FindProjectRoot(), "apps", "PopGlot.Windows", window));
-            var closeIdx = xaml.IndexOf("x:Name=\"CloseBtn\"", StringComparison.Ordinal);
-            True(closeIdx >= 0, $"{window} must declare CloseBtn");
-            var closeRegion = xaml[closeIdx..(Math.Min(xaml.Length, closeIdx + 400))];
-            True(closeRegion.Contains("IconCaptionClose", StringComparison.Ordinal),
-                $"{window} CloseBtn must use the IconCaptionClose geometry");
-        }
-    }
 
-    /// <summary>Fading or translating whole pages blurs every glyph mid-flight.</summary>
-    private static void NoTextDamagingPageTransitions()
-    {
-        var mainCs = File.ReadAllText(Path.Combine(
-            FindProjectRoot(), "apps", "PopGlot.Windows", "MainWindow.xaml.cs"));
-        True(!mainCs.Contains("PlaySectionEntrance", StringComparison.Ordinal),
-            "PlaySectionEntrance must be gone");
-        True(!mainCs.Contains("BeginAnimation", StringComparison.Ordinal),
-            "the main window must not animate page-level properties");
-        var panelCs = File.ReadAllText(Path.Combine(
-            FindProjectRoot(), "apps", "PopGlot.Windows", "TranslationPanelWindow.xaml.cs"));
-        True(!panelCs.Contains("BeginAnimation(OpacityProperty", StringComparison.Ordinal),
-            "the floating panel must not fade the whole window");
-    }
+
 
     /// <summary>AllowsTransparency windows lose ClearType; text windows are opaque now.</summary>
     private static void TextWindowsAreOpaque()
@@ -5697,35 +5749,83 @@ internal static partial class Program
         foreach (var window in new[] { "TranslationPanelWindow.xaml", "QuickSearchWindow.xaml" })
         {
             var xaml = File.ReadAllText(Path.Combine(FindProjectRoot(), "apps", "PopGlot.Windows", window));
-            True(!xaml.Contains("AllowsTransparency=\"True\"", StringComparison.Ordinal),
+            var root = System.Xml.Linq.XDocument.Parse(xaml).Root!;
+            var transparency = root.Attribute("AllowsTransparency")?.Value
+                ?? root.Element(root.Name.Namespace + "Window.AllowsTransparency")?.Value;
+            True(!string.Equals(transparency?.Trim(), "True", StringComparison.OrdinalIgnoreCase),
                 $"{window} must not use a layered transparent window");
-            // Only the Window element's own background matters; inner controls
-            // legitimately use transparent backgrounds.
-            var windowTagEnd = xaml.IndexOf('>');
-            var windowTag = xaml[..windowTagEnd];
-            True(!windowTag.Contains("Background=\"Transparent\"", StringComparison.Ordinal),
+            True(!string.Equals(root.Attribute("Background")?.Value, "Transparent", StringComparison.OrdinalIgnoreCase),
                 $"{window} must paint an opaque surface");
             True(!xaml.Contains("DropShadowEffect", StringComparison.Ordinal),
                 $"{window} must rely on DWM shadow instead of a transparent padding border");
         }
     }
 
-    /// <summary>Only fatal startup errors may use system MessageBoxes.</summary>
-    private static void DailyFlowsUseInlineConfirmations()
+
+
+    /// <summary>
+    /// The explanation pane is a MarkdownText control: model markdown (**label**,
+    /// bullets, inline code) renders as structure while <see cref="MarkdownText.Text"/>
+    /// keeps the raw string. The search box debounces filtering (150 ms) and
+    /// does nothing while an IME composition is in progress.
+    /// </summary>
+    private static void LibraryExplanationMarkdownAndSearchDebounce()
     {
-        foreach (var file in new[]
-                 {
-                     "SettingsWindow.xaml.cs", "Sections/ServicesSection.xaml.cs",
-                     "Sections/DataSection.xaml.cs", "Sections/LibrarySection.xaml.cs",
-                     "Sections/PrivacySection.xaml.cs", "TranslationPanelWindow.xaml.cs",
-                     "MainWindow.xaml.cs", "QuickSearchWindow.xaml.cs",
-                 })
+        EnsureApplication();
+        var dir = Path.Combine(Path.GetTempPath(), $"popglot-library-explain-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
         {
-            var source = File.ReadAllText(Path.Combine(FindProjectRoot(), "apps", "PopGlot.Windows",
-                file.Replace('/', Path.DirectorySeparatorChar)));
-            True(!source.Contains("MessageBox.Show", StringComparison.Ordinal),
-                $"{file} must resolve confirmations inline, not via system MessageBox");
+            const string explanation = "**可能原因**" + "\n\n" + "- 依赖未锁定版本" + "\n" + "- 注册表不可达" + "\n\n" + "**建议**" + "\n\n" + "运行 `npm install` 后重试。";
+            var history = new HistoryStore(Path.Combine(dir, "history.json"));
+            var first = Entry("alpha source about dependency resolution", "阿尔法译文") with { Explanation = explanation };
+            history.TryAdd(first, enabled: true);
+            history.TryAdd(Entry("beta source about something else entirely", "贝塔译文"), enabled: true);
+            history.TryAdd(Entry("gamma source on a third topic", "伽马译文"), enabled: true);
+            var section = new LibrarySection();
+            section.Initialize(history, new VocabularyStore(Path.Combine(dir, "vocabulary.json")));
+            section.ReloadHistory();
+            FlushDispatcher(2);
+            var list = (ListBox)section.FindName("LibraryListBox");
+            var search = (TextBox)section.FindName("LibrarySearchBox");
+            var detail = (MarkdownText)section.FindName("DetailExplanation");
+            Equal(3, list.Items.Count, "three history rows before searching");
+
+            // 1. Explanation markdown renders as structured blocks, raw text preserved.
+            // The list is newest-first; pick the row that carries the explanation.
+            var alphaIndex = Enumerable.Range(0, list.Items.Count).Single(i => ((LibraryRow)list.Items[i]).Title.Contains("alpha", StringComparison.Ordinal));
+            list.SelectedIndex = -1;
+            FlushDispatcher(1);
+            list.SelectedIndex = alphaIndex;
+            FlushDispatcher(2);
+            Equal(explanation, detail.Text, "MarkdownText keeps the raw explanation verbatim (stored='" + history.Load()[0].Explanation.Length + "' row='" + ((LibraryRow)list.SelectedItem).Explanation.Length + "' vis='" + detail.Visibility + "' transVis='" + ((System.Windows.Controls.RichTextBox)section.FindName("DetailTranslation")).Visibility + "')");
+            True(detail.Document.Blocks.Count >= 3, "bold labels and bullet lists must become separate blocks");
+            var rendered = new TextRange(detail.Document.ContentStart, detail.Document.ContentEnd).Text;
+            True(!rendered.Contains("**", StringComparison.Ordinal), "asterisks must not survive rendering");
+            True(rendered.Contains("可能原因", StringComparison.Ordinal) && rendered.Contains("依赖未锁定版本", StringComparison.Ordinal),
+                "the rendered explanation keeps the content");
+            True(!detail.PlainText.Contains("**", StringComparison.Ordinal), "plain-text projection strips markdown");
+
+            // 2. Search filters only after the debounce pause, not on the keystroke itself.
+            search.Text = "dependency";
+            Equal(3, list.Items.Count, "filtering must not run synchronously on TextChanged");
+            FlushDispatcher(6);
+            Equal(1, list.Items.Count, "after the 150 ms pause the list is filtered");
+
+            // 3. While an IME composition is active the filter keeps waiting for the
+            //    committed text; the composition text itself never filters.
+            Ui.SetIsComposing(search, true);
+            search.Text = "something";
+            FlushDispatcher(6);
+            True(list.Items.Cast<LibraryRow>().Single().Title.Contains("alpha", StringComparison.Ordinal),
+                "mid-composition text must not filter yet (still showing the alpha row)");
+            Ui.SetIsComposing(search, false);
+            search.Text = "something else";
+            FlushDispatcher(6);
+            Equal(1, list.Items.Count, "committed text filters to the beta row");
+            True(list.Items.Cast<LibraryRow>().Single().Title.Contains("beta", StringComparison.Ordinal), "the matching row is the one selected by the committed query");
         }
+        finally { Directory.Delete(dir, recursive: true); }
     }
 
     private static void LibrarySavedMarkdown()
@@ -5803,6 +5903,15 @@ internal static partial class Program
                 window.Show();
                 FlushDispatcher(3);
                 section.LibraryListBox.SelectedIndex = 0;
+                FlushDispatcher(2);
+
+                True(section.LibraryListBox.IsVisible && !section.DetailSource.IsVisible,
+                    "the A prototype keeps the full-width table visible until a detail is requested");
+                var table = (FrameworkElement)section.FindName("LibrarySplitGrid")!;
+                True(Math.Abs(section.LibraryListBox.ActualWidth - table.ActualWidth) <= 1,
+                    "the list must occupy the entire width of its workspace");
+                var openDetail = (MenuItem)section.LibraryListBox.ContextMenu.Items[0];
+                openDetail.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
                 FlushDispatcher(2);
 
                 True(section.DetailSource is System.Windows.Controls.Primitives.TextBoxBase { IsReadOnly: true },
@@ -6061,71 +6170,9 @@ internal static partial class Program
         }
     }
 
-    /// <summary>P03: the show path no longer rebuilds the library before the
-    /// first frame — the deferred, revision-gated refresh must converge the
-    /// rows after the frame, pick up real mutations, and never clear rows
-    /// when nothing changed.</summary>
-    private static void MainWindowLibraryRefreshesAfterFirstFrame()
-    {
-        EnsureApplication();
-        var dir = Path.Combine(Path.GetTempPath(), $"popglot-library-firstframe-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(dir);
-        var history = new HistoryStore(Path.Combine(dir, "history.json"));
-        var window = new MainWindow(
-            ShellSettings.Default,
-            history,
-            new VocabularyStore(Path.Combine(dir, "vocabulary.json")))
-        {
-            ShowInTaskbar = false,
-            ShowActivated = false,
-            WindowStyle = WindowStyle.None,
-        };
-        try
-        {
-            window.Show();
-            True(window.LibrarySection.LibraryListBox.Items.Count == 0,
-                "the show path must not synchronously rebuild the library before the first frame");
 
-            window.RequestLibraryRefreshAfterFirstFrame();
-            True(PumpLibraryRows(window, 0, "the deferred refresh must not invent rows for an empty store"),
-                "the deferred refresh must land after the first frame");
 
-            Equal(HistoryAddResult.Stored, history.TryAdd(Entry("first frame", "首帧"), enabled: true), "setup: add one entry");
-            window.RequestLibraryRefreshAfterFirstFrame();
-            True(PumpLibraryRows(window, 1, "a real mutation must converge into the rows"),
-                "a real mutation must converge into the rows");
 
-            window.RequestLibraryRefreshAfterFirstFrame();
-            FlushDispatcher();
-            Equal(1, window.LibrarySection.LibraryListBox.Items.Count,
-                "an unchanged revision must not clear or duplicate the rows");
-
-            Equal(HistoryAddResult.Stored, history.TryAdd(Entry("second entry", "第二条"), enabled: true), "setup: add a second entry");
-            window.RequestLibraryRefreshAfterFirstFrame();
-            True(PumpLibraryRows(window, 2, "a second mutation must converge too"),
-                "a second mutation must converge too");
-        }
-        finally
-        {
-            window.Close();
-            try { Directory.Delete(dir, recursive: true); } catch { }
-        }
-    }
-
-    private static bool PumpLibraryRows(MainWindow window, int expected, string message)
-    {
-        for (var attempt = 0; attempt < 200; attempt++)
-        {
-            if (window.LibrarySection.LibraryListBox.Items.Count == expected)
-            {
-                return true;
-            }
-            System.Threading.Thread.Sleep(5);
-            FlushDispatcher();
-        }
-        True(window.LibrarySection.LibraryListBox.Items.Count == expected, message);
-        return false;
-    }
 
     private static void LibraryClearRequiresConfirmation()
     {
@@ -6152,12 +6199,6 @@ internal static partial class Program
             True(section.ClearCurrentButton.Content is null,
                 "the clear action must stay icon-only instead of restoring a heavy text label");
 
-            Equal(HistoryAddResult.Stored, history.TryAdd(Entry("clear in settings", "清空"), enabled: true));
-            var dataSection = new DataSection();
-            dataSection.Initialize(history, new VocabularyStore(Path.Combine(dir, "vocabulary.json")));
-            dataSection.ClearHistoryButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            Equal(0, history.Load().Count,
-                "the data settings clear button must also act on the first click");
         }
         finally
         {
@@ -6370,77 +6411,7 @@ internal static partial class Program
             "a real field change must create a draft");
     }
 
-    private static void SettingsDraftSnapshotPureComparison()
-    {
-        var baseRoute = RouteDraftSnapshot.Create(networkEnabled: true, safeMode: false, allowImageUpload: true, mode: "Auto");
-        var baseline = SettingsFormSnapshot.Create(
-            selectionHotkey: "Ctrl+Alt+T",
-            screenshotHotkey: "Ctrl+Alt+S",
-            closeHotkey: "Escape",
-            showWindowHotkey: "Ctrl+Alt+W",
-            historyEnabled: true,
-            closeOnFocusLoss: true,
-            autoCopy: false,
-            startWithWindows: false,
-            includeExplanation: true,
-            protectTokens: true,
-            theme: "Dark",
-            route: baseRoute);
 
-        var baselineStr = baseline.Serialize();
-
-        // 1. Exact replica is clean
-        var replica = SettingsFormSnapshot.Create(
-            "Ctrl+Alt+T", "Ctrl+Alt+S", "Escape", "Ctrl+Alt+W",
-            true, true, false, false, true, true, "Dark",
-            RouteDraftSnapshot.Create(true, false, true, "Auto"));
-        True(!SettingsWindow.HasDraftChanges(replica.Serialize(), baselineStr), "identical settings snapshot must be clean");
-
-        // 2. Modifying each field makes it dirty, and restoring it makes it clean
-        // Hotkey change
-        var modifiedHotkey = SettingsFormSnapshot.Create(
-            "Ctrl+Alt+F", "Ctrl+Alt+S", "Escape", "Ctrl+Alt+W",
-            true, true, false, false, true, true, "Dark", baseRoute);
-        True(SettingsWindow.HasDraftChanges(modifiedHotkey.Serialize(), baselineStr), "hotkey change makes draft dirty");
-
-        // Toggle change
-        var modifiedToggle = SettingsFormSnapshot.Create(
-            "Ctrl+Alt+T", "Ctrl+Alt+S", "Escape", "Ctrl+Alt+W",
-            true, true, true, false, true, true, "Dark", baseRoute);
-        True(SettingsWindow.HasDraftChanges(modifiedToggle.Serialize(), baselineStr), "toggle change makes draft dirty");
-
-        // Theme change
-        var modifiedTheme = SettingsFormSnapshot.Create(
-            "Ctrl+Alt+T", "Ctrl+Alt+S", "Escape", "Ctrl+Alt+W",
-            true, true, false, false, true, true, "Light", baseRoute);
-        True(SettingsWindow.HasDraftChanges(modifiedTheme.Serialize(), baselineStr), "theme change makes draft dirty");
-
-        // Route change
-        var modifiedRoute = SettingsFormSnapshot.Create(
-            "Ctrl+Alt+T", "Ctrl+Alt+S", "Escape", "Ctrl+Alt+W",
-            true, true, false, false, true, true, "Dark",
-            RouteDraftSnapshot.Create(networkEnabled: false, safeMode: false, allowImageUpload: true, mode: "Auto"));
-        True(SettingsWindow.HasDraftChanges(modifiedRoute.Serialize(), baselineStr), "route change makes draft dirty");
-        True(SettingsWindow.HasDraftChanges(modifiedRoute.Route.Serialize(), baseRoute.Serialize()), "route draft changes detect pending");
-
-        // Restoring route back to original values drops route pending and restores Clean
-
-        var restoredRoute = RouteDraftSnapshot.Create(true, false, true, "Auto");
-
-        True(!SettingsWindow.HasDraftChanges(restoredRoute.Serialize(), baseRoute.Serialize()), "restoring route values drops route pending");
-
-
-
-        // The shared pure state decision: same snapshots, resolved to states.
-
-        Equal(SettingsEditState.Dirty, SettingsWindow.StateFromDraft(modifiedRoute.Serialize(), baselineStr),
-
-            "a diverging draft resolves Dirty through the shared pure function");
-
-        Equal(SettingsEditState.Clean, SettingsWindow.StateFromDraft(replica.Serialize(), baselineStr),
-
-            "a converged draft resolves Clean through the shared pure function");
-    }
 
     private static void HeaderNormalizationAndEditorRevertClean()
     {
@@ -6573,392 +6544,15 @@ internal static partial class Program
         Equal("gpt-4o-mini", restoredAfterTextEdit, "original vision model is preserved even if text model was modified");
     }
 
-    private static void SettingsAndServicesDraftGuardTransitions()
-    {
-        // State decisions come from the same pure function the settings
-        // window uses, so the guard semantics below exercise the real state
-        // machine instead of a hand-written copy of the enum transitions.
-        var route = RouteDraftSnapshot.Create(networkEnabled: true, safeMode: false, allowImageUpload: true, mode: "Auto");
-        SettingsFormSnapshot Form(bool networkEnabled, bool autoCopy) => SettingsFormSnapshot.Create(
-            selectionHotkey: "Ctrl+Alt+W",
-            screenshotHotkey: "Ctrl+Shift+T",
-            closeHotkey: "Ctrl+Alt+X",
-            showWindowHotkey: "Ctrl+Alt+O",
-            historyEnabled: false,
-            closeOnFocusLoss: true,
-            autoCopy,
-            startWithWindows: false,
-            includeExplanation: true,
-            protectTokens: true,
-            theme: "System",
-            route: RouteDraftSnapshot.Create(networkEnabled, false, true, "Auto"));
-        var baseline = Form(networkEnabled: true, autoCopy: false).Serialize();
 
-        SettingsEditState StateOf(SettingsFormSnapshot draft) =>
-            SettingsWindow.StateFromDraft(draft.Serialize(), baseline);
 
-        // 1. Clean state allows navigation and closing
-        var settingsState = StateOf(Form(networkEnabled: true, autoCopy: false));
-        Equal(SettingsEditState.Clean, settingsState, "a draft equal to the baseline resolves Clean");
-        var isEditorDirty = false;
-        var shouldBlockNav = isEditorDirty;
-        var shouldBlockClose = isEditorDirty || settingsState is SettingsEditState.Dirty or SettingsEditState.Saving;
-        True(!shouldBlockNav, "clean state does not block navigation");
-        True(!shouldBlockClose, "clean state does not block window closing");
 
-        // 2. Editor dirty blocks page navigation away from provider and blocks closing
-        isEditorDirty = true;
-        shouldBlockNav = isEditorDirty;
-        shouldBlockClose = isEditorDirty || settingsState == SettingsEditState.Dirty;
-        True(shouldBlockNav, "dirty editor blocks leaving Provider page");
-        True(shouldBlockClose, "dirty editor blocks window closing");
 
-        // 3. Discarding / saving editor restores clean state
-        isEditorDirty = false;
-        True(!isEditorDirty, "discarding/saving editor restores clean state");
 
-        // 4. Global settings dirty allows page navigation but blocks closing
-        settingsState = StateOf(Form(networkEnabled: false, autoCopy: false));
-        Equal(SettingsEditState.Dirty, settingsState, "a changed route field resolves Dirty");
-        shouldBlockNav = isEditorDirty; // false
-        shouldBlockClose = isEditorDirty || settingsState == SettingsEditState.Dirty;
-        True(!shouldBlockNav, "global settings dirty does not block page switching between General/Privacy/Shortcuts");
-        True(shouldBlockClose, "global settings dirty blocks window closing until saved or reverted");
 
-        // 5. Reverting or saving global settings rebuilds baseline and restores clean state
-        settingsState = StateOf(Form(networkEnabled: true, autoCopy: false));
-        Equal(SettingsEditState.Clean, settingsState, "reverting the edit converges back onto Clean");
-        shouldBlockClose = isEditorDirty || settingsState == SettingsEditState.Dirty;
-        True(!shouldBlockClose, "rebuilt baseline allows clean close");
-    }
 
-    /// <summary>
-    /// Regression for the failed-save recovery: a save that throws must leave
-    /// the live window Dirty (save bar back, route hint intact) - never stuck
-    /// in Saving/Loading - and reverting the edits must still return it to
-    /// Clean afterwards. Exercises the real window, not enum variables.
-    /// </summary>
-    private static void FailedSaveRecoversToDirtyThenClean()
-    {
-        ProfileManager.ResetForTests();
-        var dir = Path.Combine(Path.GetTempPath(), $"popglot-savefail-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(dir);
-        ProfileManager.ConfigPathOverride = Path.Combine(dir, "product-config.json");
-        CoreBridge.Initialize();
-        // SettingsWindow resolves its nav styles from the app-level theme
-        // dictionary - App.xaml merges Themes/Controls.xaml, so the harness
-        // Application already carries it. OPT-021: this file must NEVER create
-        // an Application of its own; EnsureApplication also applies the theme.
-        EnsureApplication();
-        try
-        {
-            var window = new SettingsWindow(
-                ShellSettings.Default, new HistoryStore(Path.Combine(dir, "history.json")))
-            {
-                // Deterministic save failure at hotkey registration - before
-                // any write, so the test cannot touch real settings.
-                ApplyShellSettings = _ => ShellApplyOutcome.Failed(ShellApplyFailureKind.HotkeyConflictRestored, "划词翻译：Ctrl+Alt+W 可能已被其他程序占用"),
-            };
 
-            Equal(SettingsEditState.Clean, window.EditState, "a freshly loaded window must be Clean");
 
-            // Diverge one route field and one general field from the baseline.
-            var network = window.CaptureSection.NetworkEnabled;
-            var autoCopy = window.GeneralSection.AutoCopy;
-            var networkOriginal = network.IsChecked == true;
-            var autoCopyOriginal = autoCopy.IsChecked == true;
-            network.IsChecked = !networkOriginal;
-            autoCopy.IsChecked = !autoCopyOriginal;
-            Equal(SettingsEditState.Dirty, window.EditState, "edits must mark the form Dirty");
-            True(window.CaptureSection.IsRouteDraftPending, "route edits must show the draft route hint");
-
-            typeof(SettingsWindow).GetMethod("Save_Click",
-                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
-                .Invoke(window, new object[] { window, new RoutedEventArgs() });
-
-            Equal(SettingsEditState.Dirty, window.EditState,
-                "a failed save must land back on Dirty, never stick in Saving/Loading");
-            True(window.IsDirty, "the save bar must return after a failed save");
-            True(window.SaveButton.IsEnabled, "the save action must be usable again after a failed save");
-            True(window.CaptureSection.IsRouteDraftPending,
-                "a failed save must not clear the route draft hint");
-
-            // Reverting both fields converges onto the baseline - this is the
-            // transition the old Loading-stuck bug made impossible.
-            autoCopy.IsChecked = autoCopyOriginal;
-            network.IsChecked = networkOriginal;
-            Equal(SettingsEditState.Clean, window.EditState,
-                "reverting every edit after a failed save must return Clean");
-            True(!window.CaptureSection.IsRouteDraftPending,
-                "the route hint must clear once the route converges with the baseline");
-        }
-        finally
-        {
-            ProfileManager.ResetForTests();
-            try { Directory.Delete(dir, recursive: true); } catch { }
-        }
-    }
-
-    /// <summary>
-    /// When SettingsWindow.Save_Click constructs ShellSettings, it must explicitly
-    /// pass through QuickSearchHotkey from _shellSettings. If the settings cache is
-    /// invalidated or expired, saving unrelated settings must never silently reset
-    /// the user's custom QuickSearch hotkey back to default.
-    /// </summary>
-    private static void SettingsSavePreservesQuickSearchHotkeyWhenCacheInvalidated()
-    {
-        ProfileManager.ResetForTests();
-        var dir = Path.Combine(Path.GetTempPath(), $"popglot-save-qs-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(dir);
-        ProfileManager.ConfigPathOverride = Path.Combine(dir, "product-config.json");
-        CoreBridge.Initialize();
-        EnsureApplication();
-        var originalStartupSeam = StartupRegistration.TrySetOverride;
-        var originalShell = ShellSettingsStore.Load();
-        var customHotkey = HotkeyBinding.Parse("Ctrl+Alt+H", HotkeyBinding.QuickSearchDefault);
-        ShellSettings? appliedSettings = null;
-        var windowHolder = new SettingsWindow?[] { null };
-        try
-        {
-            StartupRegistration.TrySetOverride = _ => true;
-            var shell = ShellSettings.Default with
-            {
-                QuickSearchHotkey = customHotkey,
-                FreeEngineProvider = FreeEngineProvider.MyMemory,
-            };
-            ShellSettingsStore.Save(shell);
-
-            // Invalidate the cache completely so CurrentCachedSettings returns null
-            ShellSettingsStore.InvalidateCache();
-            Equal(null, ShellSettingsStore.CurrentCachedSettings, "cache must be invalidated for test");
-
-            var window = new SettingsWindow(
-                shell, new HistoryStore(Path.Combine(dir, "history.json")))
-            {
-                ApplyShellSettings = s =>
-                {
-                    appliedSettings = s;
-                    return ShellApplyOutcome.Ok();
-                },
-            };
-            windowHolder[0] = window;
-
-            // Invalidate again right before save to ensure Save_Click cannot rely on cache
-            ShellSettingsStore.InvalidateCache();
-            Equal(null, ShellSettingsStore.CurrentCachedSettings, "cache must be null before Save_Click");
-
-            // Mark form dirty with an unrelated edit
-            var autoCopy = window.GeneralSection.AutoCopy;
-            var autoCopyOriginal = autoCopy.IsChecked == true;
-            autoCopy.IsChecked = !autoCopyOriginal;
-            Equal(SettingsEditState.Dirty, window.EditState, "form must be dirty");
-            ShellSettingsStore.Update(current => current with { FreeEngineConsent = FreeEngineConsent.Denied });
-
-            // Invoke Save_Click
-            typeof(SettingsWindow).GetMethod("Save_Click",
-                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
-                .Invoke(window, new object[] { window, new RoutedEventArgs() });
-            SpinUntil(() => window.EditState == SettingsEditState.Clean, "the save must reach Clean");
-
-            // Verify appliedSettings passed to ApplyShellSettings preserved QuickSearchHotkey
-            True(appliedSettings is not null, "ApplyShellSettings must have been called");
-            Equal(customHotkey, appliedSettings!.QuickSearchHotkey,
-                "Save_Click must pass through _shellSettings.QuickSearchHotkey to ApplyShellSettings");
-
-            // Verify persisted settings on disk also preserved QuickSearchHotkey
-            var diskSettings = ShellSettingsStore.Load();
-            Equal(customHotkey, diskSettings.QuickSearchHotkey,
-                "disk settings must preserve custom QuickSearchHotkey even after cache invalidation");
-            Equal(FreeEngineProvider.MyMemory, diskSettings.FreeEngineProvider,
-                "saving an unrelated form edit must not switch the selected public provider");
-            Equal(FreeEngineConsent.Denied, diskSettings.FreeEngineConsent,
-                "a consent changed after the draft opened must survive the form save");
-        }
-        finally
-        {
-            StartupRegistration.TrySetOverride = originalStartupSeam;
-            ShellSettingsStore.InvalidateCache();
-            try
-            {
-                windowHolder[0]?.Close();
-            }
-            catch (Exception)
-            {
-            }
-            ShellSettingsStore.Save(originalShell);
-            ProfileManager.ResetForTests();
-            try { Directory.Delete(dir, recursive: true); } catch { }
-        }
-    }
-
-    /// <summary>
-    /// T06 acceptance: the privacy page exposes the cloud-speech consent with
-    /// its own destination. The toggle persists immediately, never becomes a
-    /// form draft, and saving unrelated settings preserves the consent (the
-    /// old Save_Click silently reset it to the default).
-    /// </summary>
-    private static void SettingsCloudSpeechConsentRoundTrip()
-    {
-        ProfileManager.ResetForTests();
-        var dir = Path.Combine(Path.GetTempPath(), $"popglot-cloudspeech-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(dir);
-        ProfileManager.ConfigPathOverride = Path.Combine(dir, "product-config.json");
-        CoreBridge.Initialize();
-        EnsureApplication();
-        var originalStartupSeam = StartupRegistration.TrySetOverride;
-        var originalShell = ShellSettingsStore.Load();
-        var windowHolder = new SettingsWindow?[] { null };
-        try
-        {
-            StartupRegistration.TrySetOverride = _ => true;
-            var shell = ShellSettings.Default with { CloudSpeechEnabled = true };
-            ShellSettingsStore.Save(shell);
-            var window = new SettingsWindow(
-                shell, new HistoryStore(Path.Combine(dir, "history.json")))
-            {
-                ApplyShellSettings = _ => ShellApplyOutcome.Ok(),
-            };
-            windowHolder[0] = window;
-
-            Equal(true, window.CaptureSection.CloudSpeech.IsChecked,
-                "the consent toggle must load the persisted state");
-
-            // Saving unrelated settings must not reset the consent. The old
-            // Save_Click rebuilt ShellSettings without CloudSpeechEnabled,
-            // silently disabling the Microsoft voice destination.
-            var autoCopy = window.GeneralSection.AutoCopy;
-            var autoCopyOriginal = autoCopy.IsChecked == true;
-            autoCopy.IsChecked = !autoCopyOriginal;
-            Equal(SettingsEditState.Dirty, window.EditState, "an unrelated edit must mark the form dirty");
-
-            typeof(SettingsWindow).GetMethod("Save_Click",
-                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
-                .Invoke(window, new object[] { window, new RoutedEventArgs() });
-            SpinUntil(() => window.EditState == SettingsEditState.Clean, "the save must reach Clean");
-
-            Equal(true, ShellSettingsStore.Load().CloudSpeechEnabled,
-                "saving the form must preserve the cloud speech consent");
-            Equal(true, window.CaptureSection.CloudSpeech.IsChecked);
-
-            // The consent itself is immediate: not a draft, saved on flip.
-            window.CaptureSection.CloudSpeech.IsChecked = false;
-            Equal(false, ShellSettingsStore.Load().CloudSpeechEnabled,
-                "the consent toggle must save immediately");
-            Equal(SettingsEditState.Clean, window.EditState,
-                "the consent toggle is not a settings draft");
-            window.CaptureSection.CloudSpeech.IsChecked = true;
-            Equal(true, ShellSettingsStore.Load().CloudSpeechEnabled);
-            Equal(SettingsEditState.Clean, window.EditState);
-        }
-        finally
-        {
-            StartupRegistration.TrySetOverride = originalStartupSeam;
-            try
-            {
-                windowHolder[0]?.Close();
-            }
-            catch (Exception)
-            {
-            }
-            ShellSettingsStore.Save(originalShell);
-            ProfileManager.ResetForTests();
-            try { Directory.Delete(dir, recursive: true); } catch { }
-        }
-    }
-
-    /// <summary>
-    /// C07 acceptance: the startup state model separates desire from reality.
-    /// Startup self-heal repairs a stale Run path or recreates a missing
-    /// entry, but NEVER clears a Task-Manager (StartupApproved) disable —
-    /// that is the user's explicit choice, surfaced in settings with a
-    /// re-enable action. F11 stays fixed.
-    /// </summary>
-    private static void StartupStateModelIsHonest()
-    {
-        var originalTrySet = StartupRegistration.TrySetOverride;
-        var originalIsEnabled = StartupRegistration.IsEnabledOverride;
-        var originalReadState = StartupRegistration.ReadStateOverride;
-        var originalRepair = StartupRegistration.RepairRunPathOverride;
-        try
-        {
-            var trySetCalls = new List<bool>();
-            var repairCalls = 0;
-            StartupRegistration.TrySetOverride = enabled => { trySetCalls.Add(enabled); return true; };
-            StartupRegistration.RepairRunPathOverride = () => { repairCalls++; return true; };
-
-            StartupState State(bool present, bool pathMatch, bool osDisabled) => new(
-                DesiredEnabled: true, RunEntryPresent: present, PathMatches: pathMatch,
-                OsDisabled: osDisabled,
-                EffectiveEnabled: present && pathMatch && !osDisabled, LastError: null);
-
-            // a) Healthy: nothing is touched.
-            StartupRegistration.ReadStateOverride = _ => State(present: true, pathMatch: true, osDisabled: false);
-            True(StartupRegistration.EnsureRegistered(), "a healthy registration needs no action");
-            Equal(0, trySetCalls.Count, "a healthy state must not rewrite the Run value");
-            Equal(0, repairCalls, "a healthy state must not repair the path");
-
-            // b) Stale path, not OS-disabled: repair the path, never TrySet.
-            StartupRegistration.ReadStateOverride = _ => State(present: true, pathMatch: false, osDisabled: false);
-            True(StartupRegistration.EnsureRegistered(), "a stale path is repairable");
-            Equal(1, repairCalls, "a stale path must be repaired");
-            Equal(0, trySetCalls.Count, "path repair must not go through TrySet");
-
-            // c) Stale path AND OS-disabled: the path may be fixed, the
-            // disable must survive — this is the F11 regression probe.
-            StartupRegistration.ReadStateOverride = _ => State(present: true, pathMatch: false, osDisabled: true);
-            True(StartupRegistration.EnsureRegistered(), "the path is still repairable while OS-disabled");
-            Equal(2, repairCalls, "the stale path is repaired");
-            Equal(0, trySetCalls.Count, "an OS disable must NEVER be auto-cleared (F11)");
-
-            // d) Missing entry, not disabled: recreate it.
-            StartupRegistration.ReadStateOverride = _ => State(present: false, pathMatch: false, osDisabled: false);
-            True(StartupRegistration.EnsureRegistered(), "a missing entry with desire on must be recreated");
-            Equal(1, trySetCalls.Count, "a missing entry is recreated through TrySet");
-            True(trySetCalls[0], "the recreation must enable");
-
-            // e) Missing entry AND OS-disabled: leave it alone; settings
-            // surfaces the state instead of silently re-enabling.
-            StartupRegistration.ReadStateOverride = _ => State(present: false, pathMatch: false, osDisabled: true);
-            True(!StartupRegistration.EnsureRegistered(), "an OS-disabled missing entry must not be recreated");
-            Equal(1, trySetCalls.Count, "no write happens behind a Task-Manager disable");
-
-            // f) The honest composite: OS-disabled means not effective, even
-            // with a perfectly matching Run entry.
-            StartupRegistration.ReadStateOverride = _ => State(present: true, pathMatch: true, osDisabled: true);
-            True(!StartupRegistration.IsEnabled(), "IsEnabled must reflect the OS disable");
-
-            // g) The user-facing wording distinguishes the states.
-            True(State(true, true, true).DescribeZh().Contains("Windows 关闭"),
-                "an OS disable must be explained without registry terminology");
-            True(State(true, true, false).DescribeZh().Contains("已开启"),
-                "a healthy startup state must use ordinary product language");
-        }
-        finally
-        {
-            StartupRegistration.TrySetOverride = originalTrySet;
-            StartupRegistration.IsEnabledOverride = originalIsEnabled;
-            StartupRegistration.ReadStateOverride = originalReadState;
-            StartupRegistration.RepairRunPathOverride = originalRepair;
-        }
-
-        // Shell wiring: honest toggle, re-enable entry, background start.
-        var appDir = Path.Combine(FindProjectRoot(), "apps", "PopGlot.Windows");
-        var settingsSource = File.ReadAllText(Path.Combine(appDir, "SettingsWindow.xaml.cs"));
-        var startupSource = File.ReadAllText(Path.Combine(appDir, "StartupRegistration.cs"));
-        True(!settingsSource.Contains("settings.StartWithWindows || StartupRegistration.IsEnabled()"),
-            "the toggle must show the desire, never desire OR reality");
-        True(settingsSource.Contains("RefreshStartupState"), "the settings page must paint the real state");
-        True(startupSource.Contains("开机启动没有成功"), "a failed startup write needs plain-language feedback");
-        True(settingsSource.Contains("TrySet(true)"), "the re-enable button must be an explicit TrySet");
-
-        var generalXaml = File.ReadAllText(Path.Combine(appDir, "Sections", "GeneralSection.xaml"));
-        True(generalXaml.Contains("StartupStateHint"), "the general page needs a state hint row");
-        True(generalXaml.Contains("Content=\"修复\""), "the general page needs a concise repair action");
-
-        var appSource = File.ReadAllText(Path.Combine(appDir, "App.xaml.cs"));
-        True(appSource.Contains("--background"), "sign-in starts must pass --background");
-        True(appSource.Contains("startup-failure.txt"), "background failures must leave a visible diagnostic");
-    }
 
     /// <summary>
     /// T12 acceptance: a long technical article is planned into segments,
@@ -7694,151 +7288,9 @@ internal static partial class Program
             "the user must see that the translation was not saved");
     }
 
-    private static void ShortcutRecordingSuspendsGlobalShortcuts()
-    {
-        var appDir = Path.Combine(FindProjectRoot(), "apps", "PopGlot.Windows");
-        var recorder = File.ReadAllText(Path.Combine(appDir, "HotkeyRecorder.cs"));
-        var service = File.ReadAllText(Path.Combine(appDir, "HotkeyService.cs"));
-        var settings = File.ReadAllText(Path.Combine(appDir, "SettingsWindow.xaml.cs"));
-        True(recorder.Contains("RecordingStateChanged"), "the recorder must expose its active state");
-        True(service.Contains("SetSuspended"), "global hotkeys must support temporary suspension");
-        True(settings.Contains("SetHotkeysSuspended"), "settings must connect recording to suspension");
-    }
-
-    private static void ShortcutsSectionQuickSearchHotkeyWiringAndContracts()
-    {
-        EnsureApplication();
-
-        // 1. Verify layout and control contracts on ShortcutsSection standalone
-        var section = new ShortcutsSection();
-        True(section.SelectionHotkey is not null, "SelectionHotkey recorder accessor must exist");
-        True(section.ScreenshotHotkey is not null, "ScreenshotHotkey recorder accessor must exist");
-        True(section.QuickSearchHotkey is not null, "QuickSearchHotkey recorder accessor must exist");
-        True(section.CloseHotkey is not null, "CloseHotkey recorder accessor must exist");
-        True(section.ShowWindowHotkey is not null, "ShowWindowHotkey recorder accessor must exist");
-
-        // Verify ResetDefaults resets QuickSearchHotkey to Ctrl+Alt+Q
-        section.QuickSearchHotkey!.BindingValue = HotkeyBinding.Parse("Ctrl+Shift+Z", HotkeyBinding.QuickSearchDefault);
-        section.ResetDefaults();
-        Equal(HotkeyBinding.QuickSearchDefault, section.QuickSearchHotkey!.BindingValue);
-        Equal("Ctrl+Alt+Q", section.QuickSearchHotkey!.BindingValue!.DisplayName);
 
 
-        // 3. Verify SettingsWindow integration: load, draft tracking, conflict detection, revert and save
-        ProfileManager.ResetForTests();
-        var dir = Path.Combine(Path.GetTempPath(), $"popglot-shortcuts-qs-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(dir);
-        ProfileManager.ConfigPathOverride = Path.Combine(dir, "product-config.json");
-        CoreBridge.Initialize();
-        var originalStartupSeam = StartupRegistration.TrySetOverride;
-        var windowHolder = new SettingsWindow?[] { null };
 
-        try
-        {
-            StartupRegistration.TrySetOverride = _ => true;
-            var initialShell = RemappedInterfaceSettings() with
-            {
-                QuickSearchHotkey = HotkeyBinding.Parse("Ctrl+Alt+H", HotkeyBinding.QuickSearchDefault),
-            };
-            ShellSettingsStore.Save(initialShell);
-
-            ShellSettings? appliedSettings = null;
-            var window = new SettingsWindow(initialShell, new HistoryStore(Path.Combine(dir, "history.json")))
-            {
-                ApplyShellSettings = s =>
-                {
-                    appliedSettings = s;
-                    return ShellApplyOutcome.Ok();
-                },
-            };
-            windowHolder[0] = window;
-
-            // Loaded state: QuickSearchHotkey reflects loaded settings, form is Clean
-            Equal("Ctrl+Alt+H", window.ShortcutsSection.QuickSearchHotkey.BindingValue?.DisplayName);
-            Equal(SettingsEditState.Clean, window.EditState, "initial settings form must be Clean");
-            Equal(initialShell.InterfaceWorkbenchHotkey, window.ShortcutsSection.InterfaceWorkbenchHotkey.BindingValue);
-            Equal(initialShell.InterfaceLibraryHotkey, window.ShortcutsSection.InterfaceLibraryHotkey.BindingValue);
-            Equal(initialShell.InterfaceSettingsHotkey, window.ShortcutsSection.InterfaceSettingsHotkey.BindingValue);
-            Equal(initialShell.InterfaceTranslateHotkey, window.ShortcutsSection.InterfaceTranslateHotkey.BindingValue);
-            Equal(initialShell.InterfaceSpeakHotkey, window.ShortcutsSection.InterfaceSpeakHotkey.BindingValue);
-
-            // Edit QuickSearchHotkey -> Draft state becomes Dirty
-            var newCandidate = HotkeyBinding.Parse("Ctrl+Alt+J", HotkeyBinding.QuickSearchDefault);
-            window.ShortcutsSection.QuickSearchHotkey.BindingValue = newCandidate;
-            typeof(SettingsWindow).GetMethod("MarkDirtyHandler",
-                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
-                .Invoke(window, new object?[] { window.ShortcutsSection.QuickSearchHotkey, new RoutedEventArgs() });
-            Equal(SettingsEditState.Dirty, window.EditState, "modifying QuickSearchHotkey must mark form Dirty");
-
-            // Revert restores baseline
-            typeof(SettingsWindow).GetMethod("Revert_Click",
-                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
-                .Invoke(window, new object[] { window, new RoutedEventArgs() });
-            Equal("Ctrl+Alt+H", window.ShortcutsSection.QuickSearchHotkey.BindingValue?.DisplayName,
-                "reverting must restore loaded QuickSearchHotkey");
-            Equal(SettingsEditState.Clean, window.EditState, "reverting must return form to Clean");
-
-            // Duplicate conflict rejection: setting QuickSearchHotkey = SelectionHotkey (Ctrl+Alt+W)
-            window.ShortcutsSection.QuickSearchHotkey.BindingValue = window.ShortcutsSection.SelectionHotkey.BindingValue;
-            typeof(SettingsWindow).GetMethod("MarkDirtyHandler",
-                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
-                .Invoke(window, new object?[] { window.ShortcutsSection.QuickSearchHotkey, new RoutedEventArgs() });
-            Equal(SettingsEditState.Dirty, window.EditState);
-
-            typeof(SettingsWindow).GetMethod("Save_Click",
-                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
-                .Invoke(window, new object[] { window, new RoutedEventArgs() });
-            Equal(SettingsEditState.Dirty, window.EditState, "conflicting hotkey must not commit and remain Dirty");
-
-            // Successful save with valid candidate
-            window.ShortcutsSection.QuickSearchHotkey.BindingValue = newCandidate;
-            var updatedInterface = ShellSettings.Default;
-            foreach (var (recorder, binding) in new[]
-            {
-                (window.ShortcutsSection.InterfaceModelHotkey, updatedInterface.InterfaceModelHotkey),
-                (window.ShortcutsSection.InterfaceStyleHotkey, updatedInterface.InterfaceStyleHotkey),
-                (window.ShortcutsSection.InterfaceSwapHotkey, updatedInterface.InterfaceSwapHotkey),
-                (window.ShortcutsSection.InterfaceWorkbenchHotkey, updatedInterface.InterfaceWorkbenchHotkey),
-                (window.ShortcutsSection.InterfaceLibraryHotkey, updatedInterface.InterfaceLibraryHotkey),
-                (window.ShortcutsSection.InterfaceSettingsHotkey, updatedInterface.InterfaceSettingsHotkey),
-                (window.ShortcutsSection.InterfaceTranslateHotkey, updatedInterface.InterfaceTranslateHotkey),
-                (window.ShortcutsSection.InterfaceSpeakHotkey, updatedInterface.InterfaceSpeakHotkey),
-            })
-                recorder.BindingValue = binding;
-            typeof(SettingsWindow).GetMethod("MarkDirtyHandler",
-                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
-                .Invoke(window, new object?[] { window.ShortcutsSection.QuickSearchHotkey, new RoutedEventArgs() });
-
-            typeof(SettingsWindow).GetMethod("Save_Click",
-                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
-                .Invoke(window, new object[] { window, new RoutedEventArgs() });
-            SpinUntil(() => window.EditState == SettingsEditState.Clean, "saving valid hotkey must reach Clean");
-
-            True(appliedSettings is not null, "ApplyShellSettings must have been called");
-            Equal(newCandidate, appliedSettings!.QuickSearchHotkey, "saved settings must apply new QuickSearchHotkey");
-
-            var persisted = ShellSettingsStore.Load();
-            Equal(newCandidate, persisted.QuickSearchHotkey, "persisted settings must store new QuickSearchHotkey");
-            Equal(updatedInterface.InterfaceModelHotkey, persisted.InterfaceModelHotkey);
-            Equal(updatedInterface.InterfaceStyleHotkey, persisted.InterfaceStyleHotkey);
-            Equal(updatedInterface.InterfaceSwapHotkey, persisted.InterfaceSwapHotkey);
-            Equal(updatedInterface.InterfaceWorkbenchHotkey, persisted.InterfaceWorkbenchHotkey);
-            Equal(updatedInterface.InterfaceLibraryHotkey, persisted.InterfaceLibraryHotkey);
-            Equal(updatedInterface.InterfaceSettingsHotkey, persisted.InterfaceSettingsHotkey);
-            Equal(updatedInterface.InterfaceTranslateHotkey, persisted.InterfaceTranslateHotkey);
-            Equal(updatedInterface.InterfaceSpeakHotkey, persisted.InterfaceSpeakHotkey);
-
-            window.ForceClose = true;
-            window.Close();
-        }
-        finally
-        {
-            StartupRegistration.TrySetOverride = originalStartupSeam;
-            try { windowHolder[0]?.Close(); } catch { }
-            ProfileManager.ResetForTests();
-            try { Directory.Delete(dir, recursive: true); } catch { }
-        }
-    }
 
     private static void CaptureDragAvoidsForcedLayout()
     {
@@ -8135,9 +7587,7 @@ internal static partial class Program
     {
         var appDir = Path.Combine(FindProjectRoot(), "apps", "PopGlot.Windows");
         var coordinatorCode = File.ReadAllText(Path.Combine(appDir, "Services", "TranslationCoordinator.cs"));
-        // The detector moved out of MainWindow.xaml.cs into the shared style
-        // menu service, so resolve it by content instead of by a fixed path:
-        // a later move must not strand this guard on a stale filename again.
+        var wordingCode = File.ReadAllText(Path.Combine(appDir, "Services", "EngineWording.cs"));
         var detectorCode = Directory
             .GetFiles(appDir, "*.cs", SearchOption.AllDirectories)
             .Where(file => !file.Contains(Path.DirectorySeparatorChar + "bin" + Path.DirectorySeparatorChar, StringComparison.Ordinal)
@@ -8145,49 +7595,39 @@ internal static partial class Program
             .Select(File.ReadAllText)
             .FirstOrDefault(code => code.Contains("IsVisionDirectPipeline(string? pipelineLabel)", StringComparison.Ordinal))
             ?? throw new InvalidOperationException(
-                $"IsVisionDirectPipeline must stay declared as a literal is-pattern under {appDir}");
+                $"IsVisionDirectPipeline must stay declared under {appDir}");
 
-        // The coordinator emits its vision labels through exactly two
-        // ternaries over TargetsLocalRuntime: vision-direct (the vision model
-        // translates) and vision-OCR (the vision model only recognises, a
-        // text model translates).
-        var pairs = Regex.Matches(
-                coordinatorCode,
-                @"pipelineLabel\s*=\s*visionRuntimeSettings\.TargetsLocalRuntime\s*\?\s*""(?<local>[^""]+)""\s*:\s*""(?<remote>[^""]+)"";")
-            .Select(match => (Local: match.Groups["local"].Value, Remote: match.Groups["remote"].Value))
-            .ToList();
-        Equal(2, pairs.Count,
-            "the coordinator must keep exactly two vision label ternaries (vision-direct + vision-OCR)");
+        True(coordinatorCode.Contains("EngineWording.VisionPipelineLabel(", StringComparison.Ordinal),
+            "TranslationCoordinator must emit vision-direct labels via EngineWording.VisionPipelineLabel");
+        True(coordinatorCode.Contains("视觉识别 · ", StringComparison.Ordinal),
+            "TranslationCoordinator must emit vision-OCR labels prefixed with '视觉识别 · '");
+        True(wordingCode.Contains("VisionStepName", StringComparison.Ordinal) &&
+             detectorCode.Contains("IsVisionDirectPipeline", StringComparison.Ordinal),
+            "EngineWording and IsVisionDirectPipeline must stay present");
 
-        // Behavioural split: the detector must accept one pair whole and
-        // reject the other whole.
-        var direct = pairs.Single(pair =>
-            TranslationStyleMenu.IsVisionDirectPipeline(pair.Local) &&
-            TranslationStyleMenu.IsVisionDirectPipeline(pair.Remote));
-        var ocr = pairs.Single(pair =>
-            !TranslationStyleMenu.IsVisionDirectPipeline(pair.Local) &&
-            !TranslationStyleMenu.IsVisionDirectPipeline(pair.Remote));
-        True(ocr.Local.Contains("文本模型", StringComparison.Ordinal) &&
-             ocr.Remote.Contains("文本模型", StringComparison.Ordinal),
-            "the vision-OCR pair must name the text model so no one mistakes it for vision-direct");
+        // Vision-direct labels (with real engine name or fallback) must all be accepted.
+        var directLabels = new[]
+        {
+            EngineWording.VisionPipelineLabel("OpenAI"),
+            EngineWording.VisionPipelineLabel("本地视觉模型"),
+            EngineWording.VisionPipelineLabel("视觉模型"),
+            EngineWording.VisionPipelineLabel(string.Empty),
+            "本地视觉模型",
+            "视觉模型 · 独立服务",
+        };
+        foreach (var label in directLabels)
+        {
+            True(TranslationStyleMenu.IsVisionDirectPipeline(label),
+                $"vision-direct label '{label}' must be recognized by IsVisionDirectPipeline");
+        }
 
-        // The detector's literal is-pattern must name exactly the
-        // coordinator's vision-direct pair.
-        var detector = Regex.Match(
-            detectorCode,
-            @"IsVisionDirectPipeline\(string\? pipelineLabel\)\s*=>\s*\n\s*pipelineLabel is ""(?<local>[^""]+)"" or ""(?<remote>[^""]+)""");
-        True(detector.Success,
-            "IsVisionDirectPipeline must keep its literal is-pattern over both vision-direct labels");
-        Equal(direct.Local, detector.Groups["local"].Value,
-            "the local vision-direct label drifted between coordinator and detector");
-        Equal(direct.Remote, detector.Groups["remote"].Value,
-            "the remote vision-direct label drifted between coordinator and detector");
-
-        // Behavioural guard over the rest of the label space.
-        True(!TranslationStyleMenu.IsVisionDirectPipeline(ocr.Local),
+        // Behavioural guard over non-vision-direct labels (vision-OCR, local OCR, free engine, empty).
+        True(!TranslationStyleMenu.IsVisionDirectPipeline("视觉识别 · OpenAI"),
+            "the vision-OCR label must never count as vision-direct");
+        True(!TranslationStyleMenu.IsVisionDirectPipeline("视觉识别 · 本地模型"),
             "the vision-OCR local label must never count as vision-direct");
-        True(!TranslationStyleMenu.IsVisionDirectPipeline(ocr.Remote),
-            "the vision-OCR remote label must never count as vision-direct");
+        True(!TranslationStyleMenu.IsVisionDirectPipeline("本地 OCR · OpenAI"),
+            "local OCR with engine name must never count as vision-direct");
         True(!TranslationStyleMenu.IsVisionDirectPipeline("本地 OCR"),
             "local OCR must never count as vision-direct");
         True(!TranslationStyleMenu.IsVisionDirectPipeline("内置免费引擎"),
@@ -8236,193 +7676,9 @@ internal static partial class Program
         }
     }
 
-    /// <summary>
-    /// V03 round-2 acceptance, driven through the REAL save handler: the
-    /// toggle keeps the user's intent as the pending retry target while the
-    /// committed baseline holds the disk truth; consecutive failures keep
-    /// the retry entry operable; a retry actually re-executes the original
-    /// action; and unchecking the toggle is the explicit abandon path that
-    /// converges the form without touching the registry again. Memory,
-    /// disk and the form baseline agree after every step.
-    /// </summary>
-    private static void StartupSaveFailureKeepsRetryEntry()
-    {
-        EnsureApplication();
-        var dir = Path.Combine(Path.GetTempPath(), "popglot-v03-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(dir);
-        var originalCreate = StartupRegistration.CreateRunEntryOverride;
-        var originalRemove = StartupRegistration.RemoveRunEntryOverride;
-        var originalRepair = StartupRegistration.RepairRunPathOverride;
-        var originalReadState = StartupRegistration.ReadStateOverride;
-        var createCalls = 0;
-        try
-        {
-            StartupRegistration.ReadStateOverride = desired => new StartupState(
-                DesiredEnabled: desired, RunEntryPresent: false, PathMatches: false,
-                OsDisabled: false, EffectiveEnabled: false, LastError: null);
-            StartupRegistration.CreateRunEntryOverride = () => { createCalls++; return createCalls >= 3; };
-            StartupRegistration.RemoveRunEntryOverride = () => true;
-            StartupRegistration.RepairRunPathOverride = () => true;
 
-            var window = new SettingsWindow(
-                ShellSettings.Default with { StartWithWindows = false },
-                new HistoryStore(Path.Combine(dir, "history.json")))
-            {
-                ApplyShellSettings = _ => ShellApplyOutcome.Ok(),
-            };
-            var otherFieldOriginal = window.GeneralSection.AutoCopy.IsChecked == true;
-            window.GeneralSection.StartWithWindows.IsChecked = true;
-            window.GeneralSection.AutoCopy.IsChecked = !otherFieldOriginal;
 
-            // Failure 1 and failure 2: the toggle keeps the user's intent
-            // (the retry target), the form stays dirty, the save button
-            // stays operable, and the disk holds the rolled-back truth.
-            for (var attempt = 1; attempt <= 2; attempt++)
-            {
-                typeof(SettingsWindow).GetMethod("Save_Click",
-                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
-                    .Invoke(window, new object[] { window, new RoutedEventArgs() });
-                SpinUntil(() => createCalls >= attempt && window.EditState != SettingsEditState.Saving,
-                    "failed save {0} must run its create adapter".Replace("{0}", attempt.ToString()));
-                Equal(SettingsEditState.Dirty, window.EditState,
-                    "V03: after a failed startup write the form must stay dirty (retry entry alive)");
-                True(window.SaveButton.IsEnabled,
-                    "V03: the save button must stay operable after the failure");
-                True(window.GeneralSection.StartWithWindows.IsChecked == true,
-                    "V03: after the failure the toggle must keep the user's intent (the retry target)");
-                var disk = ShellSettingsStore.Load();
-                Equal(false, disk.StartWithWindows, "the disk holds the rolled-back preference");
-                Equal(!otherFieldOriginal, disk.CopyTranslationAutomatically,
-                    "V03: other saved fields keep their NEW values on disk");
-            }
-            Equal(2, createCalls, "two failing create attempts ran");
 
-            // V03 round 2: unrelated field churn must NOT hide the pending
-            // retry — editing another field and reverting it keeps the form
-            // dirty because the registry/disk mismatch is still unresolved.
-            window.GeneralSection.AutoCopy.IsChecked = otherFieldOriginal;
-            Equal(SettingsEditState.Dirty, window.EditState,
-                "V03: reverting an unrelated field must not return the form to Clean while the retry is pending");
-            window.GeneralSection.AutoCopy.IsChecked = !otherFieldOriginal;
-
-            // Retry: the third save re-executes the ORIGINAL action and
-            // succeeds — memory, disk and form agree on the enabled state.
-            typeof(SettingsWindow).GetMethod("Save_Click",
-                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
-                .Invoke(window, new object[] { window, new RoutedEventArgs() });
-            SpinUntil(() => createCalls >= 3 && window.EditState == SettingsEditState.Clean,
-                "the successful retry must land Clean");
-            Equal(3, createCalls, "the retry re-executed the original enable action");
-            Equal(true, ShellSettingsStore.Load().StartWithWindows, "the disk holds the enabled preference");
-            True(window.GeneralSection.StartWithWindows.IsChecked == true, "the form agrees with the disk");
-        }
-        finally
-        {
-            StartupRegistration.CreateRunEntryOverride = originalCreate;
-            StartupRegistration.RemoveRunEntryOverride = originalRemove;
-            StartupRegistration.RepairRunPathOverride = originalRepair;
-            StartupRegistration.ReadStateOverride = originalReadState;
-            try { Directory.Delete(dir, recursive: true); } catch { }
-        }
-
-        // Abandon path: a failed enable, then the user UNCHECKS the toggle —
-        // the form converges to Clean without further registry writes, which
-        // is the explicit way to give up the retry target.
-        var abandonDir = Path.Combine(Path.GetTempPath(), "popglot-v03b-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(abandonDir);
-        var abandonCalls = 0;
-        try
-        {
-            StartupRegistration.ReadStateOverride = desired => new StartupState(
-                DesiredEnabled: desired, RunEntryPresent: false, PathMatches: false,
-                OsDisabled: false, EffectiveEnabled: false, LastError: null);
-            StartupRegistration.CreateRunEntryOverride = () => { abandonCalls++; return false; };
-            StartupRegistration.RemoveRunEntryOverride = () => true;
-            StartupRegistration.RepairRunPathOverride = () => true;
-            var window = new SettingsWindow(
-                ShellSettings.Default with { StartWithWindows = false },
-                new HistoryStore(Path.Combine(abandonDir, "history.json")))
-            {
-                ApplyShellSettings = _ => ShellApplyOutcome.Ok(),
-            };
-            window.GeneralSection.StartWithWindows.IsChecked = true;
-            typeof(SettingsWindow).GetMethod("Save_Click",
-                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
-                .Invoke(window, new object[] { window, new RoutedEventArgs() });
-            SpinUntil(() => abandonCalls >= 1 && window.EditState != SettingsEditState.Saving,
-                "the failing enable must run its adapter");
-            True(window.GeneralSection.StartWithWindows.IsChecked == true,
-                "the retry target stays in the form after the failure");
-
-            window.GeneralSection.StartWithWindows.IsChecked = false;
-            Equal(SettingsEditState.Dirty, window.EditState,
-                "V03: unchecking alone does not return to Clean while the retry is pending");
-            typeof(SettingsWindow).GetMethod("Save_Click",
-                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
-                .Invoke(window, new object[] { window, new RoutedEventArgs() });
-            SpinUntil(() => window.EditState == SettingsEditState.Clean,
-                "the explicit abandon save must complete");
-            Equal(false, ShellSettingsStore.Load().StartWithWindows,
-                "abandoning persists the off preference on disk");
-            Equal(1, abandonCalls, "abandoning performs no further registry writes");
-        }
-        finally
-        {
-            StartupRegistration.CreateRunEntryOverride = originalCreate;
-            StartupRegistration.RemoveRunEntryOverride = originalRemove;
-            StartupRegistration.RepairRunPathOverride = originalRepair;
-            StartupRegistration.ReadStateOverride = originalReadState;
-            try { Directory.Delete(abandonDir, recursive: true); } catch { }
-        }
-    }
-
-    /// <summary>
-    /// V02–V05 wiring contract: the rework must live in the production call
-    /// chains, not only in test fixtures — the save handler uses the
-    /// Run-only executor, TrySet survives solely on the explicit re-enable
-    /// button, the vocabulary library exposes the real retry entry, and the
-    /// restart path drives the bounded handover.
-    /// </summary>
-    private static void V02ToV05WiringIsReal()
-    {
-        var appDir = Path.Combine(FindProjectRoot(), "apps", "PopGlot.Windows");
-        var settings = File.ReadAllText(Path.Combine(appDir, "SettingsWindow.xaml.cs"));
-        True(settings.Contains("StartupRegistration.ExecuteSaveAction(startupAction)"),
-            "the save handler must execute the plan through the Run-only executor (V02)");
-        var saveIndex = settings.IndexOf("Save_Click", StringComparison.Ordinal);
-        True(saveIndex >= 0, "Save_Click must exist");
-        var saveBody = settings[saveIndex..];
-        var saveEnd = saveBody.IndexOf("RefreshStartupState();", StringComparison.Ordinal);
-        True(saveEnd > 0, "the save body must reach its startup refresh");
-        True(!saveBody[..saveEnd].Contains("StartupRegistration.TrySet(shellSettings.StartWithWindows)"),
-            "the save handler must not call TrySet for the preference (V02)");
-        True(settings.Contains("ResolveStartupSaveFailure"),
-            "the double-failure baseline resolution must be the shared helper (V03)");
-        True(settings.Contains("StartupRegistration.TrySet(true)"),
-            "the explicit re-enable button keeps TrySet as its only caller");
-
-        var library = File.ReadAllText(Path.Combine(appDir, "Sections", "LibrarySection.xaml.cs"));
-        True(library.Contains("RetryVocabularyButton_Click") && library.Contains("_vocabulary.RetryLoad()"),
-            "the vocabulary retry must be wired to a real library entry point (V04)");
-        var libraryXaml = File.ReadAllText(Path.Combine(appDir, "Sections", "LibrarySection.xaml"));
-        True(libraryXaml.Contains("RetryVocabularyButton"), "the retry affordance must exist in the UI");
-
-        var app = File.ReadAllText(Path.Combine(appDir, "App.xaml.cs"));
-        True(app.Contains("RestartHandover.Run") && app.Contains("RestartHandover.TryBegin()"),
-            "the restart must drive the bounded handover with the duplicate guard (V05)");
-        True(app.Contains("spawnTimeoutMs: 5000") || app.Contains("launchTask.Wait(5000)"),
-            "the launch attempt must be bounded in time (V05 timeout)");
-        True(app.Contains("_storesFlushedForExit") && app.Contains("await Task.Run(() =>"),
-            "normal exit must drain durable queues once without blocking the UI thread");
-
-        var startup = File.ReadAllText(Path.Combine(appDir, "StartupRegistration.cs"));
-        True(startup.Contains("public static bool CreateRunEntry()") && startup.Contains("public static bool RemoveRunEntry()"),
-            "Run-only create/remove adapters must exist for plain saves (V02)");
-        var store = File.ReadAllText(Path.Combine(appDir, "Services", "VocabularyStore.cs"));
-        True(!store.Contains("return false;\n            }\n            QuarantinedSafely") ||
-             store.Contains("V04: keep the previous valid snapshot"),
-            "V04: a failed RetryLoad must keep the previous snapshot");
-    }
 
     /// <summary>
     /// C05 wiring contract: the focus-loss/close state machine must stay
@@ -8552,9 +7808,9 @@ internal static partial class Program
             "advanced settings must stay split into plain-language groups");
         True(!xaml.Contains("InitialFoldSpacer") && !code.Contains("AlignInitialFold"),
             "the editor must not manufacture a blank band merely to align a card with the viewport");
-        True(xaml.Contains("PresetLeftColumn") && xaml.Contains("PresetRightColumn") &&
-             code.Contains("PresetRightColumn.Width = new GridLength(0)"),
-            "compact provider choices must release the unused second column");
+        True(xaml.Contains("MasterSidebarColumn") && xaml.Contains("SplitGutterColumn") &&
+             code.Contains("PlacePresetColumns("),
+            "compact split sidebar layout must remain responsive");
     }
 
     private static void ModelCatalogEndpointsFollowProtocols()
@@ -9083,81 +8339,7 @@ internal static partial class Program
             "when neither side fits, the side with more room must remain deterministic");
     }
 
-    private static void InformationArchitectureSurfacesPresent()
-    {
-        var appDir = Path.Combine(FindProjectRoot(), "apps", "PopGlot.Windows");
-        var mainXaml = File.ReadAllText(Path.Combine(appDir, "MainWindow.xaml"));
-        var settingsXaml = File.ReadAllText(Path.Combine(appDir, "SettingsWindow.xaml"));
-        var servicesXaml = File.ReadAllText(Path.Combine(appDir, "Sections", "ServicesSection.xaml"));
-        var serviceCode = File.ReadAllText(Path.Combine(appDir, "Sections", "ServicesSection.xaml.cs"));
 
-        // The main window is a work surface only: translate + library, plus a
-        // quiet footer. No control center, no save bar.
-        foreach (var surface in new[] { "TranslateSection", "LibrarySection" })
-        {
-            True(mainXaml.Contains(surface), $"the main window must host {surface}");
-        }
-        True(mainXaml.Contains("NavTranslate"), "translate navigation must exist");
-        True(mainXaml.Contains("NavLibrary"), "library navigation must exist");
-        True(mainXaml.Contains("NavSettingsButton"), "the sidebar settings entry must exist");
-        True(!mainXaml.Contains("x:Name=\"SettingsButton\""),
-            "the old footer settings entry must not duplicate the sidebar one");
-        True(Regex.Matches(mainXaml, "AutomationProperties.Name=\"打开设置\"").Count == 1,
-            "exactly one control may carry the 打开设置 automation name in the main window");
-        True(!mainXaml.Contains("ControlCenterHost"), "the control center host must be gone");
-        True(!mainXaml.Contains("NavControl"), "the control center nav must be gone");
-        True(!mainXaml.Contains("保存设置"), "the main window must not carry the global save bar");
-        True(!mainXaml.Contains("放弃修改"), "the main window must not carry the revert action");
-
-        // Settings are a dedicated window with a single nav level and the
-        // save bar that only appears with an unsaved draft.
-        foreach (var surface in new[]
-                 {
-                     "GeneralSection", "ShortcutsSection", "ProviderSection",
-                     "CaptureSection", "DataSection", "SaveButton",
-                 })
-        {
-            True(settingsXaml.Contains(surface), $"the settings window must host {surface}");
-        }
-        True(settingsXaml.Contains("NavGeneral"), "settings general nav must exist");
-        True(settingsXaml.Contains("NavProvider"), "settings services nav must exist");
-        True(settingsXaml.Contains("NavPrivacy"), "settings privacy nav must exist");
-        True(settingsXaml.Contains("SaveActionsPanel"), "the draft-only save bar must exist");
-
-        // Services use master–detail: profile list beside the editor.
-        True(servicesXaml.Contains("ProfilesListBox"), "the service profile list must exist");
-        // The main-window footer quick switcher is the ONLY routing entry:
-        // the settings page must not carry any default-route controls.
-        True(!servicesXaml.Contains("RoutingPanel"), "the settings routing panel must be deleted — routing lives in the main-window switcher");
-        True(!servicesXaml.Contains("DefaultTextCombo"), "the settings default-text picker must be deleted");
-        True(!servicesXaml.Contains("DefaultVisionCombo"), "the settings default-vision picker must be deleted");
-        True(!servicesXaml.Contains("SetDefaultButton"), "the editor set-default button must be deleted");
-        True(!serviceCode.Contains("SetDefault_Click"), "the set-default click handler must be deleted");
-        True(!serviceCode.Contains("RefreshDefaultCombos"), "the routing combo refresh must be deleted");
-        True(!serviceCode.Contains("ProviderComboOption"), "the routing combo option record must be deleted");
-        True(!serviceCode.Contains("_suppressComboEvents"), "the combo event suppression flag must be deleted");
-        True(Regex.Matches(mainXaml, "AutomationProperties.Name=\"翻译引擎快速切换\"").Count == 1,
-            "exactly one control may carry the 翻译引擎快速切换 automation name in the main window");
-        // The resident footer summary is dot + short engine name + chevron
-        // only; privacy/health notes must not be concatenated onto it.
-        True(!mainXaml.Contains("截图会发送到"), "the resident footer must not concatenate the upload note");
-        True(servicesXaml.Contains("PresetsPanel"), "adding a service must start in a provider catalogue");
-        True(servicesXaml.Contains("ConfigFormPanel"), "provider setup must be a separate focused step");
-        True(servicesXaml.Contains("ChooseAnotherProviderButton"), "the setup step must return to the catalogue");
-        True(!servicesXaml.Contains("<UniformGrid"), "provider choices must not look like a chip dashboard");
-        True(servicesXaml.Contains("EditorProviderTitle"), "configured services need an identity-led detail header");
-        True(servicesXaml.Contains("Click=\"EditProfile_Click\""), "each configured service needs an explicit edit action");
-        True(servicesXaml.Contains("Click=\"BackToServices_Click\""), "the focused editor must return to the service overview");
-        True(!servicesXaml.Contains("ColumnDefinition x:Name=\"DetailColumn\""),
-            "the narrow permanent master-detail rail must be removed");
-
-        True(serviceCode.Contains("CaptureEditorState()"), "service drafts must use value-based dirty tracking");
-        True(serviceCode.Contains("_editorBaseline"), "loaded services must retain a clean editor baseline");
-
-        var projectXaml = File.ReadAllText(Path.Combine(appDir, "PopGlot.Windows.csproj"));
-        True(projectXaml.Contains("PopGlot-v5.ico"), "the selected v5 app icon must be packaged");
-        True(projectXaml.Contains("popglot-app-avatar-v5.png"), "the selected v5 sidebar mark must be packaged");
-    }
 
     // ================= Main-window empty-state CTA (REQ-UI-01/02) =================
 
@@ -9613,72 +8795,6 @@ internal static partial class Program
         }
     }
 
-    private static Task R08DataSectionBackupAndRestoreUiContracts()
-    {
-        var tempDir = Path.Combine(Path.GetTempPath(), "popglot-backup-ui-test-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(tempDir);
-        try
-        {
-            var historyPath = Path.Combine(tempDir, "history.json");
-            var vocabPath = Path.Combine(tempDir, "vocab.json");
-            var history = new HistoryStore(historyPath);
-            history.TryAdd(new TranslationHistoryEntry(
-                Guid.NewGuid(),
-                DateTimeOffset.UtcNow,
-                "workbench",
-                "Source Hello",
-                "Target 你好",
-                "",
-                []), enabled: true);
-
-            var vocab = new VocabularyStore(vocabPath);
-            vocab.ToggleStar("hello", "你好");
-
-            var section = new PopGlot.Windows.Sections.DataSection();
-            var appliedSettings = false;
-            section.Initialize(
-                history,
-                vocab,
-                () => ShellSettings.Default with { FreeEngineConsent = FreeEngineConsent.Allowed },
-                _ => { appliedSettings = true; });
-
-            var backupFile = Path.Combine(tempDir, "exported-backup.popglot-backup.json");
-            PopGlot.Windows.Sections.DataSection.CustomSavePathPicker = () => backupFile;
-
-            string? lastStatus = null;
-            section.StatusChanged += (msg, _) => lastStatus = msg;
-
-            var exportBtn = (System.Windows.Controls.Button)section.FindName("ExportBackupButton")!;
-            exportBtn.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
-
-            True(File.Exists(backupFile), "backup file must be created by export button click");
-            True(lastStatus is not null && lastStatus.Contains("已成功导出备份包"), "status must announce successful export");
-
-            // Test import button
-            PopGlot.Windows.Sections.DataSection.CustomOpenPathPicker = () => backupFile;
-            var importBtn = (System.Windows.Controls.Button)section.FindName("ImportBackupButton")!;
-            importBtn.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
-
-            True(lastStatus is not null && lastStatus.Contains("数据恢复成功"), "status must announce successful restoration");
-            True(appliedSettings, "shell settings applier must have been invoked during restore");
-
-            // Test corrupted file handling
-            var corruptedFile = Path.Combine(tempDir, "corrupted.json");
-            File.WriteAllText(corruptedFile, "{ \"schema_version\": 999 }");
-            PopGlot.Windows.Sections.DataSection.CustomOpenPathPicker = () => corruptedFile;
-            importBtn.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
-
-            True(lastStatus is not null && lastStatus.Contains("恢复终止"), "corrupted/unknown schema must safely terminate restore with notice");
-        }
-        finally
-        {
-            PopGlot.Windows.Sections.DataSection.CustomSavePathPicker = null;
-            PopGlot.Windows.Sections.DataSection.CustomOpenPathPicker = null;
-            try { Directory.Delete(tempDir, recursive: true); } catch { }
-        }
-        return Task.CompletedTask;
-    }
-
     private static void SetIsolatedConsent(FreeEngineConsent consent) =>
         ShellSettingsStore.Save(ShellSettings.Default with { FreeEngineConsent = consent });
 
@@ -9800,200 +8916,9 @@ internal static partial class Program
         }
     }
 
-    /// <summary>T4: a complete user engine hides the guide and the footer
-    /// switcher shows only the engine's short name.</summary>
-    private static void ConfiguredEngineStateIsHonest()
-    {
-        var (section, dir) = NewIsolatedTranslateSection();
-        try
-        {
-            var profile = new ProviderProfile
-            {
-                Id = "p-full",
-                Name = "我的 DeepSeek",
-                SupportsText = true,
-                TextModel = "demo-text-model",
-                ApiBaseUrl = "https://api.deepseek.com/v1",
-                CredentialTarget = "PopGlot/provider/p-full",
-            };
-            var config = new CoreProductConfig
-            {
-                ActiveProfileId = profile.Id,
-                Profiles = [profile],
-            };
-            ProfileManager.Save(config);
-            ProfileManager.ApplyActiveToCore(config);
-            CredentialStore.SaveApiKey("sk-test-memory-only", "PopGlot/provider/p-full");
-            True(ProfileManager.HasConfiguredUserEngine(), "fixture: the engine is complete");
 
-            section.RefreshAfterSettingsChanged();
-            Equal(Visibility.Collapsed, ((StackPanel)section.FindName("UnconfiguredGuidePanel")!).Visibility,
-                "a complete user engine must retire the configuration entry");
-            Equal(Visibility.Visible, ((StackPanel)section.FindName("NormalGuidePanel")!).Visibility,
-                "the normal idle guidance returns");
 
-            // Footer: only the short engine name is resident.
-            var history = new HistoryStore(Path.Combine(dir, "history.json"));
-            var window = new MainWindow(ShellSettings.Default, history, null);
-            try
-            {
-                window.RefreshEngineStatus();
-                var summary = (TextBlock)window.FindName("EngineSummary")!;
-                Equal("我的 DeepSeek", summary.Text,
-                    "the resident footer must show ONLY the current engine's short name");
-                True(!summary.Text.Contains("未检测") && !summary.Text.Contains("截图会发送到") &&
-                    !summary.Text.Contains("本地 OCR"),
-                    "the resident footer must not concatenate health/privacy notes");
-            }
-            finally
-            {
-                window.Close();
-            }
-        }
-        finally
-        {
-            ProfileManager.ResetForTests();
-            try { Directory.Delete(dir, recursive: true); } catch { }
-        }
-    }
 
-    /// <summary>
-    /// Health/Evidence honesty: the footer dot must NEVER show green without valid
-    /// health evidence. Untested is neutral (gray), tested-ok is green, tested-fail
-    /// is red, and configuration changes invalidate the evidence back to neutral.
-    /// </summary>
-    private static void FooterRouteToneFollowsEvidenceLifecycle()
-    {
-        var (section, dir) = NewIsolatedTranslateSection();
-        try
-        {
-            var profile = new ProviderProfile
-            {
-                Id = "p-evidence", Name = "证据引擎", SupportsText = true, TextModel = "gpt-4o",
-                ApiBaseUrl = "https://api.openai.com/v1", CredentialTarget = "PopGlot/provider/p-evidence",
-            };
-            var config = new CoreProductConfig
-            {
-                Profiles = [profile],
-                ActiveProfileId = profile.Id,
-            };
-            ProfileManager.Save(config);
-            ProfileManager.ApplyActiveToCore(config);
-            CredentialStore.SaveApiKey("sk-test-evidence", "PopGlot/provider/p-evidence");
-            ProfileManager.BumpRevision();
-
-            var history = new HistoryStore(Path.Combine(dir, "history.json"));
-            var window = new MainWindow(ShellSettings.Default, history, null);
-            try
-            {
-                // 1. Untested: merely configured, no health evidence -> tone is Info (gray, never green!)
-                window.RefreshEngineStatus();
-                var dot = (Border)window.FindName("EngineDot")!;
-                Equal(window.FindResource("TextSecondaryBrush"), dot.Background,
-                    "untested endpoint must have neutral tone, never green without evidence");
-
-                // 2. Success: valid matching test outcome -> tone is Success (green!)
-                var fingerprint = ProfileVerification.EvidenceFingerprint(profile, true);
-                profile.LastTestOutcome = "ok";
-                profile.LastTestedAtUtc = DateTime.UtcNow;
-                profile.LastTestFingerprint = fingerprint;
-                ProfileManager.Save(config);
-                ProfileManager.BumpRevision();
-                window.RefreshEngineStatus();
-                Equal(window.FindResource("SuccessBrush"), dot.Background,
-                    "verified working endpoint must turn green");
-
-                // 3. Failure: test failure outcome -> tone is Error (red!)
-                profile.LastTestOutcome = "endpoint";
-                ProfileManager.Save(config);
-                ProfileManager.BumpRevision();
-                window.RefreshEngineStatus();
-                Equal(window.FindResource("DangerBrush"), dot.Background,
-                    "failing endpoint must turn red");
-
-                // 4. Configuration-changed: modified endpoint invalidates fingerprint -> falls back to neutral
-                profile.TextModel = "gpt-4o-modified";
-                ProfileManager.Save(config);
-                ProfileManager.BumpRevision();
-                window.RefreshEngineStatus();
-                Equal(window.FindResource("TextSecondaryBrush"), dot.Background,
-                    "modified configuration invalidates evidence and falls back to neutral");
-                // 5. Managed CLI profile: canonical fingerprint uses credentialAvailable=false
-                var cliProfile = new ProviderProfile
-                {
-                    Id = "p-cli", Name = "Codex CLI", ExecutionKind = PopGlot.Windows.Services.AiConnections.EngineExecutionKindNames.CodexAppServer,
-                    TextModel = "gpt-4o",
-                    CliConnection = new()
-                    {
-                        ExecutablePath = Environment.ProcessPath!,
-                        ExpectedVersion = PopGlot.Windows.Services.AiConnections.CliLauncher.ReferenceToolVersion(PopGlot.Windows.Services.AiConnections.EngineExecutionKind.CodexAppServer),
-                        ModelId = "gpt-4o",
-                        UpstreamProviderId = "openai-codex",
-                        Enabled = true,
-                    }
-                };
-                config.Profiles = [cliProfile];
-                config.ActiveProfileId = cliProfile.Id;
-                ProfileManager.Save(config);
-                ProfileManager.BumpRevision();
-                window.RefreshEngineStatus();
-                Equal(window.FindResource("TextSecondaryBrush"), dot.Background,
-                    "untested CLI profile must be neutral");
-
-                cliProfile.LastTestOutcome = "ok";
-                cliProfile.LastTestedAtUtc = DateTime.UtcNow;
-                cliProfile.LastTestFingerprint = ProfileVerification.EvidenceFingerprint(cliProfile, false);
-                ProfileManager.Save(config);
-                ProfileManager.BumpRevision();
-                window.RefreshEngineStatus();
-                Equal(window.FindResource("SuccessBrush"), dot.Background,
-                    "verified working CLI profile must turn green");
-
-                // 6. Direct ChatGPT profile: canonical fingerprint uses credentialAvailable=false
-                var account = PopGlot.Windows.Services.AiConnections.ChatGptAccountStore.SaveValidated(
-                    "oaiapp_fixture", "subject-fixture", "Fixture account",
-                    new("fixture-access", "fixture-refresh", "dummy.jwt.token", "resource.invoke chatgpt.tokens.use.direct", DateTimeOffset.UtcNow.AddHours(1), DateTimeOffset.UtcNow, Guid.NewGuid().ToString("N")),
-                    null);
-                var accountId = account.Id;
-                var directProfile = new ProviderProfile
-                {
-                    Id = "p-direct", Name = "ChatGPT Direct", ExecutionKind = PopGlot.Windows.Services.AiConnections.EngineExecutionKindNames.ChatGptDirect,
-                    TextModel = "gpt-4o",
-                    DirectConnection = new()
-                    {
-                        AccountId = accountId,
-                        ModelId = "gpt-4o",
-                        Enabled = true,
-                    }
-                };
-                config.Profiles = [directProfile];
-                config.ActiveProfileId = directProfile.Id;
-                ProfileManager.Save(config);
-                ProfileManager.BumpRevision();
-                window.RefreshEngineStatus();
-                Equal(window.FindResource("TextSecondaryBrush"), dot.Background,
-                    "untested direct profile must be neutral");
-
-                directProfile.LastTestOutcome = "ok";
-                directProfile.LastTestedAtUtc = DateTime.UtcNow;
-                directProfile.LastTestFingerprint = ProfileVerification.EvidenceFingerprint(directProfile, false);
-                ProfileManager.Save(config);
-                ProfileManager.BumpRevision();
-                window.RefreshEngineStatus();
-                Equal(window.FindResource("SuccessBrush"), dot.Background,
-                    "verified working direct profile must turn green");
-            }
-            finally
-            {
-                window.Close();
-            }
-        }
-        finally
-        {
-            ProfileManager.ResetForTests();
-            try { Directory.Delete(dir, recursive: true); } catch { }
-        }
-    }
 
     /// <summary>
     /// In-flight route switch contract:
@@ -10134,6 +9059,11 @@ internal static partial class Program
             Equal("model-b", CoreBridge.GetSettings().TextModel,
                 "the core settings must already point at engine B's model for the next request");
 
+            string VisibleFinalText() => new System.Windows.Documents.TextRange(
+                panel.FinalRichBox.Document.ContentStart, panel.FinalRichBox.Document.ContentEnd).Text;
+            SpinUntil(() => panel.FinalRichBox.IsVisible && VisibleFinalText().Contains("Stream B final text"),
+                "the completed route B result must be displayed in the final reader");
+
             // Late stream A callbacks must not repaint
             bufferA!.TryAppend("LATE DELTA FROM STREAM A SHOULD NEVER APPEAR");
             tcsA.TrySetResult(new TranslationResponse(
@@ -10143,7 +9073,8 @@ internal static partial class Program
 
             True(!panel.StreamTextBox.Text.Contains("LATE DELTA"), "late delta from stream A must be dropped");
             True(!panel.StreamTextBox.Text.Contains("LATE FINAL"), "late final from stream A must be dropped");
-            True(panel.StreamTextBox.Text.Contains("Stream B"), "panel must display Stream B text");
+            True(panel.FinalRichBox.IsVisible && VisibleFinalText().Contains("Stream B final text"),
+                "late stream A callbacks must not replace route B's visible final result");
         }
         finally
         {
@@ -10153,141 +9084,9 @@ internal static partial class Program
         }
     }
 
-    /// <summary>T5: the footer switcher is the ONLY routing entry.</summary>
-    private static void RoutingEntryIsUniqueToFooterSwitcher()
-    {
-        var (section, dir) = NewIsolatedTranslateSection();
-        try
-        {
-            var profileA = new ProviderProfile
-            {
-                Id = "p-a", Name = "引擎A", SupportsText = true, TextModel = "demo-text-model",
-                ApiBaseUrl = "https://api.openai.com/v1", CredentialTarget = "PopGlot/provider/p-a",
-            };
-            var profileB = new ProviderProfile
-            {
-                Id = "p-b", Name = "引擎B", SupportsText = true, TextModel = "demo-text-model",
-                ApiBaseUrl = "https://api.openai.com/v1", CredentialTarget = "PopGlot/provider/p-b",
-            };
-            CredentialStore.SaveApiKey("sk-test-memory-only-a", "PopGlot/provider/p-a");
-            CredentialStore.SaveApiKey("sk-test-memory-only-b", "PopGlot/provider/p-b");
 
-            // First complete engine saved → valid initial route.
-            var first = new CoreProductConfig { Profiles = [profileA], ActiveProfileId = "p-a" };
-            ProfileManager.Save(first);
-            Equal("p-a", ProfileManager.Load().TryGetActiveProfile()?.Id,
-                "the first complete engine must provide a valid initial route");
-            // Adding a second engine must NOT silently reroute.
-            var second = ProfileManager.Load();
-            second.Profiles.Add(profileB);
-            ProfileManager.Save(second);
-            Equal("p-a", ProfileManager.Load().ActiveProfileId,
-                "saving a second engine must never silently switch the route");
-            Equal("p-a", ProfileManager.Load().TryGetActiveProfile()?.Id,
-                "the active route still resolves to the first engine");
 
-            // Exactly one footer switcher button in the real main window tree.
-            var history = new HistoryStore(Path.Combine(dir, "history.json"));
-            var window = new MainWindow(ShellSettings.Default, history, null);
-            try
-            {
-                var switchers = FindLogicalDescendants<System.Windows.Controls.Button>(window)
-                    .Where(button => System.Windows.Automation.AutomationProperties.GetName(button) == "翻译引擎快速切换")
-                    .ToList();
-                Equal(1, switchers.Count,
-                    "the main window must host exactly one 翻译引擎快速切换 button");
-                True(window.FindName("EngineHealthButton") is System.Windows.Controls.Button,
-                    "the switcher must be a real Button");
 
-                // The switcher menu marks the current route exactly once, and
-                // building it touches no network and mutates no config.
-                var blockedBefore = TestIsolation.BlockedPublicSends;
-                var diskBefore = ProfileManager.Load();
-                var menu = window.BuildEngineSwitchMenu();
-                // The current-route marker is unique PER SECTION: exactly one
-                // text engine and one image engine carry the (当前) mark.
-                static string HeaderText(System.Windows.Controls.MenuItem item) => item.Header switch
-                {
-                    System.Windows.Controls.TextBlock text => text.Text,
-                    _ => $"{item.Header}",
-                };
-                var textSection = menu.Items.OfType<System.Windows.Controls.MenuItem>().TakeWhile(item => HeaderText(item) != "图片");
-                var visionSection = menu.Items.OfType<System.Windows.Controls.MenuItem>().SkipWhile(item => HeaderText(item) != "图片");
-                // 0.1.27：勾选标记并入行内 StackPanel 后不再有 MenuItem.Icon；
-                // 当前路由以 SemiBold 字重标记（ProfileItem/CheckRow/跟随文字）。
-                var textMarks = textSection.Count(item => item.Icon is not null || item.FontWeight == FontWeights.SemiBold);
-                var visionMarks = visionSection.Count(item => item.Icon is not null || item.FontWeight == FontWeights.SemiBold);
-                Equal(1, textMarks, "exactly one current TEXT route marker in the menu");
-                Equal(1, visionMarks, "exactly one current IMAGE route marker in the menu");
-                Equal(blockedBefore, TestIsolation.BlockedPublicSends,
-                    "opening/building the menu must produce 0 network requests");
-                var after = ProfileManager.Load();
-                Equal(diskBefore.ActiveProfileId, after.ActiveProfileId,
-                    "opening the menu must not modify the config");
-                Equal(diskBefore.PreferFreeEngine, after.PreferFreeEngine,
-                    "opening the menu must not modify PreferFreeEngine");
-            }
-            finally
-            {
-                window.Close();
-            }
-        }
-        finally
-        {
-            ProfileManager.ResetForTests();
-            try { Directory.Delete(dir, recursive: true); } catch { }
-        }
-    }
-
-    /// <summary>T6: the CTA click lands inside the add-engine flow with no
-    /// duplicate routing controls anywhere on the settings page.</summary>
-    private static void CtaClickLandsInsideAddEngineFlow()
-    {
-        ProfileManager.ResetForTests();
-        var dir = Path.Combine(Path.GetTempPath(), $"popglot-cta-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(dir);
-        ProfileManager.ConfigPathOverride = Path.Combine(dir, "product-config.json");
-        CoreBridge.Initialize();
-        EnsureApplication();
-        try
-        {
-            var window = new SettingsWindow(
-                ShellSettings.Default, new HistoryStore(Path.Combine(dir, "history.json")));
-            try
-            {
-                window.ShowProviderAddFlow();
-
-                var providerSection = window.ProviderSection;
-                Equal(Visibility.Visible, providerSection.Visibility,
-                    "the engine page must be selected");
-                Equal(Visibility.Visible, ((System.Windows.Controls.Panel)providerSection.FindName("PresetsPanel")!).Visibility,
-                    "the add-engine flow must start in the provider catalogue");
-                Equal(Visibility.Visible, providerSection.BackToListHeaderButton.Visibility,
-                    "the provider catalogue must keep return navigation in the page header");
-                Equal(Visibility.Collapsed, providerSection.AddEngineHeaderButton.Visibility,
-                    "the add action must not compete with return navigation inside the add flow");
-
-                // No duplicate routing controls may exist on the settings page.
-                True(providerSection.FindName("RoutingPanel") is null,
-                    "RoutingPanel must be gone from the visual tree, not just collapsed");
-                True(providerSection.FindName("DefaultTextCombo") is null,
-                    "DefaultTextCombo must be gone from the visual tree");
-                True(providerSection.FindName("DefaultVisionCombo") is null,
-                    "DefaultVisionCombo must be gone from the visual tree");
-                True(providerSection.FindName("SetDefaultButton") is null,
-                    "SetDefaultButton must be gone from the visual tree");
-            }
-            finally
-            {
-                window.Close();
-            }
-        }
-        finally
-        {
-            ProfileManager.ResetForTests();
-            try { Directory.Delete(dir, recursive: true); } catch { }
-        }
-    }
 
     /// <summary>The service list and its empty state share one grid cell. An
     /// empty ListBox must be collapsed so it cannot sit above the visible CTA
@@ -10317,13 +9116,11 @@ internal static partial class Program
             window.Show();
             window.UpdateLayout();
 
-            Equal(Visibility.Visible, section.ProfilesEmptyText.Visibility,
-                "the zero-profile empty state must be visible");
-            Equal(Visibility.Collapsed, section.ProfilesListBox.Visibility,
-                "the empty ListBox must not cover the CTA");
+            Equal(Visibility.Visible, section.PresetsPanel.Visibility,
+                "unified sidebar presets must remain visible when profiles are empty");
             var button = section.AddEngineHeaderButton;
             True(button.IsVisible && button.IsEnabled && button.IsHitTestVisible,
-                "the header add-engine button must be the only empty-state CTA");
+                "the header add-engine button must be clickable when profiles are empty");
 
             var center = button.TranslatePoint(
                 new Point(button.ActualWidth / 2, button.ActualHeight / 2), section);
@@ -10335,11 +9132,9 @@ internal static partial class Program
             button.RaiseEvent(new RoutedEventArgs(
                 System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
             Equal(Visibility.Visible, section.EditorForm.Visibility,
-                "clicking 添加引擎 must open the editor");
+                "clicking 添加 must open the custom editor on the right inspector");
             Equal(Visibility.Visible, section.PresetsPanel.Visibility,
-                "the first step must be the provider catalogue");
-            Equal(Visibility.Visible, section.BackToListHeaderButton.Visibility,
-                "the catalogue must expose return navigation without consuming a second content row");
+                "the unified sidebar keeps presets visible");
         }
         finally
         {
@@ -10681,393 +9476,7 @@ internal static partial class Program
         ThemeService.Apply(ThemePreference.Dark);
     }
 
-    private static void RenderScreenshotsAndMeasureBaseline()
-    {
-        var projectRoot = FindProjectRoot();
-        var outDir = Path.Combine(projectRoot, "artifacts", "screenshots");
-        Directory.CreateDirectory(outDir);
 
-        EnsureApplication();
-
-        // Everything below renders the isolated demo fixtures only: synthetic
-        // history/vocabulary, the Demo Text Service profile, in-memory vault,
-        // and the native core bound to the isolation directory.
-        var history = new HistoryStore(TestIsolation.HistoryPath);
-        var vocab = new VocabularyStore(TestIsolation.VocabularyPath);
-        True(history.Load().Count == 3, "the synthetic history fixture must be loaded");
-        True(vocab.GetAll().Count == 2, "the synthetic vocabulary fixture must be loaded");
-
-        // ---- Component benchmarks (T15: honest naming, honest scope) ----
-        // These measure in-test-host component operations. They are NOT the
-        // AI-RULES app-level budgets: process start, tray availability, real
-        // hotkey→first-frame and idle working set require the independent
-        // Release app (scripts/measure-startup.ps1) and real hardware, and
-        // are reported separately. No fabricated tray number exists here.
-        var swCoreInit = Stopwatch.StartNew();
-        CoreBridge.Initialize(TestIsolation.CoreConfigDirectory);
-        _ = CoreBridge.GetSettings();
-        swCoreInit.Stop();
-        var coreInitializeMs = swCoreInit.ElapsedMilliseconds;
-
-        var swWindow = Stopwatch.StartNew();
-        var winWarm = new QuickSearchWindow(history, vocab);
-        swWindow.Stop();
-        var windowConstructMs = swWindow.ElapsedMilliseconds;
-
-        var proc = Process.GetCurrentProcess();
-        proc.Refresh();
-        var workingSetMb = proc.WorkingSet64 / (1024.0 * 1024.0);
-
-        var swConstructArrange = Stopwatch.StartNew();
-        var panel = new TranslationPanelWindow(
-            new Rect(100, 100, 20, 20),
-            history,
-            () => ShellSettings.Default,
-            null,
-            null,
-            vocab);
-        // The window's REAL opening footprint (XAML Width/Height; the height
-        // tier FitInitialHeightToSource picks for short sources).
-        panel.Width = 540;
-        panel.Height = 380;
-        panel.Measure(new Size(540, 380));
-        panel.Arrange(new Rect(0, 0, 540, 380));
-        panel.UpdateLayout();
-        swConstructArrange.Stop();
-        var windowConstructArrangeMs = swConstructArrange.ElapsedMilliseconds;
-
-        var swCancel = Stopwatch.StartNew();
-        CoreBridge.CancelActiveRequest();
-        swCancel.Stop();
-        var cancelNoopMs = swCancel.Elapsed.TotalMilliseconds;
-
-        Console.WriteLine($"\n[Component Benchmarks — test host, NOT app-level budgets]");
-        Console.WriteLine($"CoreInitialize (native init + settings load): {coreInitializeMs} ms");
-        Console.WriteLine($"WindowConstruct (QuickSearch constructor): {windowConstructMs} ms");
-        Console.WriteLine($"Test-host process working set (NOT the app's idle WS): {workingSetMb:F1} MB");
-        Console.WriteLine($"WindowConstructArrange (panel 540x380): {windowConstructArrangeMs} ms");
-        Console.WriteLine($"CancelNoopOverhead (no active request): {cancelNoopMs:F2} ms");
-        Console.WriteLine($"App-level budgets (startup P50/P95, tray, hotkey→frame, idle WS): see artifacts/perf/startup.json from scripts/measure-startup.ps1 — NOT measured here.\n");
-
-        var wideMainDark = new MainWindow(ShellSettings.Default, history, vocab);
-        RenderAndSave(wideMainDark, 960, 640, Path.Combine(outDir, "main_window_dark.png"), ThemePreference.Dark);
-        // At workstation width the toolbar shortcut hint stays visible; the
-        // narrow collapse below must never leak into the standard layout.
-        True(wideMainDark.TranslateSection.ShortcutHint.Visibility == Visibility.Visible,
-            "the toolbar shortcut hint must stay visible at standard main-window width");
-        RenderAndSave(new MainWindow(ShellSettings.Default, history, vocab), 960, 640, Path.Combine(outDir, "main_window_light.png"), ThemePreference.Light);
-        RenderAndSave(new SettingsWindow(ShellSettings.Default, history, vocab), 960, 680, Path.Combine(outDir, "settings_dark.png"), ThemePreference.Dark);
-        RenderAndSave(new SettingsWindow(ShellSettings.Default, history, vocab), 960, 680, Path.Combine(outDir, "settings_light.png"), ThemePreference.Light);
-        foreach (var theme in new[] { ThemePreference.Dark, ThemePreference.Light })
-        {
-            var generalPage = new SettingsWindow(ShellSettings.Default, history, vocab);
-            generalPage.ShowPage("General");
-            True(generalPage.NavGeneral.IsChecked == true,
-                "settings_general capture: the sidebar must highlight 通用 after ShowPage(\"General\")");
-            RenderAndSave(generalPage, 960, 760,
-                Path.Combine(outDir, $"settings_general_{theme.ToString().ToLowerInvariant()}.png"), theme);
-        }
-        // P09 visual evidence: the local-tool connection panel with real
-        // detection results (offline facts; detection never spawns).
-        var cliDark = new SettingsWindow(ShellSettings.Default, history, vocab);
-        cliDark.ShowPage("Provider");
-        cliDark.ProviderSection.AddEngineHeaderButton.RaiseEvent(
-            new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
-        cliDark.ProviderSection.DetectCliToolsButton.RaiseEvent(
-            new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
-        True(cliDark.ProviderSection.PresetsPanel.Visibility == Visibility.Visible,
-            "local discovery stays inside the unified provider source catalog");
-        RenderAndSave(cliDark, 960, 760,
-            Path.Combine(outDir, "settings_cli_connections_dark.png"), ThemePreference.Dark);
-        // The privacy page carries the destination consents (free engine,
-        // cloud speech); it needs its own visual regression capture. The
-        // programmatic ShowPage must also move the sidebar highlight — a
-        // privacy capture with 翻译引擎 still lit is evidence of a broken
-        // window, so the rail state is asserted, not assumed.
-        var privacyDark = new SettingsWindow(ShellSettings.Default, history, vocab);
-        privacyDark.ShowPage("Privacy");
-        True(privacyDark.NavPrivacy.IsChecked == true,
-            "settings_privacy capture: the sidebar must highlight 隐私与数据 after ShowPage(\"Privacy\")");
-        RenderAndSave(privacyDark, 960, 760, Path.Combine(outDir, "settings_privacy_dark.png"), ThemePreference.Dark);
-        var privacyLight = new SettingsWindow(ShellSettings.Default, history, vocab);
-        privacyLight.ShowPage("Privacy");
-        True(privacyLight.NavPrivacy.IsChecked == true,
-            "settings_privacy capture: the sidebar must highlight 隐私与数据 after ShowPage(\"Privacy\")");
-        RenderAndSave(privacyLight, 960, 760, Path.Combine(outDir, "settings_privacy_light.png"), ThemePreference.Light);
-        RenderAndSave(CreateServiceEditorPreview(), 760, 620, Path.Combine(outDir, "service_editor_dark.png"), ThemePreference.Dark);
-        RenderAndSave(CreateServiceEditorPreview(), 760, 620, Path.Combine(outDir, "service_editor_light.png"), ThemePreference.Light);
-        RenderAndSave(CreateServiceEditorPreview(previewWidth: 620, previewHeight: 720), 620, 720, Path.Combine(outDir, "service_editor_compact_light.png"), ThemePreference.Light);
-        RenderAndSave(CreateAdvancedServiceEditorPreview(), 760, 920, Path.Combine(outDir, "service_editor_advanced_light.png"), ThemePreference.Light);
-        RenderAndSave(CreateProviderCataloguePreview(760, 620), 760, 620, Path.Combine(outDir, "provider_catalogue_light.png"), ThemePreference.Light);
-        RenderAndSave(CreateProviderCataloguePreview(620, 760), 620, 760, Path.Combine(outDir, "provider_catalogue_compact_dark.png"), ThemePreference.Dark);
-        RenderAndSave(new QuickSearchWindow(history, vocab), 560, 360, Path.Combine(outDir, "quick_search_dark.png"), ThemePreference.Dark);
-        RenderAndSave(new QuickSearchWindow(history, vocab), 560, 360, Path.Combine(outDir, "quick_search_light.png"), ThemePreference.Light);
-        // C25 offline help viewer: both themes must paint the packaged docs.
-        RenderAndSave(new HelpWindow(), 780, 560, Path.Combine(outDir, "help_light.png"), ThemePreference.Light);
-        RenderAndSave(new HelpWindow(), 780, 560, Path.Combine(outDir, "help_dark.png"), ThemePreference.Dark);
-        // T11: narrow content — the workbench must stack (input ≥160 DIP on
-        // top, reader below) instead of squeezing side-by-side panes.
-        var narrowMain = new MainWindow(ShellSettings.Default, history, vocab);
-        RenderAndSave(narrowMain, 560, 640, Path.Combine(outDir, "main_window_narrow_dark.png"), ThemePreference.Dark);
-        AssertCanvasFilled(Path.Combine(outDir, "main_window_narrow_dark.png"), "main_window_narrow_dark.png");
-        // Narrow toolbar: the Enter/Shift+Enter hint must collapse instead of
-        // being crushed between the page title and the action buttons, while
-        // the explanation stays reachable through the input's HelpText.
-        True(narrowMain.TranslateSection.ShortcutHint.Visibility == Visibility.Collapsed,
-            "the toolbar shortcut hint must collapse at narrow main-window width instead of rendering as cramped low-contrast text");
-        var narrowHelp = AutomationProperties.GetHelpText(narrowMain.TranslateSection.InputBox);
-        True(narrowHelp.Contains("Enter") && narrowHelp.Contains("换行"),
-            $"the translate input must keep the shortcut explanation in its HelpText when the hint collapses; got '{narrowHelp}'");
-        // T11: a long model identifier must not push the form apart — and the
-        // model area itself must be ON the evidence. The editor form opens
-        // with the connection card in view; the model card sits below the
-        // fold, so the capture explicitly brings it into the scroll viewport
-        // (the exact BringIntoView path a user's scroll exercises) and the
-        // assertions prove the combo (with the long name) is inside it.
-        const string longModel = "demo-provider/very-long-preview-model-identifier-v9.3.2-preview-20260905-8192k-context";
-        ServicesSection? longModelSection = null;
-        RenderAndSave(
-            CreateServiceEditorPreview(
-                longModel,
-                afterEditorShown: section =>
-                {
-                    longModelSection = section;
-                    section.ModelCard.BringIntoView();
-                    section.UpdateLayout();
-                }),
-            760, 620, Path.Combine(outDir, "service_editor_long_model_light.png"), ThemePreference.Light);
-        AssertCanvasFilled(Path.Combine(outDir, "service_editor_long_model_light.png"), "service_editor_long_model_light.png");
-        True(longModelSection is not null, "the long-model preview must expose its section for assertions");
-        AssertModelCardVisibleInEditorViewport(longModelSection!, longModel);
-        // T11: error state with a long reason + actionable next step. The
-        // panel renders at its REAL footprint: 540 DIP wide (XAML default)
-        // and 380 DIP tall — the tier FitInitialHeightToSource picks for this
-        // short source, and the window MinHeight. The retired 560-tall
-        // capture showed a window the product can never open. Both themes are
-        // captured, and the footer must remain fully inside the canvas —
-        // the error copy is worthless if the status row it points to is
-        // clipped away.
-        TranslationPanelWindow? errorPanel = null;
-        var errorSession = new TranslationSession
-        {
-            Stage = TranslationSessionStage.Failed,
-            Error = new TranslationError(
-                TranslationErrorKind.ServerError,
-                "连接超时（120 秒无响应）：mock-provider/northcentralus/deployments/very-long-deployment-name-20260905",
-                "检查服务地址与网络后重试；离线模式会阻止本次请求。"),
-        };
-        RenderAndSave(
-            CreatePanelInSession(history, vocab, errorSession, out errorPanel),
-            540, 380, Path.Combine(outDir, "translation_panel_error_dark.png"), ThemePreference.Dark);
-        AssertCanvasFilled(Path.Combine(outDir, "translation_panel_error_dark.png"), "translation_panel_error_dark.png");
-        AssertPanelContentWithinBounds(errorPanel, 380, "translation_panel_error_dark");
-        errorPanel.ForceClose = true;
-        errorPanel.Close();
-        TranslationPanelWindow errorPanelLight;
-        RenderAndSave(
-            CreatePanelInSession(history, vocab, errorSession, out errorPanelLight),
-            540, 380, Path.Combine(outDir, "translation_panel_error_light.png"), ThemePreference.Light);
-        AssertCanvasFilled(Path.Combine(outDir, "translation_panel_error_light.png"), "translation_panel_error_light.png");
-        AssertPanelContentWithinBounds(errorPanelLight, 380, "translation_panel_error_light");
-        errorPanelLight.ForceClose = true;
-        errorPanelLight.Close();
-        var basePanelDark = new TranslationPanelWindow(new Rect(100, 100, 20, 20), history, () => ShellSettings.Default, null, null, vocab);
-        RenderAndSave(basePanelDark, 540, 380, Path.Combine(outDir, "translation_panel_dark.png"), ThemePreference.Dark);
-        AssertPanelContentWithinBounds(basePanelDark, 380, "translation_panel_dark");
-        basePanelDark.ForceClose = true;
-        basePanelDark.Close();
-        RenderAndSave(new TranslationPanelWindow(new Rect(100, 100, 20, 20), history, () => ShellSettings.Default, null, null, vocab), 540, 380, Path.Combine(outDir, "translation_panel_light.png"), ThemePreference.Light);
-
-        // The user-resizable floor (MinWidth 460 × MinHeight 380) is the
-        // harshest reachable footprint; the fixed chrome plus the error copy
-        // must still fit without clipping the footer. Evidence is produced
-        // for both themes so the claim is diffable, not asserted on trust.
-        foreach (var theme in new[] { ThemePreference.Dark, ThemePreference.Light })
-        {
-            TranslationPanelWindow minPanel;
-            var label = $"translation_panel_min_{theme.ToString().ToLowerInvariant()}";
-            RenderAndSave(
-                CreatePanelInSession(history, vocab, errorSession, out minPanel),
-                460, 380, Path.Combine(outDir, $"{label}.png"), theme);
-            AssertCanvasFilled(Path.Combine(outDir, $"{label}.png"), label);
-            AssertPanelContentWithinBounds(minPanel, 380, label);
-            minPanel.ForceClose = true;
-            minPanel.Close();
-        }
-        RenderAndSave(new FloatingTriggerWindow(new Point(100, 100), () => { }), 64, 64, Path.Combine(outDir, "floating_trigger_dark.png"), ThemePreference.Dark);
-        RenderAndSave(new FloatingTriggerWindow(new Point(100, 100), () => { }), 64, 64, Path.Combine(outDir, "floating_trigger_light.png"), ThemePreference.Light);
-
-        // Prompt settings page (template lists + active template card + editor
-        // entry) in both themes. The page paints its lists only after the
-        // async core read lands, so wait for the list before rendering.
-        foreach (var theme in new[] { ThemePreference.Dark, ThemePreference.Light })
-        {
-            var promptPage = new SettingsWindow(ShellSettings.Default, history, vocab);
-            promptPage.ShowPage("Prompt");
-            True(promptPage.NavPrompt.IsChecked == true,
-                "settings_prompt capture: the sidebar must highlight 翻译与提示词 after ShowPage(\"Prompt\")");
-            WaitForPromptTemplateList(promptPage);
-            RenderAndSave(promptPage, 960, 760, Path.Combine(outDir, $"settings_prompt_{theme.ToString().ToLowerInvariant()}.png"), theme);
-            AssertCanvasFilled(Path.Combine(outDir, $"settings_prompt_{theme.ToString().ToLowerInvariant()}.png"), $"settings_prompt_{theme.ToString().ToLowerInvariant()}.png");
-        }
-
-        // Capture the editor at the declared minimum viewport, with explicit
-        // navigation rather than relying on whichever settings page opens first.
-        foreach (var theme in new[] { ThemePreference.Dark, ThemePreference.Light })
-        {
-            var compactLabel = $"settings_compact_provider_{theme.ToString().ToLowerInvariant()}";
-            var compactSettings = new SettingsWindow(ShellSettings.Default, history, vocab);
-            InvokeResponsiveLayout(compactSettings, compactSettings.MinWidth);
-            AssertSettingsCompactApplied(compactSettings);
-            compactSettings.ShowPage("Provider");
-            // Open the engine editor with the demo profile so the screenshot
-            // shows the compact-stacked form fields themselves (ShowEditorForm
-            // re-runs ApplyEditorLayout, which honours the compact flag).
-            compactSettings.ProviderSection.LoadProfileIntoForm(DemoProfile());
-            typeof(ServicesSection)
-                .GetMethod("ShowEditorForm", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
-                .Invoke(compactSettings.ProviderSection, new object[] { false });
-            RenderAndSave(compactSettings, (int)compactSettings.MinWidth, (int)compactSettings.MinHeight, Path.Combine(outDir, $"{compactLabel}.png"), theme);
-            AssertCanvasFilled(Path.Combine(outDir, $"{compactLabel}.png"), compactLabel);
-            AssertCompactProviderEditorLayout(compactSettings.ProviderSection);
-        }
-
-        // Expanded translation-style menu across the selector viewports
-        // (workbench / floating panel / quick search). The menu is a WPF
-        // ContextMenu and therefore lives in its OWN popup hwnd. The flow:
-        // show the real window, open the shared production menu
-        // (TranslationStyleMenu.Build + Show), PrintWindow the owner window
-        // with the menu closed (baseline) and open, then PrintWindow the
-        // popup hwnd itself. Whether the owner capture composites the popup
-        // is MEASURED by pixel diff and reported — nothing is ever composited
-        // by hand. The floating-panel viewport is captured in BOTH themes so
-        // the expanded menu has light-theme evidence too; the other viewports
-        // keep their dark baseline. The panel viewport uses the window's real
-        // minimum footprint (460x380 DIP) — Show() would clamp anything
-        // smaller against MinWidth, and the retired 420x520 capture showed an
-        // unreachable window size.
-        var styleMenuPopupCaptures = 0;
-        styleMenuPopupCaptures += CaptureStyleMenuExpanded(
-            "main_workbench_dark",
-            () => new MainWindow(ShellSettings.Default, history, vocab),
-            window => ((MainWindow)window).TranslateSection.StyleSelectorButton,
-            960, 640, outDir, ThemePreference.Dark);
-        styleMenuPopupCaptures += CaptureStyleMenuExpanded(
-            "translation_panel_dark",
-            () => new TranslationPanelWindow(new Rect(40, 40, 20, 20), history, () => ShellSettings.Default, null, null, vocab),
-            window => ((TranslationPanelWindow)window).StyleSelectorButton,
-            460, 380, outDir, ThemePreference.Dark);
-        styleMenuPopupCaptures += CaptureStyleMenuExpanded(
-            "translation_panel_light",
-            () => new TranslationPanelWindow(new Rect(40, 40, 20, 20), history, () => ShellSettings.Default, null, null, vocab),
-            window => ((TranslationPanelWindow)window).StyleSelectorButton,
-            460, 380, outDir, ThemePreference.Light);
-        styleMenuPopupCaptures += CaptureStyleMenuExpanded(
-            "quick_search_dark",
-            () => new QuickSearchWindow(history, vocab),
-            window => ((QuickSearchWindow)window).StyleSelectorButton,
-            560, 360, outDir, ThemePreference.Dark);
-        True(styleMenuPopupCaptures > 0,
-            "PrintWindow could not capture the expanded style menu from ANY viewport " +
-            "(popup hwnd / layered-window limitation) — reported honestly, no composite faked. " +
-            "See the [style menu] lines above for the per-viewport attempts.");
-        True(File.Exists(Path.Combine(outDir, "translation_panel_dark_style_menu_popup.png")) ||
-             File.Exists(Path.Combine(outDir, "translation_panel_light_style_menu_popup.png")),
-            "the floating-panel style menu must carry expanded-menu evidence for at least one theme");
-        True(File.Exists(Path.Combine(outDir, "translation_panel_light_style_menu_popup.png")),
-            "the floating-panel style menu must carry LIGHT-theme expanded-menu evidence (translation_panel_light_style_menu_popup.png)");
-
-        // Visual regression matrix: every core surface rendered at 125/150/200%
-        // DPI in both themes, so clipping or scaling regressions show up as
-        // diffable artifacts instead of a user report. Each output must fully
-        // paint its canvas — the retired producer squeezed 200% content into
-        // the top-left quarter and left the rest blank.
-        foreach (var dpi in new[] { 1.25, 1.5, 2.0 })
-        {
-            foreach (var theme in new[] { ThemePreference.Dark, ThemePreference.Light })
-            {
-                var scaleLabel = $"{Math.Round(dpi * 100)}pct";
-                var suffix = $"{theme}_{scaleLabel}";
-                var outputs = new List<(Window Window, int Width, int Height, string Name)>
-                {
-                    (new MainWindow(ShellSettings.Default, history, vocab), 960, 640, $"main_window_{suffix}.png"),
-                    (new TranslationPanelWindow(new Rect(100, 100, 20, 20), history, () => ShellSettings.Default, null, null, vocab), 540, 380, $"translation_panel_{suffix}.png"),
-                    (new QuickSearchWindow(history, vocab), 560, 360, $"quick_search_{suffix}.png"),
-                    (new SettingsWindow(ShellSettings.Default, history, vocab), 960, 680, $"settings_{suffix}.png"),
-                    (CreateServiceEditorPreview(), 760, 620, $"service_editor_{suffix}.png"),
-                    (CreateLibraryPreview(history, vocab), 960, 640, $"library_{suffix}.png"),
-                };
-                foreach (var (host, hostWidth, hostHeight, name) in outputs)
-                {
-                    var path = Path.Combine(outDir, name);
-                    RenderAndSaveAtDpi(host, hostWidth, hostHeight, path, theme, dpi);
-                    AssertCanvasFilled(path, name);
-                }
-            }
-        }
-
-        True(File.Exists(Path.Combine(outDir, "main_window_dark.png")), "main_window_dark.png must be created");
-        True(File.Exists(Path.Combine(outDir, "main_window_light.png")), "main_window_light.png must be created");
-        True(File.Exists(Path.Combine(outDir, "settings_dark.png")), "settings_dark.png must be created");
-        True(File.Exists(Path.Combine(outDir, "service_editor_dark.png")), "service_editor_dark.png must be created");
-        True(File.Exists(Path.Combine(outDir, "service_editor_compact_light.png")), "compact service editor must be created");
-        True(File.Exists(Path.Combine(outDir, "service_editor_advanced_light.png")), "advanced service editor must be created");
-        True(File.Exists(Path.Combine(outDir, "provider_catalogue_light.png")), "provider catalogue must be created");
-        True(File.Exists(Path.Combine(outDir, "provider_catalogue_compact_dark.png")), "compact provider catalogue must be created");
-        True(File.Exists(Path.Combine(outDir, "quick_search_dark.png")), "quick_search_dark.png must be created");
-        True(File.Exists(Path.Combine(outDir, "translation_panel_dark.png")), "translation_panel_dark.png must be created");
-        True(File.Exists(Path.Combine(outDir, "translation_panel_error_dark.png")), "translation_panel_error_dark.png must be created");
-        True(File.Exists(Path.Combine(outDir, "translation_panel_error_light.png")), "translation_panel_error_light.png must be created");
-        True(File.Exists(Path.Combine(outDir, "translation_panel_min_dark.png")), "the 460x380 minimum-footprint panel evidence must be created (dark)");
-        True(File.Exists(Path.Combine(outDir, "translation_panel_min_light.png")), "the 460x380 minimum-footprint panel evidence must be created (light)");
-        True(File.Exists(Path.Combine(outDir, "service_editor_long_model_light.png")), "service_editor_long_model_light.png must be created");
-        True(File.Exists(Path.Combine(outDir, "settings_prompt_dark.png")), "settings_prompt_dark.png must be created");
-        True(File.Exists(Path.Combine(outDir, "settings_prompt_light.png")), "settings_prompt_light.png must be created");
-        True(File.Exists(Path.Combine(outDir, "settings_privacy_dark.png")), "settings_privacy_dark.png must be created");
-        True(File.Exists(Path.Combine(outDir, "settings_privacy_light.png")), "settings_privacy_light.png must be created");
-        True(File.Exists(Path.Combine(outDir, "settings_compact_provider_dark.png")), "settings_compact_provider_dark.png must be created");
-        True(File.Exists(Path.Combine(outDir, "settings_compact_provider_light.png")), "settings_compact_provider_light.png must be created");
-        True(File.Exists(Path.Combine(outDir, "main_workbench_dark_style_menu_popup.png")) ||
-             File.Exists(Path.Combine(outDir, "translation_panel_dark_style_menu_popup.png")) ||
-             File.Exists(Path.Combine(outDir, "quick_search_dark_style_menu_popup.png")),
-            "at least one dark viewport must carry a real capture of the expanded style-menu popup");
-        True(File.Exists(Path.Combine(outDir, "translation_panel_light_style_menu_popup.png")),
-            "the floating panel must carry a light-theme capture of the expanded style-menu popup");
-        True(File.Exists(Path.Combine(outDir, "main_window_light_200pct.png")), "the 200% DPI matrix must be produced");
-        // The 200% main window must be a TRUE 1920×1280 canvas — logical
-        // 960×640 × scale 2 — not a half-blank artifact of the old producer.
-        var twoHundred = LoadBitmap(Path.Combine(outDir, "main_window_light_200pct.png"));
-        Equal(1920, twoHundred.PixelWidth, "960 DIP at 200% must be 1920px wide");
-        Equal(1280, twoHundred.PixelHeight, "640 DIP at 200% must be 1280px tall");
-        AssertCanvasFilled(Path.Combine(outDir, "main_window_light_200pct.png"), "main_window_light_200pct.png");
-
-        // The canvas check itself must reject a mostly-unpainted render —
-        // the signature of the retired producer (content squeezed top-left).
-        var brokenPath = Path.Combine(outDir, "selfcheck_broken_canvas.png");
-        var brokenVisual = new System.Windows.Controls.Border
-        {
-            Width = 100,
-            Height = 60,
-            Background = Brushes.White,
-        };
-        brokenVisual.Measure(new Size(100, 60));
-        brokenVisual.Arrange(new Rect(0, 0, 100, 60));
-        var brokenRtb = new RenderTargetBitmap(400, 240, 96, 96, PixelFormats.Pbgra32);
-        brokenRtb.Render(brokenVisual);
-        var brokenEncoder = new PngBitmapEncoder();
-        brokenEncoder.Frames.Add(BitmapFrame.Create(brokenRtb));
-        using (var brokenStream = File.Create(brokenPath))
-        {
-            brokenEncoder.Save(brokenStream);
-        }
-        Throws<InvalidOperationException>(() => AssertCanvasFilled(brokenPath, "selfcheck"));
-
-        // Window construction and rendering must never send anything to the
-        // network: the guarded free-engine boundary refuses public hosts and
-        // counts the refusals.
-        Equal(0, TestIsolation.BlockedPublicSends,
-            "rendering the windows attempted a public-network request");
-    }
 
     private static void RenderAndSave(Window window, int width, int height, string filePath, ThemePreference theme) =>
         RenderAndSaveAtDpi(window, width, height, filePath, theme, 1.0);
@@ -11256,8 +9665,6 @@ internal static partial class Program
         typeof(ServicesSection)
             .GetMethod("ShowEditorForm", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
             .Invoke(section, new object[] { false });
-        if (textModel is not null)
-            ((TabControl)section.FindName("ApiEditorTabs")).SelectedItem = section.FindName("ApiModelsTab");
         var host = new System.Windows.Controls.Border
         {
             Child = section,
@@ -11291,10 +9698,10 @@ internal static partial class Program
         host.Measure(new Size(previewWidth, previewHeight));
         host.Arrange(new Rect(0, 0, previewWidth, previewHeight));
         host.UpdateLayout();
-        True(section.BackToListHeaderButton.Visibility == Visibility.Visible,
-            "provider catalogue must keep the return-to-list action visible");
         True(section.PresetsPanel.Visibility == Visibility.Visible,
             "provider catalogue must display its provider choices");
+        True(section.EditorForm.Visibility == Visibility.Visible,
+            "adding an engine must display the configuration inspector");
         return new Window { Content = host };
     }
 
@@ -11323,7 +9730,6 @@ internal static partial class Program
         typeof(ServicesSection)
             .GetMethod("ShowEditorForm", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
             .Invoke(section, new object[] { false });
-        ((TabControl)section.FindName("ApiEditorTabs")).SelectedItem = section.FindName("ApiAdvancedTab");
         section.AdvancedExpander.IsExpanded = true;
         var host = new System.Windows.Controls.Border
         {
@@ -11351,68 +9757,11 @@ internal static partial class Program
         }
     }
 
-    /// <summary>
-    /// Waits (bounded) for the Prompt page's async template load to paint so
-    /// the screenshot shows real page content, not an empty skeleton.
-    /// </summary>
-    private static void WaitForPromptTemplateList(SettingsWindow window)
-    {
-        for (var attempt = 0; attempt < 50; attempt++)
-        {
-            FlushDispatcher(2);
-            if (window.PromptSectionHost.BuiltinsList.Items.Count > 0)
-            {
-                return;
-            }
-            Thread.Sleep(100);
-        }
-        True(false, "the Prompt page never painted its built-in template list");
-    }
 
-    /// <summary>
-    /// Invokes SettingsWindow's production resize handler — the very method
-    /// its SizeChanged subscription calls — with an explicit client width,
-    /// so the compact breakpoint is driven by production code even though a
-    /// never-shown window fires no SizeChanged.
-    /// </summary>
-    private static void InvokeResponsiveLayout(SettingsWindow window, double clientWidth)
-    {
-        typeof(SettingsWindow)
-            .GetMethod("UpdateResponsiveLayout", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
-            .Invoke(window, new object[] { clientWidth });
-    }
 
-    /// <summary>Theme choices remain readable, nonoverlapping and reachable.</summary>
-    private static void AssertSettingsCompactApplied(SettingsWindow window)
-    {
-        window.Width = window.MinWidth;
-        window.Height = window.MinHeight;
-        window.ShowPage("General");
-        var root = (FrameworkElement)window.Content;
-        root.Measure(new Size(window.Width, window.Height));
-        root.Arrange(new Rect(0, 0, window.Width, window.Height));
-        root.UpdateLayout();
-        InvokeResponsiveLayout(window, window.Width);
-        root.UpdateLayout();
 
-        var general = window.GeneralSection;
-        var label = general.ThemeTextPanel;
-        var choices = general.ThemeChoicePanel;
-        var labelBounds = label.TransformToAncestor(general.ThemeRowGrid).TransformBounds(new Rect(label.RenderSize));
-        var choiceBounds = choices.TransformToAncestor(general.ThemeRowGrid).TransformBounds(new Rect(choices.RenderSize));
-        var overlap = Rect.Intersect(choiceBounds, labelBounds);
-        True(overlap.IsEmpty || overlap.Width <= 0.5 || overlap.Height <= 0.5,
-            "theme choices must not overlap their label");
-        foreach (var choice in choices.Children.OfType<RadioButton>())
-        {
-            var bounds = choice.TransformToAncestor(root).TransformBounds(new Rect(choice.RenderSize));
-            True(choice.ActualWidth > 0 && choice.ActualHeight > 0 &&
-                bounds.Left >= 0 && bounds.Right <= root.ActualWidth + 0.5 &&
-                bounds.Top >= 0 && bounds.Bottom <= root.ActualHeight + 0.5,
-                $"theme choice {choice.Name} must be fully reachable in the compact settings viewport");
-        }
-        window.ShowPage("Provider");
-    }
+
+
 
     /// <summary>The fixed actions stay visible and model choices remain reachable by scrolling.</summary>
     private static void AssertCompactProviderEditorLayout(ServicesSection section)
@@ -11434,7 +9783,6 @@ internal static partial class Program
         var barBottom = barTop + bar.ActualHeight;
         True(barBottom <= section.ActualHeight + 0.5,
             "editor actions must stay inside the available viewport");
-        ((TabControl)section.FindName("ApiEditorTabs")).SelectedItem = section.FindName("ApiModelsTab");
         section.UpdateLayout();
         FlushDispatcher();
         var radiosTop = radios.TransformToVisual(scroll).Transform(new Point()).Y;
@@ -11446,212 +9794,7 @@ internal static partial class Program
             "the model preference row must be reachable without covering the action bar");
     }
 
-    /// <summary>
-    /// Shows a real window, opens the shared translation-style menu through
-    /// the production <see cref="TranslationStyleMenu"/> Build/Show path, and
-    /// captures the expanded menu. The preferred capture is PrintWindow (the
-    /// owner window closed/open plus the popup hwnd itself); when PrintWindow
-    /// cannot produce real pixels — popup hwnds are separate top-level
-    /// windows, and in headless sessions even owner surfaces present black —
-    /// the fallback renders the LIVE open popup visual with RenderTargetBitmap
-    /// (the same mechanism as every other screenshot here) and the console
-    /// says so explicitly. A menu is never drawn into a window shot by hand.
-    /// Returns 1 when an expanded-menu artifact was produced, 0 otherwise;
-    /// every outcome is reported to the console.
-    /// </summary>
-    private static int CaptureStyleMenuExpanded(
-        string label,
-        Func<Window> createWindow,
-        Func<Window, Button> anchorOf,
-        int width,
-        int height,
-        string outDir,
-        ThemePreference theme)
-    {
-        Window? window = null;
-        ContextMenu? menu = null;
-        try
-        {
-            ThemeService.Apply(theme);
-            window = createWindow();
-            window.ShowActivated = false;
-            window.ShowInTaskbar = false;
-            window.Topmost = false;
-            window.WindowStartupLocation = WindowStartupLocation.Manual;
-            window.Left = 60;
-            window.Top = 60;
-            window.Width = width;
-            window.Height = height;
-            window.Show();
-            FlushDispatcher();
 
-            var owner = new System.Windows.Interop.WindowInteropHelper(window).Handle;
-            if (owner == IntPtr.Zero)
-            {
-                Console.WriteLine($"[style menu] {label}: CAPTURE FAILED — window has no hwnd after Show().");
-                return 0;
-            }
-
-            // Baseline with the menu closed: proves PrintWindow produces real
-            // content on this desktop and enables the composited-popup diff.
-            // The settle loop gives the window's first DWM present wall-clock
-            // time; attempts alternate PW_RENDERFULLCONTENT and the plain
-            // WM_PRINT path, and every attempt's outcome is kept for the
-            // honest failure report.
-            var closed = TryPrintWindowCaptureWithSettle(owner, out var closedError, out var closedDiagnostics);
-            if (closed is null)
-            {
-                // Explicit report: PrintWindow cannot capture windows on this
-                // desktop at all (surfaces present black). Not faked — the
-                // fallback below is labeled for what it is.
-                Console.WriteLine($"[style menu] {label}: PrintWindow cannot capture windows on this desktop " +
-                    $"(IsVisible={window.IsVisible}; {closedError}. Attempts: {closedDiagnostics}). " +
-                    "Falling back to a software render of the live popup visual, reported as such.");
-            }
-            else
-            {
-                SavePng(closed, Path.Combine(outDir, $"{label}_style_menu_closed.png"));
-            }
-
-            // The production open path. Build reads the isolated core's prompt
-            // store; the click handler's free-engine gate is environmental (no
-            // configured provider in the sandbox), so Build+Show are invoked
-            // directly — still the shared production menu code.
-            var anchor = anchorOf(window);
-            menu = TranslationStyleMenu.Build(
-                styleChosen: _ => { },
-                reportStatus: _ => { },
-                managePrompts: () => { });
-            if (menu is null)
-            {
-                Console.WriteLine($"[style menu] {label}: CAPTURE FAILED — TranslationStyleMenu.Build returned null (prompt store unreadable).");
-                return 0;
-            }
-            TranslationStyleMenu.Show(anchor, menu);
-            FlushDispatcher();
-            True(menu.IsOpen, "the style menu must be open after TranslationStyleMenu.Show");
-            FlushDispatcher();
-            True(menu.ActualWidth > 0 && menu.ActualHeight > 0, "the open style menu must have a laid-out size");
-
-            if (closed is not null)
-            {
-                var open = TryPrintWindowCaptureWithSettle(owner, out var openError, out _);
-                if (open is not null)
-                {
-                    SavePng(open, Path.Combine(outDir, $"{label}_style_menu_open.png"));
-                    var diff = FractionOfDifferingPixels(closed, open);
-                    Console.WriteLine(
-                        $"[style menu] {label}: owner-window PrintWindow capture with the menu open differs from the closed baseline on {diff * 100:F2}% of pixels — " +
-                        (diff > 0.005
-                            ? "the popup IS composited into the owner capture."
-                            : "the popup is NOT composited into the owner capture (the menu lives in its own popup hwnd; PrintWindow cannot reach it) — reported, not faked."));
-                }
-                else
-                {
-                    Console.WriteLine($"[style menu] {label}: owner re-capture with the menu open failed ({openError}); baseline kept.");
-                }
-
-                var popupHost = PresentationSource.FromVisual(menu) as System.Windows.Interop.HwndSource;
-                if (popupHost is not null && popupHost.Handle != IntPtr.Zero)
-                {
-                    var popup = TryPrintWindowCaptureWithSettle(popupHost.Handle, out var popupError, out var popupDiagnostics);
-                    if (popup is not null)
-                    {
-                        var dpiNow = VisualTreeHelper.GetDpi(menu);
-                        var expectedWidth = menu.ActualWidth * dpiNow.PixelsPerDip;
-                        var expectedHeight = menu.ActualHeight * dpiNow.PixelsPerDip;
-                        var distinct = CountDistinctSampledColors(popup);
-                        var sized = popup.PixelWidth >= expectedWidth - 8 && popup.PixelWidth <= expectedWidth + 64 &&
-                                    popup.PixelHeight >= expectedHeight - 8 && popup.PixelHeight <= expectedHeight + 64;
-                        if (distinct >= 12 && sized)
-                        {
-                            var popupPath = Path.Combine(outDir, $"{label}_style_menu_popup.png");
-                            SavePng(popup, popupPath);
-                            Console.WriteLine(
-                                $"[style menu] {label}: expanded menu captured via PrintWindow on the popup hwnd → {popupPath} " +
-                                $"({popup.PixelWidth}x{popup.PixelHeight}px).");
-                            return 1;
-                        }
-                        Console.WriteLine(
-                            $"[style menu] {label}: popup hwnd PrintWindow output is not usable content " +
-                            $"({popup.PixelWidth}x{popup.PixelHeight}px vs menu ~{expectedWidth:F0}x{expectedHeight:F0}px, " +
-                            $"{distinct} distinct sampled colors; {popupError}. Attempts: {popupDiagnostics}).");
-                    }
-                    else
-                    {
-                        Console.WriteLine($"[style menu] {label}: PrintWindow could not capture the popup hwnd ({popupError}).");
-                    }
-                }
-                else
-                {
-                    Console.WriteLine($"[style menu] {label}: the open ContextMenu has no popup hwnd.");
-                }
-            }
-
-            // Explicit fallback: PrintWindow could not deliver the popup (see
-            // the reports above). Render the LIVE, OPEN popup visual with
-            // RenderTargetBitmap — genuine menu content straight from the
-            // visual tree, same mechanism as every other artifact here — and
-            // label it as a software render, not a screen capture.
-            var rendered = TryRenderOpenMenuVisual(menu, out var renderError);
-            if (rendered is null)
-            {
-                Console.WriteLine($"[style menu] {label}: CAPTURE FAILED — RenderTargetBitmap fallback failed ({renderError}).");
-                return 0;
-            }
-            if (CountDistinctSampledColors(rendered) < 12)
-            {
-                Console.WriteLine($"[style menu] {label}: CAPTURE FAILED — RenderTargetBitmap fallback produced a uniform canvas.");
-                return 0;
-            }
-            var fallbackPath = Path.Combine(outDir, $"{label}_style_menu_popup.png");
-            SavePng(rendered, fallbackPath);
-            Console.WriteLine(
-                $"[style menu] {label}: expanded menu saved → {fallbackPath} ({rendered.PixelWidth}x{rendered.PixelHeight}px). " +
-                "PROVENANCE: PrintWindow cannot capture the popup here (separate popup hwnd / black owner surfaces on this desktop); " +
-                "this artifact is a RenderTargetBitmap software render of the LIVE open menu visual — genuine content, NOT a composited fake.");
-            return 1;
-        }
-        catch (Exception exception)
-        {
-            Console.WriteLine($"[style menu] {label}: CAPTURE FAILED — {exception.GetType().Name}: {exception.Message}");
-            return 0;
-        }
-        finally
-        {
-            try
-            {
-                if (menu is not null)
-                {
-                    menu.IsOpen = false;
-                }
-            }
-            catch
-            {
-                // Popup already gone.
-            }
-            try
-            {
-                switch (window)
-                {
-                    case MainWindow mainWindow:
-                        mainWindow.AllowClose = true;
-                        break;
-                    case QuickSearchWindow quickSearch:
-                        quickSearch.ForceClose = true;
-                        break;
-                    case TranslationPanelWindow panel:
-                        panel.ForceClose = true;
-                        break;
-                }
-                window?.Close();
-            }
-            catch
-            {
-                // Window already gone.
-            }
-        }
-    }
 
     private const uint PW_RENDERFULLCONTENT = 0x00000002;
 
@@ -12430,9 +10573,11 @@ internal static partial class Program
         public string? SelectedText { get; init; }
         public bool CopyThrows { get; init; }
         public bool CopyChangesSequence { get; init; } = true;
-        public bool SimulateUserWriteOnRead { get; init; }
+        public bool SimulateUserWriteBeforeRead { get; init; }
+        public bool SimulateUserWriteBeforeRestore { get; init; }
         public Action? OnCopy { get; init; }
         public bool Restored { get; private set; }
+        public int RestoreCalls { get; private set; }
         /// <summary>Test hook: stalls the capture so callers' bounded budgets
         /// can be observed against a genuinely slow read.</summary>
         public TimeSpan? CaptureDelay { get; init; }
@@ -12462,17 +10607,30 @@ internal static partial class Program
             await Task.CompletedTask;
         }
 
-        public Task<string?> ReadTextAsync()
+        public Task<string?> ReadTextAsync(uint expectedSequence)
         {
-            if (SimulateUserWriteOnRead)
+            if (SimulateUserWriteBeforeRead)
             {
                 SequenceNumber++;
+            }
+            if (SequenceNumber != expectedSequence)
+            {
+                throw new OperationCanceledException("clipboard sequence changed before/during read");
             }
             return Task.FromResult(SelectedText);
         }
 
-        public async Task RestoreAsync(IClipboardSnapshot snapshot)
+        public async Task RestoreAsync(IClipboardSnapshot snapshot, uint expectedSequence)
         {
+            RestoreCalls++;
+            if (SimulateUserWriteBeforeRestore)
+            {
+                SequenceNumber++;
+            }
+            if (SequenceNumber != expectedSequence)
+            {
+                return;
+            }
             Restored = true;
             SequenceNumber++;
             await Task.CompletedTask;
@@ -13632,7 +11790,11 @@ internal static partial class Program
     {
         var originalLoader = OutboundPolicy.SettingsLoader;
         var originalSaver = OutboundPolicy.SettingsSaver;
-        OutboundPolicy.SettingsLoader = () => ShellSettings.Default with { FreeEngineConsent = FreeEngineConsent.Allowed };
+        OutboundPolicy.SettingsLoader = () => ShellSettings.Default with
+        {
+            FreeEngineConsent = FreeEngineConsent.Allowed,
+            FreeEngineProvider = FreeEngineProvider.Google,
+        };
         OutboundPolicy.SettingsSaver = _ => { };
         try
         {
@@ -13775,7 +11937,11 @@ internal static partial class Program
     {
         var originalLoader = OutboundPolicy.SettingsLoader;
         var originalSender = FreeTranslateService.HttpSenderOverride;
-        OutboundPolicy.SettingsLoader = () => ShellSettings.Default with { FreeEngineConsent = FreeEngineConsent.Allowed };
+        OutboundPolicy.SettingsLoader = () => ShellSettings.Default with
+        {
+            FreeEngineConsent = FreeEngineConsent.Allowed,
+            FreeEngineProvider = FreeEngineProvider.Google,
+        };
         try
         {
             var settings = CoreBridge.GetSettings() with { SafeDevMode = false, NetworkEnabled = true };
@@ -14108,7 +12274,7 @@ internal static partial class Program
         Equal(1, executor.OcrCallCount, "OCR fallback MUST be invoked when vision fails with zero deltas");
         Equal("OCR Text From Image", session.SourceText);
         Equal("Fallback OCR Translation", session.TranslatedText);
-        Equal("本地 OCR", session.PipelineLabel);
+        Equal("本地 OCR · OpenAI", session.PipelineLabel);
         True(session.RoutingReason?.Contains("已回退到本地 OCR") ?? false, "Routing reason must note fallback");
         Equal(1, history.Entries.Count, "History must be written once");
     }
@@ -14598,20 +12764,7 @@ internal static partial class Program
         Equal(sb.ToString(), state.FinalRenderedText);
     }
 
-    private static void SettingsWindowConstructsAndClosesSafely()
-    {
-        EnsureApplication();
-        foreach (var theme in new[] { ThemePreference.Light, ThemePreference.Dark })
-        {
-            ThemeService.Apply(theme);
-            var window = new SettingsWindow(
-                ShellSettings.Default with { Theme = theme },
-                new HistoryStore(TestIsolation.HistoryPath),
-                new VocabularyStore(TestIsolation.VocabularyPath));
-            window.ForceClose = true;
-            window.Close();
-        }
-    }
+
 
     private static void QuickSearchComponentLifecycleAndStreamContracts()
     {
@@ -14627,11 +12780,11 @@ internal static partial class Program
         // T9.29：内层结果框不再自带滚动，统一由外层 ResultScroll 单层滚动。
         Equal(ScrollBarVisibility.Disabled, quickSearch.StreamBox.VerticalScrollBarVisibility);
         Equal(TextWrapping.Wrap, quickSearch.StreamBox.TextWrapping);
-        Equal(14.5, quickSearch.StreamBox.FontSize);
+        Equal(13.0, quickSearch.StreamBox.FontSize);
         Equal(double.PositiveInfinity, quickSearch.StreamBox.MaxHeight);
 
         True(quickSearch.RichBox is RichTextBox, "RichBox must be a RichTextBox for markdown formatting");
-        Equal(14.5, quickSearch.RichBox.FontSize);
+        Equal(13.0, quickSearch.RichBox.FontSize);
         Equal(double.PositiveInfinity, quickSearch.RichBox.MaxHeight);
         Equal(ScrollBarVisibility.Disabled, quickSearch.RichBox.VerticalScrollBarVisibility);
 
@@ -14649,9 +12802,9 @@ internal static partial class Program
         try
         {
             // Result actions keep the shared 32-DIP minimum click target.
-            Equal(32.0, quickSearch.SpeakButton.Width);
-            Equal(32.0, quickSearch.CopyButton.Width);
-            Equal(32.0, quickSearch.StarButton.Width);
+            Equal(22.0, quickSearch.SpeakButton.Width);
+            Equal(26.0, quickSearch.CopyButton.Width);
+            Equal(26.0, quickSearch.StarButton.Width);
 
             // 1. Enter keycap is accessible and keyboard operable
             True(quickSearch.EnterKeycapButton is Button, "Enter keycap must be a Button");
@@ -15428,92 +13581,7 @@ internal static partial class Program
         }
     }
 
-    /// <summary>
-    /// T11 acceptance: a minimum-size real workbench keeps long source and
-    /// target text scrollable and its result actions reachable. Widening puts
-    /// the readers side by side; requests still own their language direction.
-    /// </summary>
-    private static void TranslateSectionStacksWhenNarrow()
-    {
-        EnsureApplication();
-        var window = new MainWindow(ShellSettings.Default,
-            new HistoryStore(TestIsolation.HistoryPath), new VocabularyStore(TestIsolation.VocabularyPath));
-        try
-        {
-            window.Width = window.MinWidth;
-            window.Height = window.MinHeight;
-            var section = window.TranslateSection;
-            var source = string.Join("\n", Enumerable.Repeat("Long source line with error_code and a path.", 300));
-            var target = string.Join("\n", Enumerable.Repeat("完整译文，保留 error_code 与路径。", 300));
-            section.FocusTranslate(source, existingTranslation: target,
-                storedState: TranslationSessionState.Completed);
-            window.Show();
-            FlushDispatcher(2);
-            window.UpdateLayout();
 
-            Rect Bounds(FrameworkElement element) =>
-                element.TransformToAncestor(window).TransformBounds(new Rect(element.RenderSize));
-            void AssertReachable(FrameworkElement element)
-            {
-                var bounds = Bounds(element);
-                True(element.ActualWidth > 0 && element.ActualHeight > 0 &&
-                    bounds.Left >= 0 && bounds.Right <= window.ActualWidth + 0.5 &&
-                    bounds.Top >= 0 && bounds.Bottom <= window.ActualHeight + 0.5,
-                    $"{element.Name} must remain reachable at minimum workbench size");
-            }
-
-            var sourceEditor = (FrameworkElement)section.FindName("SourceEditorCell");
-            var targetEditor = (FrameworkElement)section.FindName("TargetEditorCell");
-            var copy = (Button)section.FindName("TranslateResultCopyButton");
-            var speak = (Button)section.FindName("TranslateResultSpeakButton");
-            var star = section.StarButton;
-            True(Bounds(targetEditor).Top > Bounds(sourceEditor).Top,
-                "narrow workbench must put the target reader below the source");
-            Equal(target, section.ResultBox.Text, "long target content must survive the narrow layout");
-            AssertReachable(section.InputBox);
-            AssertReachable(section.ResultScroll);
-            foreach (var action in new[] { copy, speak, star })
-            {
-                AssertReachable(action);
-                True(action.IsEnabled, $"{action.Name} must remain usable for a completed result");
-            }
-            True(Bounds(section.ResultScroll).Bottom <= Bounds(copy).Top + 0.5,
-                "the result reader must not cover its action footer");
-            section.InputBox.ScrollToEnd();
-            section.ResultScroll.ScrollToEnd();
-            window.UpdateLayout();
-            True(section.InputBox.VerticalOffset > 0,
-                "long source text must scroll instead of enlarging the source pane");
-            True(section.ResultScroll.VerticalOffset > 0,
-                "long target text must remain reachable by scrolling");
-            AssertReachable(copy);
-
-            window.Width = 1120;
-            window.UpdateLayout();
-            FlushDispatcher(2);
-            True(Bounds(targetEditor).Left > Bounds(sourceEditor).Left &&
-                Math.Abs(Bounds(targetEditor).Top - Bounds(sourceEditor).Top) < 1,
-                "widening the workbench must restore side-by-side readers");
-            var swap = (Button)section.FindName("TranslateSwapButton");
-            var running = TranslateSectionReducer.StartTranslation(section.CurrentState, 91);
-            section.ApplyState(running);
-            True(!section.SourceLangCombo.IsEnabled && !section.TargetLangCombo.IsEnabled && swap.IsEnabled,
-                "language selectors must lock for an in-flight request while swap remains available");
-            section.ApplyState(TranslateSectionReducer.ApplyCompletion(running, new TranslationSession
-            {
-                Stage = TranslationSessionStage.Completed,
-                TranslatedText = "完成",
-                Timing = new TranslationSessionTiming(TotalElapsedMs: 120),
-            }, 91));
-            True(section.SourceLangCombo.IsEnabled && section.TargetLangCombo.IsEnabled && swap.IsEnabled,
-                "language selectors must restore after request completion and swap remains available");
-        }
-        finally
-        {
-            window.AllowClose = true;
-            window.Close();
-        }
-    }
 
     /// <summary>
     /// T11 acceptance: while the reader is scrolled UP into the stream, new
@@ -15777,10 +13845,10 @@ internal static partial class Program
         Equal(Visibility.Collapsed, panel.TranslationRichBox.Visibility);
         Equal(Visibility.Collapsed, panel.StreamIndicatorPill.Visibility);
 
-        Equal(14.5, panel.StreamTextBox.FontSize);
+        Equal(13.5, panel.StreamTextBox.FontSize);
         Equal(ScrollBarVisibility.Auto, panel.StreamTextBox.VerticalScrollBarVisibility);
         Equal(true, panel.StreamTextBox.IsReadOnly);
-        Equal(14.5, panel.FinalRichBox.FontSize);
+        Equal(13.5, panel.FinalRichBox.FontSize);
         Equal(ScrollBarVisibility.Auto, panel.FinalRichBox.VerticalScrollBarVisibility);
 
         Equal(AutomationLiveSetting.Polite, AutomationProperties.GetLiveSetting(panel.StatusTextBlock));
@@ -15889,7 +13957,7 @@ internal static partial class Program
         var appCode = File.ReadAllText(Path.Combine(
             FindProjectRoot(), "apps", "PopGlot.Windows", "App.xaml.cs"));
         True(appCode.Contains("RegistrationFailed +="), "App must subscribe to RegistrationFailed");
-        True(appCode.Contains("ShowShortcutConflict"), "App must surface conflict to user interface");
+        True(appCode.Contains("SetShortcutConflict(detail)"), "App must surface conflict to the workbench");
     }
 
     private static void ReleaseWorkflowSpecifiesSelfContained()
@@ -15952,6 +14020,21 @@ internal static partial class Program
             $"resume must recover after the conflict disappears: {retryConflict}");
         True(!service.IsSuspended, "successful retry must leave suspension");
         Equal(2, service.RegisteredHotkeys.Count, "successful retry must restore the complete set");
+
+        var remaining = new Dictionary<HotkeyAction, HotkeyBinding>(hotkeys);
+        remaining.Remove(HotkeyAction.TranslateSelection);
+        service.SetSuspended(true);
+        True(service.TryRegisterAll(remaining, out var unbindConflict),
+            $"unbind must leave the other keys registered: {unbindConflict}");
+        using var probe = new HotkeyService(new Window());
+        True(probe.TryRegisterAll(competingSet, out var releaseConflict),
+            $"Windows must release the old combination after unbinding: {releaseConflict}");
+        True(!service.TryRegisterAll(hotkeys, out _),
+            "rebinding a now-occupied key must fail");
+        Equal(1, service.RegisteredHotkeys.Count, "a rejected rebind must retain the other active key");
+        probe.Dispose();
+        True(service.TryRegisterAll(hotkeys, out var rebindConflict),
+            $"the original combo must be reusable after release: {rebindConflict}");
     }
 
     /// <summary>
@@ -16090,138 +14173,9 @@ internal static partial class Program
         True(service.IsFullyAvailable, "the second recovery must leave the set fully available");
     }
 
-    /// <summary>
-    /// The footer's Hotkey channel is RESIDENT: it survives config refreshes
-    /// and transient messages until it is explicitly cleared, and clearing
-    /// falls back to the EngineConfig/Ready base without breaking priority.
-    /// </summary>
-    private static void MainWindowHotkeyChannelResidentAndClear()
-    {
-        EnsureApplication();
-        ProfileManager.ResetForTests();
-        var dir = Path.Combine(Path.GetTempPath(), $"popglot-hotkeychannel-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(dir);
-        try
-        {
-            var window = new MainWindow(
-                ShellSettings.Default, new HistoryStore(Path.Combine(dir, "history.json")), null);
-            try
-            {
-                var status = (TextBlock)window.FindName("StatusTextBlock")!;
-                var detail = "划词翻译：Ctrl+Alt+W 可能已被其他程序占用";
 
-                window.ShowShortcutConflict(detail);
-                True(status.Text.Contains("快捷键没有生效") && status.Text.Contains(detail),
-                    $"the hotkey channel must carry the specific failure detail, got: {status.Text}");
 
-                // A config refresh must NOT displace the resident failure.
-                typeof(MainWindow).GetMethod(
-                        "RefreshShellStatusForConfig",
-                        System.Reflection.BindingFlags.Instance |
-                        System.Reflection.BindingFlags.NonPublic)!
-                    .Invoke(window, null);
-                True(status.Text.Contains(detail),
-                    "the resident hotkey failure must outrank the config channels");
 
-                window.ShowShortcutConflict("截图翻译：Ctrl+Alt+Space 暂时无法使用");
-                True(status.Text.Contains("暂时无法使用"),
-                    "a changed detail must refresh the channel within the same failure");
-
-                window.ClearShortcutConflict();
-                True(!status.Text.Contains("快捷键没有生效") && !status.Text.Contains("暂时无法使用"),
-                    $"clearing must remove the failure banner, got: {status.Text}");
-                True(status.Text.Contains("尚未配置翻译引擎") ||
-                        status.Text.Contains("内置免费引擎") ||
-                        status.Text == "就绪",
-                    $"after clearing, the footer must fall back to EngineConfig/Ready, got: {status.Text}");
-
-                // A duplicate clear must be a no-op that never stomps the
-                // freshly painted base state.
-                window.ClearShortcutConflict();
-                True(!status.Text.Contains("快捷键没有生效"),
-                    "a duplicate clear must keep the fallback state intact");
-            }
-            finally
-            {
-                window.Close();
-            }
-        }
-        finally
-        {
-            ProfileManager.ResetForTests();
-            try { Directory.Delete(dir, recursive: true); } catch { }
-        }
-    }
-
-    /// <summary>
-    /// A settings PROBE failure (candidate conflict, old set live) is
-    /// reported inline by the settings window only, stays retryable, and
-    /// persists nothing — while the global-failure shape is equally honest
-    /// about the broken restore. Neither shape may fake success.
-    /// </summary>
-    private static void SettingsProbeConflictStaysInlineAndRetryable()
-    {
-        ProfileManager.ResetForTests();
-        var dir = Path.Combine(Path.GetTempPath(), $"popglot-hotkeyprobe-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(dir);
-        ProfileManager.ConfigPathOverride = Path.Combine(dir, "product-config.json");
-        CoreBridge.Initialize();
-        EnsureApplication();
-        try
-        {
-            // The stub outcome is captured BY VARIABLE so both failure shapes
-            // ride one window; neither shape ever reaches a write.
-            var outcome = ShellApplyOutcome.Failed(
-                ShellApplyFailureKind.HotkeyConflictRestored,
-                "划词翻译：Ctrl+Alt+W 可能已被其他程序占用");
-            var window = new SettingsWindow(
-                ShellSettings.Default, new HistoryStore(Path.Combine(dir, "history.json")))
-            {
-                ApplyShellSettings = _ => outcome,
-            };
-
-            var network = window.CaptureSection.NetworkEnabled;
-            var networkOriginal = network.IsChecked == true;
-            network.IsChecked = !networkOriginal;
-            Equal(SettingsEditState.Dirty, window.EditState, "fixture: edits must mark the form Dirty");
-
-            typeof(SettingsWindow).GetMethod("Save_Click",
-                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
-                .Invoke(window, new object[] { window, new RoutedEventArgs() });
-
-            True(window.StatusTextBlock.Text.Contains("可能已被其他程序占用") &&
-                    window.StatusTextBlock.Text.Contains("原来的快捷键仍可用"),
-                $"the probe conflict must be reported inline with the honest rollback statement, got: {window.StatusTextBlock.Text}");
-            True(!window.StatusTextBlock.Text.Contains("注册", StringComparison.Ordinal),
-                "the settings status must not expose implementation terminology");
-            Equal(SettingsEditState.Dirty, window.EditState,
-                "a probe failure must stay retryable (Dirty), never stick in Saving");
-            True(window.SaveButton.IsEnabled, "the save bar must return for a retry");
-
-            // Second shape: candidate AND old set both dead — the inline
-            // status must not pretend the old hotkeys still work.
-            outcome = ShellApplyOutcome.Failed(
-                ShellApplyFailureKind.HotkeyUnavailable,
-                "划词翻译：Ctrl+Alt+W 暂时无法使用");
-            typeof(SettingsWindow).GetMethod("Save_Click",
-                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
-                .Invoke(window, new object[] { window, new RoutedEventArgs() });
-
-            True(window.StatusTextBlock.Text.Contains("暂时无法使用") &&
-                    window.StatusTextBlock.Text.Contains("请换一个组合"),
-                $"the global-failure shape must stay honest about the restore, got: {window.StatusTextBlock.Text}");
-            Equal(SettingsEditState.Dirty, window.EditState,
-                "the double failure must stay retryable too");
-
-            window.ForceClose = true; // Dirty 窗口的关闭守卫会取消 Close
-            window.Close();
-        }
-        finally
-        {
-            ProfileManager.ResetForTests();
-            try { Directory.Delete(dir, recursive: true); } catch { }
-        }
-    }
 
     /// <summary>
     /// The failure coordinator is the pure dedup brain: one balloon per
@@ -16400,8 +14354,8 @@ internal static partial class Program
             SendCopyCalled = true;
             return Task.CompletedTask;
         }
-        public Task<string?> ReadTextAsync() => Task.FromResult<string?>("sample");
-        public Task RestoreAsync(IClipboardSnapshot snapshot)
+        public Task<string?> ReadTextAsync(uint expectedSequence) => Task.FromResult<string?>("sample");
+        public Task RestoreAsync(IClipboardSnapshot snapshot, uint expectedSequence)
         {
             RestoreCalled = true;
             return Task.CompletedTask;

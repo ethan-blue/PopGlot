@@ -1,3 +1,5 @@
+#Requires -Version 7.0
+# Run with PowerShell 7: pwsh -File scripts/verify-genai-vendor.ps1 -ArchivePath <path>
 param([Parameter(Mandatory = $true)][string]$ArchivePath)
 $ErrorActionPreference = 'Stop'
 $expectedArchiveHash = 'F031D61AD96CD018F8413AF948613B9EC94CC0EFF1DEE670461AA490E933522C'

@@ -160,6 +160,22 @@ internal static partial class CoreBridge
             delegate* unmanaged[Cdecl]<nint, int, nint, nuint, int> callback,
             nint userData);
 
+        [LibraryImport(LibraryName, EntryPoint = "popglot_translate_vision_draft_stream_v2", StringMarshalling = StringMarshalling.Utf8)]
+        internal static unsafe partial nint TranslateVisionDraftStreamV2(
+            string apiKey,
+            string? visionApiKey,
+            string? settingsJson,
+            string mediaType,
+            string imageBase64,
+            string? sourceLang,
+            string? targetLang,
+            string? requestId,
+            string? style,
+            string? promptTemplate,
+            string? preferenceNote,
+            delegate* unmanaged[Cdecl]<nint, int, nint, nuint, int> callback,
+            nint userData);
+
 
         [LibraryImport(LibraryName, EntryPoint = "popglot_cancel_request", StringMarshalling = StringMarshalling.Utf8)]
         internal static partial int CancelRequest(string requestId);

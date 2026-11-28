@@ -147,14 +147,17 @@ internal sealed class HotkeyRecorder : Button
         // SystemKey; without this, every Alt shortcut records as "Alt+System".
         var key = e.Key == Key.System ? e.SystemKey : e.Key;
         e.Handled = true;
+        RecordKeyDown(key, Keyboard.Modifiers);
+    }
 
+    internal void RecordKeyDown(Key key, ModifierKeys pressed)
+    {
         if (key == Key.Escape)
         {
             StopRecording();
             return;
         }
 
-        var pressed = Keyboard.Modifiers;
         var hasMainModifier = (pressed & (ModifierKeys.Control | ModifierKeys.Alt | ModifierKeys.Windows)) != 0;
 
         // Bare Backspace/Delete unbinds the action: "no shortcut" is a

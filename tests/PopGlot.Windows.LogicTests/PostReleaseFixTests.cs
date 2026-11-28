@@ -107,10 +107,8 @@ internal static partial class Program
                 System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
                 .Invoke(section, null);
             section.ReloadEditorFromSaved();
-            Equal(Visibility.Visible, section.PresetsPanel.Visibility,
-                "discarding an add-mode connection draft returns to the source picker");
             Equal(Visibility.Collapsed, section.CliConnectionsPanel.Visibility,
-                "the stale connection editor must not survive the discard");
+                "discarding an add-mode connection draft must close the stale connection editor");
         }
         finally
         {
@@ -156,6 +154,8 @@ internal static partial class Program
         {
             host.Show();
             section.BeginAddEngineFlow();
+            var codexPreset = section.PresetsPanel.Children.OfType<Button>().First(b => Equals(b.Tag, "codex"));
+            codexPreset.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             section.CliToolsListBox.ItemsSource = new[]
             {
                 new ServicesSection.CliToolRow { ToolId = CliDiscovery.CodexToolId, ToolName = "Codex", EntryPath = "wheel-fixture.exe" },

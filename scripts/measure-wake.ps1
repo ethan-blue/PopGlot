@@ -1,26 +1,16 @@
 # PopGlot wake measurement — P02 (UI-WAKE-AI-CONNECTION-PLAN §5.2).
 #
-# Measures the REAL first-use and warm-wake paths through the production
-# ShowMainWindow / close-to-tray chain, driven in-instance by the app's own
-# --measure-wake mode (the same InteractionTrace timeline the hotkey/tray
-# entries emit). No synthetic hotkeys, no clipboard, no user processes.
-#
-# This entry reuses the mandatory instance pre-check and package verification
-# from scripts/measure/measure-core.psm1: every abort path writes a structured
-# failure report under artifacts/perf and exits nonzero. The package must come
-# from scripts/publish-package.ps1.
+# Measures the REAL first-use and warm-wake paths through the default
+# WebView2 workbench and close-to-tray chain,
+# driven in-instance by the app's own --measure-wake mode (the same
+# InteractionTrace timeline the hotkey/tray entries emit plus actual editable
+# input/bridge readiness and WebView2 process-tree memory).
 #
 # Usage:
 #   powershell -ExecutionPolicy Bypass -File scripts/publish-package.ps1
 #   powershell -ExecutionPolicy Bypass -File scripts/measure-wake.ps1 `
 #       [-Scenario first-open|warm-wake] [-DelaySeconds 1] [-Samples 30] [-Runs 10]
-# Output: artifacts/perf/wake-<scenario>[-d<delay>].json
-#
-# Notes on honest naming:
-# - first-open: one sample per process. The OS file cache may already be warm,
-#   so results are "process first open", NOT cold-disk starts.
-# - warm-wake: one process, N counted in-process show/hide cycles after one
-#   untimed warmup; delay between hide and wake as requested (1/30/300 s).
+# Output: artifacts/perf/wake-<scenario>[-d<delay>][-notrim].json
 
 param(
     [ValidateSet('first-open', 'warm-wake')]
@@ -32,10 +22,14 @@ param(
     # P03 A/B: disable the DEFAULT hide-time working-set trim in the children
     # (the trim-on default is the production behaviour after the A/B verdict).
     [switch]$NoTrim,
+    [switch]$DisableWebView2,
     [string]$Exe = ""
 )
 
 $ErrorActionPreference = 'Stop'
+if ($DisableWebView2 -or $env:POPGLOT_DISABLE_WEBVIEW2 -eq '1') {
+    throw 'The workbench requires WebView2. Clear POPGLOT_DISABLE_WEBVIEW2 and run without -DisableWebView2.'
+}
 $repoRoot = Split-Path -Parent $PSScriptRoot
 Import-Module (Join-Path $PSScriptRoot 'measure/measure-core.psm1') -Force
 
@@ -120,6 +114,11 @@ if ($NoTrim) {
     $env:POPGLOT_TRIM_ON_HIDE = '0'
 }
 
+$warmupSamples = @()
+$reportShellMode = $null
+$reportFallbackReason = $null
+$reportWebView2DisabledByEnv = [bool]$DisableWebView2 -or ([Environment]::GetEnvironmentVariable('POPGLOT_DISABLE_WEBVIEW2') -eq '1')
+
 try {
     if ($Scenario -eq 'first-open') {
         # Warmup: 3 untimed process launches discarded before counting.
@@ -150,6 +149,8 @@ try {
                 $allFailures += "run ${run}: marker missing or unreadable"
                 continue
             }
+            if ($report.shellMode) { $reportShellMode = [string]$report.shellMode }
+            if ($report.fallbackReason) { $reportFallbackReason = [string]$report.fallbackReason }
             if ($report.failures -and $report.failures.Count -gt 0) {
                 $allFailures += @($report.failures | ForEach-Object { "run ${run}: $_" })
             }
@@ -178,6 +179,9 @@ try {
                 $allFailures += "marker missing or unreadable"
             }
             else {
+                if ($report.shellMode) { $reportShellMode = [string]$report.shellMode }
+                if ($report.fallbackReason) { $reportFallbackReason = [string]$report.fallbackReason }
+                if ($null -ne $report.warmup) { $warmupSamples += $report.warmup }
                 if ($report.failures -and $report.failures.Count -gt 0) {
                     $allFailures += @($report.failures)
                 }
@@ -199,16 +203,40 @@ finally {
     }
 }
 
+# Measurements from different shell modes cannot be aggregated.
+$sampleModes = @($allSamples | ForEach-Object { $_.shellMode } |
+    Where-Object { $_ } | Sort-Object -Unique)
+if ($sampleModes.Count -gt 1) {
+    $errorText = "Wake samples mixed shell modes: $($sampleModes -join ', ')."
+    Write-MeasurementFailureReport -OutputDir $outDir -Phase 'aggregation' -ErrorText $errorText
+    throw $errorText
+}
+
 # --- aggregation: every sample kept, failures counted into the rate ---
 $interactiveValues = @($allSamples |
     Where-Object { $null -ne $_.showToInteractiveMs } |
     ForEach-Object { [double]$_.showToInteractiveMs })
+$inputReadyValues = @($allSamples |
+    Where-Object { $null -ne $_.showToInputReadyMs } |
+    ForEach-Object { [double]$_.showToInputReadyMs })
+$startupToInputReadyValues = @($allSamples |
+    Where-Object { $null -ne $_.startupToInputReadyMs } |
+    ForEach-Object { [double]$_.startupToInputReadyMs })
 $renderValues = @($allSamples |
     Where-Object { $null -ne $_.showToRenderCallbackMs } |
     ForEach-Object { [double]$_.showToRenderCallbackMs })
 $constructionValues = @($allSamples |
     Where-Object { $null -ne $_.constructionMs } |
     ForEach-Object { [double]$_.constructionMs })
+$treeWakeValues = @($allSamples |
+    Where-Object { $null -ne $_.processTreeAfterWake -and $null -ne $_.processTreeAfterWake.totalTreeWorkingSetBytes } |
+    ForEach-Object { [double]$_.processTreeAfterWake.totalTreeWorkingSetBytes })
+$browserWakeValues = @($allSamples |
+    Where-Object { $null -ne $_.processTreeAfterWake -and $null -ne $_.processTreeAfterWake.webView2BrowserWorkingSetBytes } |
+    ForEach-Object { [double]$_.processTreeAfterWake.webView2BrowserWorkingSetBytes })
+$rendererWakeValues = @($allSamples |
+    Where-Object { $null -ne $_.processTreeAfterWake -and $null -ne $_.processTreeAfterWake.webView2RendererWorkingSetBytes } |
+    ForEach-Object { [double]$_.processTreeAfterWake.webView2RendererWorkingSetBytes })
 
 $totalCounted = $allSamples.Count
 $failureRate = if ($totalCounted + $childFailures -gt 0) {
@@ -218,11 +246,27 @@ else { 0 }
 
 $reportOut = [ordered]@{
     scenario = $Scenario
+    shellMode = $reportShellMode
+    webView2DisabledByEnv = $reportWebView2DisabledByEnv
+    fallbackReason = $reportFallbackReason
     delaySeconds = $DelaySeconds
     trimOnHide = -not [bool]$NoTrim
     counted = $totalCounted
     childFailures = $childFailures
     failureRate = $failureRate
+    warmup = if ($warmupSamples.Count -gt 0) { $warmupSamples[0] } else { $null }
+    showToInputReady = @{
+        p50Ms = Get-Percentile -values $inputReadyValues -p 50
+        p95Ms = Get-Percentile -values $inputReadyValues -p 95
+        sampleCount = $inputReadyValues.Count
+        allMs = @($inputReadyValues | ForEach-Object { [Math]::Round($_, 2) })
+    }
+    startupToInputReady = @{
+        p50Ms = Get-Percentile -values $startupToInputReadyValues -p 50
+        p95Ms = Get-Percentile -values $startupToInputReadyValues -p 95
+        sampleCount = $startupToInputReadyValues.Count
+        allMs = @($startupToInputReadyValues | ForEach-Object { [Math]::Round($_, 2) })
+    }
     showToInteractive = @{
         p50Ms = Get-Percentile -values $interactiveValues -p 50
         p95Ms = Get-Percentile -values $interactiveValues -p 95
@@ -240,6 +284,12 @@ $reportOut = [ordered]@{
         p95Ms = Get-Percentile -values $constructionValues -p 95
         sampleCount = $constructionValues.Count
         allMs = @($constructionValues | ForEach-Object { [Math]::Round($_, 2) })
+    }
+    processTreeMemory = @{
+        totalTreeWorkingSetP50Bytes = Get-Percentile -values $treeWakeValues -p 50
+        totalTreeWorkingSetP95Bytes = Get-Percentile -values $treeWakeValues -p 95
+        webView2BrowserWorkingSetP50Bytes = Get-Percentile -values $browserWakeValues -p 50
+        webView2RendererWorkingSetP50Bytes = Get-Percentile -values $rendererWakeValues -p 50
     }
     failures = $allFailures
     rawSamples = $allSamples
@@ -261,14 +311,25 @@ $outName = if ($Scenario -eq 'warm-wake') {
 elseif ($NoTrim) { "wake-first-open-notrim.json" }
 else { "wake-first-open.json" }
 $outPath = Join-Path $outDir $outName
-$reportOut | ConvertTo-Json -Depth 8 | Set-Content $outPath -Encoding UTF8
+$reportOut | ConvertTo-Json -Depth 10 | Set-Content $outPath -Encoding UTF8
 
+$modeTag = if ($reportShellMode) { $reportShellMode.ToUpperInvariant() } else { 'UNKNOWN' }
 Write-Host ""
-Write-Host "[wake $Scenario delay=${DelaySeconds}s] counted=$totalCounted childFailures=$childFailures failureRate=$failureRate"
+Write-Host "[wake $Scenario $modeTag delay=${DelaySeconds}s] counted=$totalCounted childFailures=$childFailures failureRate=$failureRate"
+Write-Host "  show->input-ready   P50=$(Get-Percentile -values $inputReadyValues -p 50)ms P95=$(Get-Percentile -values $inputReadyValues -p 95)ms (n=$($inputReadyValues.Count))"
+if ($startupToInputReadyValues.Count -gt 0) {
+    Write-Host "  startup->input      P50=$(Get-Percentile -values $startupToInputReadyValues -p 50)ms P95=$(Get-Percentile -values $startupToInputReadyValues -p 95)ms (n=$($startupToInputReadyValues.Count))"
+}
 Write-Host "  show->interactive   P50=$(Get-Percentile -values $interactiveValues -p 50)ms P95=$(Get-Percentile -values $interactiveValues -p 95)ms (n=$($interactiveValues.Count))"
 Write-Host "  show->render-opportunity P50=$(Get-Percentile -values $renderValues -p 50)ms P95=$(Get-Percentile -values $renderValues -p 95)ms (n=$($renderValues.Count))"
 if ($constructionValues.Count -gt 0) {
     Write-Host "  construction        P50=$(Get-Percentile -values $constructionValues -p 50)ms P95=$(Get-Percentile -values $constructionValues -p 95)ms (n=$($constructionValues.Count))"
+}
+if ($treeWakeValues.Count -gt 0) {
+    $treeMb = [Math]::Round((Get-Percentile -values $treeWakeValues -p 50) / 1MB, 1)
+    $brMb = if ($browserWakeValues.Count -gt 0) { [Math]::Round((Get-Percentile -values $browserWakeValues -p 50) / 1MB, 1) } else { $null }
+    $renMb = if ($rendererWakeValues.Count -gt 0) { [Math]::Round((Get-Percentile -values $rendererWakeValues -p 50) / 1MB, 1) } else { $null }
+    Write-Host "  tree-memory P50     total=${treeMb}MB browser=${brMb}MB renderer=${renMb}MB"
 }
 Write-Host "Build identity: commit=$($identity.gitCommit) diff=$($identity.dirtyDiffHash) artifact=$($identity.artifactSha256)"
 Write-Host "Raw samples: $outPath"

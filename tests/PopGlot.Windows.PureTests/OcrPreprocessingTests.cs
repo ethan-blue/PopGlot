@@ -47,4 +47,59 @@ internal static partial class Program
         Equal(0d, WindowsOcrService.Score("T h e r e i s n o t e x t"),
             "fully fragmented text scores like empty (all signal lost)");
     }
+
+    /// <summary>
+    /// Real Windows OCR output for one 14 px line at three scales (2026-11
+    /// fixture, zh-Hans pack reading Latin text). The 1x read silently dropped
+    /// "a" and "is"; the old per-word short-token rule then scored that lossy
+    /// read ABOVE the complete 2x read because "a" and "is" look "fragmented".
+    /// Fragmentation must be adjacent runs of short tokens, so the complete
+    /// read wins and an over-upscaled "Th e" split still loses.
+    /// </summary>
+    private static void OcrScorePrefersCompleteReadOverLossyShorterOne()
+    {
+        const string lossy1x = "The build failed because required dependency missing. Please check the log";
+        const string complete2x = "The build failed because a required dependency is missing. Please check the log";
+        const string split3x = "Th e build failed because a required dependency is missing. PIease check the log.";
+        True(WindowsOcrService.Score(complete2x) > WindowsOcrService.Score(lossy1x),
+            $"the complete 2x read must outrank the 1x read that dropped words: {WindowsOcrService.Score(complete2x)} vs {WindowsOcrService.Score(lossy1x)}");
+        True(WindowsOcrService.Score(complete2x) > WindowsOcrService.Score(split3x),
+            $"a split word (Th e) must lose to the complete read: {WindowsOcrService.Score(complete2x)} vs {WindowsOcrService.Score(split3x)}");
+
+        // 12 px code line: 1x and 3x are garbage, 2x is exact.
+        const string garbage1x = "var result await engineRecognizeAsync(software3itmap) 3 〔 匚 0";
+        const string exact2x = "var result = await engine.RecognizeAsync(softwareBitmap).AsTask(ct);";
+        const string garbage3x = "姹 r result = awa it engine.RecognizeAsync(sofüareBitmap).AsTask(ct);";
+        True(WindowsOcrService.Score(exact2x) > WindowsOcrService.Score(garbage1x), "the exact 2x code read must outrank the 1x garbage");
+        True(WindowsOcrService.Score(exact2x) > WindowsOcrService.Score(garbage3x), "the exact 2x code read must outrank the 3x garbage");
+
+        // Isolated short words are legitimate: no discount at all.
+        Equal((double)WindowsOcrService.GlyphCount("There is a bug in it"),
+            WindowsOcrService.Score("There is a bug in it"), "isolated 'is'/'a'/'in'/'it' are not fragmentation");
+        Equal(2, WindowsOcrService.CountWordsInShortRuns(["Th", "e", "build", "is", "a", "fine", "to", "be", "here", "ok"]),
+            "only the adjacent 'Th e' run counts; the other short words are ordinary English");
+        Equal(2, WindowsOcrService.CountWordsInShortRuns(["3", "〔", "匚", "0", "var", "result", "await", "engine", "x"]),
+            "lone CJK glyphs on a Latin-dominant line are a misread; digits and operators are not");
+        Equal(3, WindowsOcrService.CountWordsInShortRuns(["a", "b", "c", "d"]), "'b c d' is a run of unknown single letters");
+        Equal(3, WindowsOcrService.CountWordsInShortRuns(["a", "b", "c", "d"], latinDominant: true),
+            "whitelisted 'a' breaks the run; the 'b c d' run still counts on its own");
+        True(WindowsOcrService.CountWordsInShortRuns(["=", "+", "(", ")", "x"], latinDominant: true) == 0,
+            "operators and brackets never count as fragments");
+        Equal(0, WindowsOcrService.CountWordsInShortRuns(["我们", "是", "好", "朋友"], latinDominant: false),
+            "CJK prose with engine-inserted spaces is not fragmentation");
+        Equal(2, WindowsOcrService.CountWordsInShortRuns(["姹", "r", "result", "=", "awa", "it"], latinDominant: true),
+            "'姹 r' on a Latin line is the zh-Hans pack misreading Latin text");
+        // Whole-line scoring follows the same rules.
+        Equal((double)WindowsOcrService.GlyphCount("There is a bug in it"),
+            WindowsOcrService.Score("There is a bug in it"), "isolated 'is'/'a'/'in'/'it' are not fragmentation");
+        Equal((double)WindowsOcrService.GlyphCount("我们 是 好 的 朋友"),
+            WindowsOcrService.Score("我们 是 好 的 朋友"), "CJK prose scores full glyph count");
+
+        // The short-circuit: a clean upscaled read that beats 1x ends the pass.
+        True(WindowsOcrService.IsCleanRead(complete2x), "a complete clean read stops the upscale loop");
+        True(!WindowsOcrService.IsCleanRead(split3x), "'Th e' is not clean, so the loop would continue");
+        True(!WindowsOcrService.IsCleanRead(""), "empty is not a clean read");
+        True(WindowsOcrService.IsCleanRead(garbage1x) == false, "a run of misread CJK glyphs is not clean");
+        True(WindowsOcrService.IsCleanRead("var x = a + b;"), "operators and whitelisted words are clean code");
+    }
 }

@@ -73,6 +73,9 @@ internal static partial class Program
         Run("summary request identity segregates cache by target lang, engine, and version", SummaryRequestIdentitySegregation);
         Run("R03 route capability evaluates all five states accurately", RouteCapabilityEvaluatesAllFiveStates);
         Run("P05 execution kinds stay typed: CLI unsupported, never free fallback", ExecutionKindsStayTypedNeverFreeFallback);
+        Run("screenshot vision leg survives the free-engine text preference", ScreenshotVisionLegSurvivesFreeEnginePreference);
+        Run("unavailable screenshot route headline is honest about the gap", UnavailableScreenshotRouteHeadlineIsHonest);
+        Run("unavailable screenshot route copy names the mode and the missing piece", UnavailableRouteCopyNamesModeAndGap);
         Run("free engine provider round-trips and stays on Google when missing", FreeEngineProviderRoundTrip);
         Run("free engine whole request timeout budget covers long text", FreeEngineTimeoutBudget);
         Run("quick search speak hint follows recorded binding", QuickSearchSpeakHintFollowsRecordedBinding);
@@ -90,6 +93,7 @@ internal static partial class Program
         Run("OCR collapses engine-inserted spaces between CJK characters", OcrCjkSpaceCollapse);
         Run("OCR upscale candidates follow line height and engine limits", OcrScaleCandidates);
         Run("OCR dual-pass score prefers solid text over fragments", OcrScoreFunction);
+        Run("OCR score prefers the complete upscaled read over a lossy 1x read", OcrScorePrefersCompleteReadOverLossyShorterOne);
         Run("MyMemory shares script detection and refuses ambiguous text", MyMemoryScriptBoundaries);
         Run("OMP resolves official Bun package without executing shims", () => OmpBunDiscovery(root));
         Run("session store enforces max 5 sessions and LRU eviction", SessionStoreCapacityAndLru);
@@ -119,6 +123,10 @@ internal static partial class Program
         Run("R05 translation quality fixtures are complete and valid", TranslationQualityFixturesAreCompleteAndValid);
         Run("R07 safe diagnostics exporter strict whitelist and bait secrets redaction", SafeDiagnosticsExporterStrictWhitelistAndBaitSecretsRedaction);
         Run("R08 user data migration and recovery service package roundtrip and safety guards", UserDataBackupAndRecoverySafetyGuards);
+        Run("R08 backup v2 carries custom prompts and custom translation APIs and refuses silent drops", UserDataBackupV2CarriesPromptsAndCustomApis);
+        Run("R08 backup restore rejects engine config without applier", UserDataBackupRejectsMissingEngineConfigApplier);
+        Run("R08 backup restore reports history file lock failure and preserves memory-disk consistency", UserDataBackupReportsHistoryWriteLockFailureAndPreservesMemoryDiskConsistency);
+        Run("R08 backup restore rollback failure preserves and reports pre-restore backup", UserDataBackupRollbackFailurePreservesAndReportsPreRestoreBackup);
         Run("R09 summary lifecycle coordinator isolates requests and manages generation recency", SummaryLifecycleCoordinatorGenerationAndCancellation);
         Run("R11 distribution maturity specifications and packaging invariants", DistributionMaturityAndPackagingInvariants);
         await RunAsync("list connection test patches only a matching engine", ListConnectionTestPatchesMatchingEngineOnly);
@@ -126,6 +134,7 @@ internal static partial class Program
         await RunAsync("concurrent exports keep the original bytes", ConcurrentExportsKeepOriginalBytes);
         Run("failed export removes the partial file", FailedExportRemovesPartialFile);
         Run("library undo restores only the removed rows", LibraryUndoRestoresOnlyRemovedRows);
+        Run("library row summaries are computed once and stay one line", LibraryRowSummariesAreComputedOnce);
         Run("library undo is not offered when the write fails", LibraryUndoIsNotOfferedWhenWriteFails);
         Run("long history search records size and elapsed time", LongHistorySearchRecordsSizeAndElapsedTime);
         Run("first-show centres inside the cursor monitor, never unconditional primary", FirstShowCentresOnCursorMonitor);
@@ -140,6 +149,22 @@ internal static partial class Program
         Run("fixed-region: default hotkey Ctrl+Shift+G is Alt-free and conflict-free", FixedRegionDefaultHotkeyPolicyAndNoConflicts);
         Run("fixed-region: persistence round-trip, backup, legacy migration and normalization", () => FixedRegionPersistenceRoundTripAndBackwardCompat(root));
         Run("fixed-region: multi-monitor DPI zero-drift resolution, clamping, overlap and presets", FixedRegionResolverMultiMonitorClampAndOutOfBounds);
+        Run("comparison: settings normalize, dedup, cap at 4, round-trip and backup cleanly", () => ComparisonSettingsTests.ComparisonSettingsNormalizeAndRoundTrip(root));
+        Run("comparison: engine identity, disambiguation and missing refs resolve cleanly", () => ComparisonSettingsTests.ComparisonEngineIdentityAndOrdering(root));
+        await RunAsync("comparison: pre-registration cancellation retry cancels late native registration", ComparisonSettingsTests.ComparisonProgressAndPreRegistrationCancelAsync);
+        await RunAsync("engines adapter: custom API validation, stored-key test, offline block, and legacy credential cleanup", () => LibraryAndEnginesAdapterTests.SaveAndTestCustomApiValidatesAndClearsLegacyKeysAsync(root));
+        Run("engines adapter: comparison boundaries, dedup, cap, standby, and injected custom APIs", () => LibraryAndEnginesAdapterTests.SaveComparisonHandlesBoundariesDedupCapStandbyAndCustomApis(root));
+        await RunAsync("engines adapter: profile advanced/vision round-trip, draft LAN test, and managed model update", () => LibraryAndEnginesAdapterTests.SaveAndTestProfileRoundTripsAdvancedFieldsAndManagedModelAsync(root));
+        Run("library adapter: glossary CSV import handles empty, malformed, formula cells, and skip/overwrite duplicates", () => LibraryAndEnginesAdapterTests.ImportGlossaryCsvTextHandlesDuplicatesMalformedAndFormulas(root));
+        Run("compact UI: 27-brand icon mapping and custom API engines view routing", LibraryAndEnginesAdapterTests.BrandKeyMappingAndCustomApiEnginesViewRouting);
+        Run("perf: glossary store caches loads, bumps revisions, and invalidates on external change", () => PerformanceOptimizationTests.GlossaryStoreCacheAndRevision(root));
+        Run("perf: custom translation API store caches loads, bumps revisions, and invalidates on external change", () => PerformanceOptimizationTests.CustomTranslationApiCacheAndRevision(root));
+        await RunAsync("perf: OCR bitmap pool decodes once and caches scaled SoftwareBitmaps", PerformanceOptimizationTests.OcrBitmapPoolSingleDecodeAndScaleCacheAsync);
+        await RunAsync("perf: clipboard change signal wakes selection reader immediately", PerformanceOptimizationTests.ClipboardSignalWakesImmediatelyAsync);
+        Run("win32 & ffi: all P/Invoke entry points resolve without EntryPointNotFoundException", PerformanceOptimizationTests.AllManagedPInvokeEntryPointsResolveCleanly);
+        Run("perf & lifecycle: ThemeService idempotence and WebView2 auto-enable isolation policy", PerformanceOptimizationTests.ThemeIdempotenceAndWebUiAutoEnablePolicy);
+        Run("perf-pacing: wake measure args parsing and disabled WebView2 policy", WakeAndDictionaryPacingTests.WakeMeasureArgsAndDisabledWebView2Policy);
+        Run("perf-pacing: isolated 10k vocabulary and 1k glossary store/adapter pacing", () => WakeAndDictionaryPacingTests.IsolatedBigDictionaryStoreAndAdapterPacing(root));
 
         Console.WriteLine($"\nPopGlot pure tests: {_passed} passed, {_failed} failed, " +
                           $"{Interlocked.Read(ref refusedSends)} send attempts refused.");
@@ -811,8 +836,8 @@ internal static partial class Program
             "the selected public engine is persisted");
 
         ShellSettingsStore.Save(ShellSettings.Default, path);
-        Equal(FreeEngineProvider.Google, ShellSettingsStore.Load(path).FreeEngineProvider,
-            "the default choice is Google");
+        Equal(FreeEngineProvider.Auto, ShellSettingsStore.Load(path).FreeEngineProvider,
+            "the default choice is Auto");
     }
 
     private static async Task AlternateFreeEngineContactsMyMemory()
@@ -1070,11 +1095,21 @@ internal static partial class Program
         try
         {
             var settings = DemoSettings();
-            ShellSettingsStore.Save(ShellSettings.Default with { FreeEngineConsent = FreeEngineConsent.Allowed }, consentPath);
+            var allowedGoogle = ShellSettings.Default with
+            {
+                FreeEngineConsent = FreeEngineConsent.Allowed,
+                FreeEngineProvider = FreeEngineProvider.Google,
+            };
+            var deniedGoogle = ShellSettings.Default with
+            {
+                FreeEngineConsent = FreeEngineConsent.Denied,
+                FreeEngineProvider = FreeEngineProvider.Google,
+            };
+            ShellSettingsStore.Save(allowedGoogle, consentPath);
 
             // 1. An allowed send goes out.
             True(OutboundPolicy.AllowsFreeEngine(settings, out _, out var token), "Allowed consent must issue a token");
-            await FreeTranslateService.TranslateAsync("a4-first", "auto", "zh-CN", token!);
+            await FreeTranslateService.TranslateAsync("a4-first", "auto", "zh-CN", token!, provider: FreeEngineProvider.Google);
             Equal(1L, Interlocked.Read(ref sends), "the permitted send goes out");
 
             // 2. Every endpoint of the selected provider gets its attempt, and
@@ -1087,24 +1122,24 @@ internal static partial class Program
                 throw new HttpRequestException("synthetic network failure");
             };
             await ThrowsAsync<InvalidOperationException>(() =>
-                FreeTranslateService.TranslateAsync("a4-fail", "auto", "zh-CN", failing!));
+                FreeTranslateService.TranslateAsync("a4-fail", "auto", "zh-CN", failing!, provider: FreeEngineProvider.Google));
             FreeTranslateService.HttpSenderOverride = originalForFailure;
             FreeTranslateService.ResetTransportStateForTest();
             Equal(4L, Interlocked.Read(ref sends), "each fallback endpoint is one real send");
 
             // 3. An explicit denial after issuance refuses: zero sends.
             True(OutboundPolicy.AllowsFreeEngine(settings, out _, out var revoked), "a fresh token");
-            ShellSettingsStore.Save(ShellSettings.Default with { FreeEngineConsent = FreeEngineConsent.Denied }, consentPath);
+            ShellSettingsStore.Save(deniedGoogle, consentPath);
             await ThrowsAsync<InvalidOperationException>(() =>
-                FreeTranslateService.TranslateAsync("a4-denied", "auto", "zh-CN", revoked!));
+                FreeTranslateService.TranslateAsync("a4-denied", "auto", "zh-CN", revoked!, provider: FreeEngineProvider.Google));
             Equal(4L, Interlocked.Read(ref sends), "a denied token sends nothing");
 
             // 4. An offline flip refuses at the send boundary.
-            ShellSettingsStore.Save(ShellSettings.Default with { FreeEngineConsent = FreeEngineConsent.Allowed }, consentPath);
+            ShellSettingsStore.Save(allowedGoogle, consentPath);
             True(OutboundPolicy.AllowsFreeEngine(settings, out _, out var offline), "a fresh token");
             OutboundPolicy.LiveSettingsLoader = () => settings with { SafeDevMode = true };
             await ThrowsAsync<InvalidOperationException>(() =>
-                FreeTranslateService.TranslateAsync("a4-offline", "auto", "zh-CN", offline!));
+                FreeTranslateService.TranslateAsync("a4-offline", "auto", "zh-CN", offline!, provider: FreeEngineProvider.Google));
             OutboundPolicy.LiveSettingsLoader = null;
             Equal(4L, Interlocked.Read(ref sends), "an offline send goes nowhere");
 
@@ -1119,15 +1154,15 @@ internal static partial class Program
                     static _ => ("", "")),
             ];
             await ThrowsAsync<InvalidOperationException>(() =>
-                FreeTranslateService.TranslateAsync("a4-build", "auto", "zh-CN", construction!));
+                FreeTranslateService.TranslateAsync("a4-build", "auto", "zh-CN", construction!, provider: FreeEngineProvider.Google));
             FreeTranslateService.EndpointsOverride = null;
             Equal(4L, Interlocked.Read(ref sends), "a construction failure never reaches transport");
-            await FreeTranslateService.TranslateAsync("a4-build-recovered", "auto", "zh-CN", construction!);
+            await FreeTranslateService.TranslateAsync("a4-build-recovered", "auto", "zh-CN", construction!, provider: FreeEngineProvider.Google);
             Equal(5L, Interlocked.Read(ref sends), "the recovered send goes out");
 
             // 6. A cache hit: no send.
             True(OutboundPolicy.AllowsFreeEngine(settings, out _, out var cached), "a fresh token");
-            await FreeTranslateService.TranslateAsync("a4-first", "auto", "zh-CN", cached!);
+            await FreeTranslateService.TranslateAsync("a4-first", "auto", "zh-CN", cached!, provider: FreeEngineProvider.Google);
             Equal(5L, Interlocked.Read(ref sends), "a cache hit sends nothing");
 
             // 7. MyMemory's documented 500-byte q budget is enforced locally.
@@ -1142,15 +1177,14 @@ internal static partial class Program
             Equal(5L, Interlocked.Read(ref sends), "MyMemory byte overflow sends nothing");
 
             // 8. A revocation between fallback endpoints stops the rest.
-            ShellSettingsStore.Save(ShellSettings.Default with { FreeEngineConsent = FreeEngineConsent.Allowed }, consentPath);
+            ShellSettingsStore.Save(allowedGoogle, consentPath);
             True(OutboundPolicy.AllowsFreeEngine(settings, out _, out var fallback), "Allowed consent must issue");
             FreeTranslateService.HttpSenderOverride = (_, _) =>
             {
                 var sent = Interlocked.Increment(ref sends);
                 if (sent == 6)
                 {
-                    ShellSettingsStore.Save(
-                        ShellSettings.Default with { FreeEngineConsent = FreeEngineConsent.Denied }, consentPath);
+                    ShellSettingsStore.Save(deniedGoogle, consentPath);
                 }
                 return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.InternalServerError)
                 {
@@ -1158,7 +1192,7 @@ internal static partial class Program
                 });
             };
             await ThrowsAsync<InvalidOperationException>(() =>
-                FreeTranslateService.TranslateAsync("a4-fallback", "auto", "zh-CN", fallback!));
+                FreeTranslateService.TranslateAsync("a4-fallback", "auto", "zh-CN", fallback!, provider: FreeEngineProvider.Google));
             Equal(6L, Interlocked.Read(ref sends), "the fallback loop stops after the first send");
 
             // 9. With the consent revoked, no new authorization exists at all.
@@ -1167,7 +1201,7 @@ internal static partial class Program
             True(finalAuth is null, "a refused decision must never issue an authorization");
             True(finalDenial is not null, "the refusal must explain itself");
             await ThrowsAsync<InvalidOperationException>(() =>
-                FreeTranslateService.TranslateAsync("a4-no-auth", "auto", "zh-CN", null!));
+                FreeTranslateService.TranslateAsync("a4-no-auth", "auto", "zh-CN", null!, provider: FreeEngineProvider.Google));
             Equal(6L, Interlocked.Read(ref sends), "an unauthorized send goes nowhere");
         }
         finally
@@ -1227,7 +1261,7 @@ internal static partial class Program
     private static void FreeEndpointCatalogRevealsAtRuntimeOnly()
     {
         var urls = FreeEndpointCatalog.AllUrls;
-        Equal(8, urls.Length, "eight built-in endpoints must be catalogued");
+        Equal(7, urls.Length, "seven built-in endpoints must be catalogued");
         var expectedHosts = new[]
         {
             "translate.google.com",
@@ -1236,7 +1270,7 @@ internal static partial class Program
             "clients5.google.com",
             "api.mymemory.translated.net",
             "dict.youdao.com",
-            "cn.bing.com",
+            "edge.microsoft.com",
         };
         foreach (var url in urls)
         {
@@ -1308,11 +1342,16 @@ internal static partial class Program
             Equal(budget, FreeTranslateService.QuotaRemaining, "a fresh hour starts with the full budget");
 
             var settings = DemoSettings();
-            OutboundPolicy.SettingsLoader = () => ShellSettings.Default with { FreeEngineConsent = FreeEngineConsent.Allowed };
+            OutboundPolicy.SettingsLoader = () => ShellSettings.Default with
+            {
+                FreeEngineConsent = FreeEngineConsent.Allowed,
+                FreeEngineProvider = FreeEngineProvider.Google,
+            };
             True(OutboundPolicy.AllowsFreeEngine(settings, out _, out var auth), "the budget test runs authorized");
             for (var index = 0; index < budget; index++)
             {
-                await FreeTranslateService.TranslateAsync($"quota-{index}", "auto", "zh-CN", auth!);
+                await FreeTranslateService.TranslateAsync(
+                    $"quota-{index}", "auto", "zh-CN", auth!, provider: FreeEngineProvider.Google);
             }
             Equal((long)budget, Interlocked.Read(ref sends), "every in-budget request goes out");
             Equal(0, FreeTranslateService.QuotaRemaining, "the budget is exhausted");
@@ -1320,7 +1359,8 @@ internal static partial class Program
             FreeTranslateException? overBudget = null;
             try
             {
-                await FreeTranslateService.TranslateAsync("quota-over", "auto", "zh-CN", auth!);
+                await FreeTranslateService.TranslateAsync(
+                    "quota-over", "auto", "zh-CN", auth!, provider: FreeEngineProvider.Google);
             }
             catch (FreeTranslateException exception)
             {
@@ -1351,15 +1391,28 @@ internal static partial class Program
         True(UpdateService.IsNewer("0.2.0", "0.1.9"), "a minor bump beats any patch");
         True(!UpdateService.IsNewer("0.1.34", "0.1.35"), "an older release is never newer");
         True(!UpdateService.IsNewer("0.1.35", "0.1.35"), "the same version is never newer");
+        True(!UpdateService.IsNewer("1.bad.0", "0.1.44"), "unparseable version segments must return false conservatively");
 
         var originalGetter = UpdateService.HttpGetOverride;
+        var originalLiveLoader = OutboundPolicy.LiveSettingsLoader;
         try
         {
-            UpdateService.HttpGetOverride = (_, _) => Task.FromResult<string?>( """
-                {"tag_name":"v9.9.9","html_url":"https://example.invalid/release",
-                 "assets":[{"name":"PopGlot-v9.9.9-win-x64.zip"},
-                           {"name":"PopGlot-v9.9.9-win-x64-setup.exe"}]}
-                """);
+            var calls = 0;
+            UpdateService.HttpGetOverride = (_, _) =>
+            {
+                calls++;
+                return Task.FromResult<string?>( """
+                    {"tag_name":"v9.9.9","html_url":"https://example.invalid/release",
+                     "assets":[{"name":"PopGlot-v9.9.9-win-x64.zip"},
+                               {"name":"PopGlot-v9.9.9-win-x64-setup.exe"}]}
+                    """);
+            };
+            OutboundPolicy.LiveSettingsLoader = () => DemoSettings() with { SafeDevMode = true, NetworkEnabled = true };
+            var safeBlocked = await UpdateService.CheckAsync();
+            True(!safeBlocked.Ok && safeBlocked.UpToDate && calls == 0,
+                "SafeDevMode must block UpdateService before any HTTP call");
+
+            OutboundPolicy.LiveSettingsLoader = null;
             var newer = await UpdateService.CheckAsync();
             True(newer.Ok, "a readable release payload is a successful check");
             True(!newer.UpToDate, "a newer tag must be reported");
@@ -1381,6 +1434,7 @@ internal static partial class Program
         finally
         {
             UpdateService.HttpGetOverride = originalGetter;
+            OutboundPolicy.LiveSettingsLoader = originalLiveLoader;
         }
     }
 
@@ -2390,8 +2444,8 @@ internal static string FindProjectRoot()
                 ShellSettings.Default with { Theme = ThemePreference.Dark },
                 new CoreProductConfig { SchemaVersion = 6 });
 
-            Equal(1, package.SchemaVersion, "SchemaVersion must be 1");
-            Equal("0.1.10", package.AppVersion, "AppVersion must match 0.1.10");
+            Equal(UserDataBackupService.CurrentSchemaVersion, package.SchemaVersion, "SchemaVersion must be the current schema");
+            Equal(UserDataBackupService.CurrentAppVersion, package.AppVersion, "AppVersion must be the running build, not a hardcoded release");
             True(package.History is not null && package.History.Count == 1, "Package must contain 1 history entry");
             True(package.Vocabulary is not null && package.Vocabulary.Count == 1, "Package must contain 1 vocabulary word");
             True(package.ShellSettings is not null && package.ShellSettings.Theme == ThemePreference.Dark, "ShellSettings must roundtrip theme");
@@ -2485,6 +2539,17 @@ internal static string FindProjectRoot()
         True(releaseYml.Contains("--self-contained true"), "release.yml must enforce --self-contained true");
         True(releaseYml.Contains("PopGlot.Windows.csproj") && releaseYml.Contains("Cargo.toml") && releaseYml.Contains("CHANGELOG.md"),
             "release.yml must validate 4-way consistency across manifests");
+        True(!releaseYml.Contains("Copy-Item 'target\\release\\popglot_ffi.dll'"),
+            "release.yml must not mask missing popglot_ffi.dll with a fallback Copy-Item");
+
+        // 5. .github/workflows/ci.yml cleans publish output, asserts popglot_ffi.dll without fallback, and runs packaged smoke check
+        var ciYmlPath = Path.Combine(projectRoot, ".github", "workflows", "ci.yml");
+        True(File.Exists(ciYmlPath), ".github/workflows/ci.yml must exist");
+        var ciYml = File.ReadAllText(ciYmlPath);
+        True(!ciYml.Contains("Copy-Item 'target\\release\\popglot_ffi.dll'"),
+            "ci.yml must not mask missing popglot_ffi.dll with a fallback Copy-Item");
+        True(ciYml.Contains("verify-packaged-build.ps1"),
+            "ci.yml must execute packaged build smoke verification from the publish directory");
     }
 
     private static async Task ListConnectionTestPatchesMatchingEngineOnly()
@@ -2934,6 +2999,175 @@ internal static string FindProjectRoot()
         finally
         {
             try { Directory.Delete(directory, recursive: true); } catch { }
+        }
+    }
+
+    private static TException CaptureThrows<TException>(Action action) where TException : Exception
+    {
+        try
+        {
+            action();
+        }
+        catch (TException ex)
+        {
+            return ex;
+        }
+        throw new InvalidOperationException($"Expected {typeof(TException).Name} was not thrown.");
+    }
+
+    private static void UserDataBackupRejectsMissingEngineConfigApplier()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"popglot-r08-applier-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var history = new HistoryStore(Path.Combine(tempDir, "hist.json"));
+            var vocab = new VocabularyStore(Path.Combine(tempDir, "vocab.json"));
+            history.TryAdd(HistoryRow("keep", "old-source"), enabled: true);
+            history.Flush();
+
+            var profile = ProviderProfile.CreateOpenAi();
+            profile.TextModel = "gpt-4o-mini";
+            var package = UserDataBackupService.CreateBackup(
+                history,
+                vocab,
+                null,
+                new CoreProductConfig
+                {
+                    ActiveProfileId = profile.Id,
+                    Profiles = [profile],
+                });
+
+            var emptyHistory = new HistoryStore(Path.Combine(tempDir, "target-hist.json"));
+            var emptyVocab = new VocabularyStore(Path.Combine(tempDir, "target-vocab.json"));
+            var ex = CaptureThrows<InvalidOperationException>(() =>
+                UserDataBackupService.RestoreBackup(package, emptyHistory, emptyVocab));
+            True(ex.Message.Contains("引擎配置"), "error must state engine configuration cannot be applied");
+            Equal(0, emptyHistory.Load().Count, "history must remain untouched when engine applier is missing");
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    private static void UserDataBackupReportsHistoryWriteLockFailureAndPreservesMemoryDiskConsistency()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"popglot-r08-histlock-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        var histPath = Path.Combine(tempDir, "hist.json");
+        var vocabPath = Path.Combine(tempDir, "vocab.json");
+        try
+        {
+            var history = new HistoryStore(histPath);
+            var vocab = new VocabularyStore(vocabPath);
+            history.TryAdd(HistoryRow("old-1", "original-history-source"), enabled: true);
+            history.Flush();
+
+            var backupPkg = new UserDataBackupPackage(
+                UserDataBackupService.CurrentSchemaVersion,
+                UserDataBackupService.CurrentAppVersion,
+                DateTimeOffset.UtcNow,
+                [HistoryRow("new-1", "new-backup-source")],
+                [],
+                null,
+                null);
+
+            using (var lockStream = new FileStream(histPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                var ex = CaptureThrows<InvalidOperationException>(() =>
+                    UserDataBackupService.RestoreBackup(backupPkg, history, vocab));
+                True(ex.Message.Contains("历史记录"), "error must report history write failure");
+            }
+
+            // In-memory store and restarted disk store must both retain the original entry
+            var memEntries = history.Load();
+            Equal(1, memEntries.Count, "in-memory history must remain original entry after write failure");
+            Equal("original-history-source", memEntries[0].Source, "in-memory history content must match original");
+
+            var restartedHistory = new HistoryStore(histPath);
+            var diskEntries = restartedHistory.Load();
+            Equal(1, diskEntries.Count, "on-disk history after restart must remain original entry");
+            Equal("original-history-source", diskEntries[0].Source, "on-disk history content must match in-memory state");
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    private static void UserDataBackupRollbackFailurePreservesAndReportsPreRestoreBackup()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"popglot-r08-rollback-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        var histPath = Path.Combine(tempDir, "hist.json");
+        var vocabPath = Path.Combine(tempDir, "vocab.json");
+        try
+        {
+            var history = new HistoryStore(histPath);
+            var vocab = new VocabularyStore(vocabPath);
+            history.TryAdd(HistoryRow("old-h", "old-history-entry"), enabled: true);
+            vocab.ToggleStar("old-word", "旧释义");
+            history.Flush();
+            vocab.Flush();
+
+            var newPkg = new UserDataBackupPackage(
+                UserDataBackupService.CurrentSchemaVersion,
+                UserDataBackupService.CurrentAppVersion,
+                DateTimeOffset.UtcNow,
+                [HistoryRow("new-h", "new-history-entry")],
+                [new VocabularyWord(Guid.NewGuid(), DateTimeOffset.UtcNow, "new-word", "新释义", "", "", "en", "zh-CN", [])],
+                ShellSettings.Default,
+                null);
+
+            // Case A: Second store write fails (vocab locked for replacement) -> first store rolls back cleanly and pre-backups are removed
+            using (var vocabLock = new FileStream(vocabPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                var exA = CaptureThrows<InvalidOperationException>(() =>
+                    UserDataBackupService.RestoreBackup(newPkg, history, vocab));
+                True(exA.Message.Contains("原数据已保留未被覆盖"),
+                    "when rollback succeeds, message must accurately confirm original data was preserved");
+            }
+            Equal("old-history-entry", history.Load()[0].Source, "Case A: history rolled back in memory");
+            Equal("old-history-entry", new HistoryStore(histPath).Load()[0].Source, "Case A: history rolled back on disk");
+            Equal(0, Directory.GetFiles(tempDir, "*.pre-restore-*.bak").Length,
+                "Case A: pre-restore backups must be cleaned up after confirmed rollback");
+
+            // Case B: History + Vocab are overwritten, then later step fails AND locks history.json so history rollback ALSO fails
+            FileStream? historyRollbackLock = null;
+            try
+            {
+                var exB = CaptureThrows<InvalidOperationException>(() =>
+                    UserDataBackupService.RestoreBackup(
+                        newPkg,
+                        history,
+                        vocab,
+                        applySettings: _ =>
+                        {
+                            historyRollbackLock = new FileStream(histPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+                            throw new IOException("injected late failure");
+                        }));
+                True(!exB.Message.Contains("原数据已保留未被覆盖"),
+                    "when rollback fails, error must NOT falsely claim original data was preserved");
+                True(exB.Message.Contains(".pre-restore-"),
+                    "when rollback fails, error must surface the preserved pre-restore backup path");
+            }
+            finally
+            {
+                historyRollbackLock?.Dispose();
+            }
+
+            var preservedBaks = Directory.GetFiles(tempDir, "hist.json.pre-restore-*.bak");
+            Equal(1, preservedBaks.Length, "history pre-restore backup must be preserved when history rollback fails");
+            var preservedHistory = new HistoryStore(preservedBaks[0]).Load();
+            Equal(1, preservedHistory.Count, "preserved backup must be valid and readable");
+            Equal("old-history-entry", preservedHistory[0].Source, "preserved backup must contain original history");
+            Equal(0, Directory.GetFiles(tempDir, "vocab.json.pre-restore-*.bak").Length,
+                "confirmed-rolled-back vocab pre-restore backup may be cleaned up");
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
         }
     }
 

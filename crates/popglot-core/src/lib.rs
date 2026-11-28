@@ -48,6 +48,55 @@ use provider::{
 const SETTINGS_FILE: &str = "provider-settings.json";
 const MAX_SOURCE_BYTES: usize = 256 * 1024;
 static REQUEST_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+static TEMP_FILE_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+
+pub(crate) fn write_atomic_with_backup(
+    path: &Path,
+    backup_path: Option<&Path>,
+    bytes: &[u8],
+) -> std::io::Result<()> {
+    let seq = TEMP_FILE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("popglot");
+    let temp_path = path.with_file_name(format!("{file_name}.tmp.{pid}.{seq}"));
+
+    let write_result = (|| -> std::io::Result<()> {
+        let mut file = File::create(&temp_path)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+
+        if let Some(bak) = backup_path
+            && path.exists()
+        {
+            let _ = fs::copy(path, bak);
+        }
+
+        let mut last_err = None;
+        for attempt in 0..3_u64 {
+            match fs::rename(&temp_path, path) {
+                Ok(()) => return Ok(()),
+                Err(err)
+                    if err.kind() == std::io::ErrorKind::PermissionDenied
+                        || matches!(err.raw_os_error(), Some(5 | 32)) =>
+                {
+                    last_err = Some(err);
+                    std::thread::sleep(std::time::Duration::from_millis(20 * (attempt + 1)));
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        Err(last_err.unwrap_or_else(|| std::io::Error::other("atomic replace failed")))
+    })();
+
+    if write_result.is_err() {
+        let _ = fs::remove_file(&temp_path);
+    }
+    write_result
+}
 
 #[derive(Debug)]
 pub struct AppCore {
@@ -163,6 +212,30 @@ impl AppCore {
         &self.provider_client
     }
 
+    /// Returns a provider client matching `settings.vision_provider` when a
+    /// dedicated vision endpoint overrides TLS or proxy settings; otherwise
+    /// clones the shared text client.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProviderError`] if constructing a dedicated vision client fails.
+    pub fn vision_provider_client(&self) -> Result<ProviderClient, ProviderError> {
+        let Some(vision) = &self.settings.vision_provider else {
+            return Ok(self.provider_client.clone());
+        };
+        let vision_settings = self.settings.with_vision_provider(vision);
+        let text_effective = Self::resolve_effective_proxy(&self.settings, &self.proxy_config)
+            .unwrap_or_else(|_| NetworkProxyConfig::direct());
+        let vision_effective = Self::resolve_effective_proxy(&vision_settings, &self.proxy_config)?;
+        if vision_settings.allow_insecure_tls != self.settings.allow_insecure_tls
+            || vision_effective != text_effective
+        {
+            ProviderClient::new_with_proxy(Self::limits_for(&vision_settings), &vision_effective)
+        } else {
+            Ok(self.provider_client.clone())
+        }
+    }
+
     /// Updates the core's network proxy configuration and rebuilds the active
     /// HTTP client so changes take effect immediately without restarting.
     ///
@@ -236,20 +309,8 @@ impl AppCore {
             )?)
         };
 
-        let temp_path = self.settings_path.with_extension("tmp");
         let bak_path = self.settings_path.with_extension("bak");
-
-        {
-            // Flush to disk before the rename: a crash between write and
-            // replace must never leave a truncated temp file as the "new" copy.
-            let mut file = File::create(&temp_path)?;
-            file.write_all(json.as_bytes())?;
-            file.sync_all()?;
-        }
-        if self.settings_path.exists() {
-            let _ = fs::copy(&self.settings_path, &bak_path);
-        }
-        fs::rename(&temp_path, &self.settings_path)?;
+        write_atomic_with_backup(&self.settings_path, Some(&bak_path), json.as_bytes())?;
 
         if let Some(provider_client) = next_provider_client {
             self.provider_client = provider_client;
@@ -836,9 +897,10 @@ impl AppCore {
             "translation-{}",
             REQUEST_SEQUENCE.fetch_add(1, Ordering::Relaxed)
         );
+        let active_client = self.vision_provider_client()?;
         Self::execute_translate_vision_snapshot(
             &self.settings,
-            &self.provider_client,
+            &active_client,
             api_key,
             // No separate vision key on the legacy in-core path: without a
             // dedicated vision provider the text key authenticates both.

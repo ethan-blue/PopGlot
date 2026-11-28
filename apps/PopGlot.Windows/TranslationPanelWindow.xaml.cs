@@ -43,7 +43,7 @@ internal static class TranslationSessionStateText
 /// </summary>
 public partial class TranslationPanelWindow : Window
 {
-    private readonly Rect _anchorPixels;
+    private Rect _anchorPixels;
     private readonly VocabularyStore? _vocabulary;
     private readonly Func<ShellSettings> _shellSettings;
     private readonly Action<string?>? _openSettings;
@@ -63,14 +63,19 @@ public partial class TranslationPanelWindow : Window
     // Same contract for the copy-success feedback on both copy icons.
     private readonly System.Windows.Data.Binding? _sourceCopyIconFillBinding;
     private readonly System.Windows.Data.Binding? _resultCopyIconFillBinding;
+    private readonly System.Windows.Data.Binding? _summaryCopyIconFillBinding;
+    private readonly System.Windows.Data.Binding? _summarySpeakIconFillBinding;
 
     private CancellationTokenSource? _operation;
     // T9.21：程序化写入原文（划词/截图/取字/会话恢复）不是用户编辑，
     // 不得触发「改原文即取消」；用户键入编辑则取消在途请求并围栏 epoch。
     private bool _sourceWriteSuspended;
+    private bool _sourceExpanded;
+    private bool _suppressSourceToggle;
     private int _languageSavesPending;
     private readonly SummaryLifecycleCoordinator _summaryLifecycle = new();
     private bool _holdingSummary;
+    private bool _summaryDrawerExpanded;
     private long _summaryViewGeneration;
     private string _summaryStreamText = string.Empty;
     private bool _summaryComplete;
@@ -80,6 +85,9 @@ public partial class TranslationPanelWindow : Window
     private TranslationSession? _translationSession;
     private Func<CancellationToken, long, Task>? _retry;
     private byte[]? _screenshot;
+    private bool _userEditedRecognizedSource;
+    private bool _isLocalOcrSession;
+    private bool _ocrEnglishTipDismissed;
     private string _translation = string.Empty;
     private string? _translationSource;
     private readonly ReadingModeState _reading = new();
@@ -98,8 +106,11 @@ public partial class TranslationPanelWindow : Window
     internal Action? RouteChanged { get; set; }
     internal Action? RecaptureFixedRegionRequested { get; set; }
     internal Action? ReselectFixedRegionRequested { get; set; }
+    internal Action<string, string?, string?, IReadOnlyList<ComparisonSlotTransferItem>>? OpenComparisonInMainRequested { get; init; }
+    internal Func<string, Task<bool>>? ReplaceInSourceWindowRequested { get; set; }
     internal bool IsFixedRegionSession => _isFixedRegionSession;
     internal bool IsReadyForKeyboard => _readyForKeyboard;
+    internal bool IsClosing => _closing;
     private bool _closing;
     private string _sessionId = Guid.NewGuid().ToString("N");
     private int _openDropDowns;
@@ -130,6 +141,7 @@ public partial class TranslationPanelWindow : Window
         _coordinator = coordinator ?? new TranslationCoordinator(history, vocabulary);
 
         InitializeComponent();
+        ApplyCompactThemeTokens();
         InterfaceKeys.RefreshHints(this);
         RefreshPinTooltip();
         Ui.AttachCompositionTracker(SourceInputBox);
@@ -137,6 +149,8 @@ public partial class TranslationPanelWindow : Window
         _resultSpeakIconFillBinding = ResultSpeakIcon.GetBindingExpression(System.Windows.Shapes.Shape.FillProperty)?.ParentBinding;
         _sourceCopyIconFillBinding = SourceCopyIcon.GetBindingExpression(System.Windows.Shapes.Shape.FillProperty)?.ParentBinding;
         _resultCopyIconFillBinding = ResultCopyIcon.GetBindingExpression(System.Windows.Shapes.Shape.FillProperty)?.ParentBinding;
+        _summaryCopyIconFillBinding = SummaryCopyIcon.GetBindingExpression(System.Windows.Shapes.Shape.FillProperty)?.ParentBinding;
+        _summarySpeakIconFillBinding = SummarySpeakIcon.GetBindingExpression(System.Windows.Shapes.Shape.FillProperty)?.ParentBinding;
 
         SourceLangCombo.ItemsSource = LanguageCatalog.Sources;
         TargetLangCombo.ItemsSource = LanguageCatalog.Targets;
@@ -158,11 +172,22 @@ public partial class TranslationPanelWindow : Window
         {
             if (Dispatcher.CheckAccess())
             {
+                ApplyCompactThemeTokens();
                 ThemeService.ApplyWindowChrome(this);
+                RefreshSingleEngineBrandVisual();
+                RefreshComparisonCardThemes();
+                OnWebUiThemeChanged();
             }
             else
             {
-                _ = Dispatcher.BeginInvoke(() => ThemeService.ApplyWindowChrome(this));
+                _ = Dispatcher.BeginInvoke(() =>
+                {
+                    ApplyCompactThemeTokens();
+                    ThemeService.ApplyWindowChrome(this);
+                    RefreshSingleEngineBrandVisual();
+                    RefreshComparisonCardThemes();
+                    OnWebUiThemeChanged();
+                });
             }
         };
         ThemeService.ApplyWindowChrome(this);
@@ -186,8 +211,78 @@ public partial class TranslationPanelWindow : Window
         };
 
         RenderIdle();
+        SetSourceExpanded(false);
+        UpdateSourcePreviewText();
         RefreshStyleSelector();
         RefreshSummaryCapability();
+    }
+
+    /// <summary>
+    /// Resets per-session presentation and repositions the live window (and its
+    /// warm WebView2 surface) near <paramref name="anchorPixels"/> so subsequent
+    /// selection/screenshot popups avoid tearing down and recreating WebView2.
+    /// </summary>
+    internal void PrepareForReuse(Rect anchorPixels, Func<string, Task<bool>>? replaceInSourceWindow)
+    {
+        CancelOperation();
+        CancelSummary();
+        ClearComparisonState();
+
+        _anchorPixels = anchorPixels;
+        ReplaceInSourceWindowRequested = replaceInSourceWindow;
+        _sessionId = Guid.NewGuid().ToString("N");
+        _sourceKind = "划词";
+        _userMoved = false;
+        _lockedTopLeftPixels = null;
+        _readyForKeyboard = false;
+        _isFixedRegionSession = false;
+        _screenshot = null;
+        _userEditedRecognizedSource = false;
+        _isLocalOcrSession = false;
+        _ocrEnglishTipDismissed = false;
+        _translation = string.Empty;
+        _translationSource = null;
+        _translationNote = string.Empty;
+        _translationBadge = string.Empty;
+        _translationRoute = string.Empty;
+        _translationStatus = string.Empty;
+        _translationSession = null;
+        _retry = null;
+        _pendingStyleNotice = null;
+        _operationTrace = null;
+        _lastStreamRenderTicks = 0;
+        _singleCardCopiedFeedback = false;
+        _copiedComparisonCardIndex = null;
+        _webUiEditedTranslations.Clear();
+        _selectionReadInFlight = false;
+        _holdingSummary = false;
+        _summaryDrawerExpanded = false;
+        _summaryStreamText = string.Empty;
+        _summaryComplete = false;
+        _reading.CaptureTranslation(string.Empty, string.Empty);
+
+        PinToggle.IsChecked = false;
+        RefreshPinTooltip();
+        SetSourceKindLabel(null);
+        FixedRegionBar.Visibility = Visibility.Collapsed;
+        OcrEnglishNoticeBar.Visibility = Visibility.Collapsed;
+        ExplanationBox.Visibility = Visibility.Collapsed;
+        WarningBox.Visibility = Visibility.Collapsed;
+        TermsList.Visibility = Visibility.Collapsed;
+        PhoneticText.Visibility = Visibility.Collapsed;
+        SummaryDrawer.Visibility = Visibility.Collapsed;
+        ErrorSettingsButton.Visibility = Visibility.Collapsed;
+
+        WriteSourceText(string.Empty);
+        SetSourceExpanded(false);
+        UpdateSourcePreviewText();
+        RefreshRouteSelection();
+        RefreshStyleSelector();
+        RefreshSummaryCapability();
+
+        Height = MinHeight;
+        PositionNearAnchor();
+        RenderIdle();
     }
 
 
@@ -204,7 +299,7 @@ public partial class TranslationPanelWindow : Window
         var length = source?.Trim().Length ?? 0;
         var nextHeight = length switch
         {
-            <= 80 => 440,
+            <= 80 => (int)MinHeight,
             <= 420 => 480,
             <= 900 => 560,
             _ => 640,
@@ -226,12 +321,57 @@ public partial class TranslationPanelWindow : Window
 
     // Reserve the majority of the reading surface for the translation. Fixed
     // source/explanation caps previously consumed almost all of a small panel.
+    // The explanation is part of the result (语义解释 / 可能原因 / 建议动作): its
+    // old ceiling of 72 px squeezed those into two lines behind a nested
+    // scrollbar, so it now takes three quarters of the spare height (32–260 px) while the
+    // translation row keeps the remaining `*` share.
     private void UpdateReadingBudget()
     {
         var height = ActualHeight > 0 ? ActualHeight : Height;
         var spare = Math.Max(0, height - 380);
-        SourceInputBox.MaxHeight = Math.Clamp(48 + spare * 0.20, 48, 112);
-        ExplanationScrollViewer.MaxHeight = Math.Clamp(32 + spare * 0.20, 32, 72);
+        var sourceMax = _isLocalOcrSession
+            ? Math.Clamp(64 + spare * 0.22, 64, 128)
+            : Math.Clamp(52 + spare * 0.20, 52, 112);
+        SourceInputBox.MaxHeight = sourceMax;
+        ExplanationScrollViewer.MaxHeight = Math.Clamp(32 + spare * 0.35, 32, 160);
+
+        if (_comparisonActive)
+        {
+            ResultTextRow.Height = new GridLength(1, GridUnitType.Star);
+            ResultTextRow.MaxHeight = double.PositiveInfinity;
+            BottomSpacerRow.Height = new GridLength(0);
+            TextLayerGrid.MaxHeight = double.PositiveInfinity;
+            TranslationTextBox.MaxHeight = double.PositiveInfinity;
+            TranslationRichBox.MaxHeight = double.PositiveInfinity;
+            SummaryDrawerScroll.MaxHeight = Math.Clamp(88 + spare * 0.25, 88, 150);
+            return;
+        }
+
+        ResultTextRow.Height = GridLength.Auto;
+        BottomSpacerRow.Height = new GridLength(1, GridUnitType.Star);
+        var sourceEditorReserve = SourceEditorPanel.Visibility == Visibility.Visible
+            ? sourceMax + 40d
+            : 0d;
+        var extraSourceBars =
+            (FixedRegionBar.Visibility == Visibility.Visible ? 32d : 0d) +
+            (OcrEnglishNoticeBar.Visibility == Visibility.Visible ? 30d : 0d) +
+            (PhoneticText.Visibility == Visibility.Visible ? 20d : 0d);
+        var explanationReserve =
+            ExplanationBox.Visibility == Visibility.Visible ||
+            WarningBox.Visibility == Visibility.Visible ||
+            TermsList.Visibility == Visibility.Visible
+                ? ExplanationScrollViewer.MaxHeight + 6d
+                : 0d;
+        var summaryMax = Math.Clamp(88 + spare * 0.25, 88, 150);
+        SummaryDrawerScroll.MaxHeight = summaryMax;
+        var summaryReserve = SummaryDrawer.Visibility == Visibility.Visible
+            ? summaryMax + 34d
+            : 0d;
+        var textMax = Math.Max(100d, height - 152d - sourceEditorReserve - extraSourceBars - explanationReserve - summaryReserve);
+        ResultTextRow.MaxHeight = textMax;
+        TextLayerGrid.MaxHeight = textMax;
+        TranslationTextBox.MaxHeight = textMax;
+        TranslationRichBox.MaxHeight = textMax;
     }
 
     private void OnTtsSpeakingStateChanged(object? sender, bool isSpeaking)
@@ -244,6 +384,7 @@ public partial class TranslationPanelWindow : Window
                 // when the theme flips while speech is running.
                 SourceSpeakIcon.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "AccentBrush");
                 ResultSpeakIcon.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "AccentBrush");
+                SummarySpeakIcon.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "AccentBrush");
             }
             else
             {
@@ -258,13 +399,20 @@ public partial class TranslationPanelWindow : Window
                 {
                     ResultSpeakIcon.SetBinding(System.Windows.Shapes.Shape.FillProperty, _resultSpeakIconFillBinding);
                 }
+                if (_summarySpeakIconFillBinding is not null)
+                {
+                    SummarySpeakIcon.SetBinding(System.Windows.Shapes.Shape.FillProperty, _summarySpeakIconFillBinding);
+                }
             }
             SourceSpeakBtn.ToolTip = isSpeaking ? "停止朗读" : "朗读原文";
             ResultSpeakBtn.ToolTip = $"{(isSpeaking ? "停止朗读" : "朗读译文")} ({InterfaceKeys.SpeakHotkey.DisplayName})";
+            SummarySpeakBtn.ToolTip = isSpeaking ? "停止朗读" : "朗读要点";
             // The accessibility name follows the ToolTip so screen readers
             // announce the action the click will actually perform right now.
             System.Windows.Automation.AutomationProperties.SetName(SourceSpeakBtn, (string)SourceSpeakBtn.ToolTip);
             System.Windows.Automation.AutomationProperties.SetName(ResultSpeakBtn, isSpeaking ? "停止朗读" : "朗读译文");
+            System.Windows.Automation.AutomationProperties.SetName(SummarySpeakBtn, isSpeaking ? "停止朗读" : "朗读要点");
+            PushWebUiSnapshot();
         });
     }
 
@@ -287,6 +435,15 @@ public partial class TranslationPanelWindow : Window
 
     private void SetSourceKindLabel(string? text)
     {
+        if (HeaderModeTag is not null)
+        {
+            HeaderModeTag.Text = _sourceKind switch
+            {
+                "取字" => "OCR",
+                var s when !string.IsNullOrWhiteSpace(s) => s,
+                _ => "划词",
+            };
+        }
         if (string.IsNullOrWhiteSpace(text))
         {
             SourceKindLabel.Text = string.Empty;
@@ -295,6 +452,98 @@ public partial class TranslationPanelWindow : Window
         }
         SourceKindLabel.Text = text;
         SourceKindLabel.Visibility = Visibility.Visible;
+    }
+
+    internal bool IsSourceExpanded => _sourceExpanded;
+
+    internal void SetSourceExpanded(bool expanded, bool focusEditor = false)
+    {
+        _sourceExpanded = expanded;
+        _suppressSourceToggle = true;
+        try
+        {
+            SourceToggleButton.IsChecked = expanded;
+        }
+        finally
+        {
+            _suppressSourceToggle = false;
+        }
+
+        SourceEditorPanel.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
+        SourceToggleCue.Text = expanded ? "收起" : "展开";
+        if (SourceChevronIcon.RenderTransform is RotateTransform rotate)
+        {
+            rotate.Angle = expanded ? 0 : -90;
+        }
+        System.Windows.Automation.AutomationProperties.SetName(
+            SourceToggleButton,
+            expanded ? "收起原文" : "展开原文");
+        UpdateSourcePreviewText();
+        UpdateReadingBudget();
+        if (expanded && focusEditor)
+        {
+            SourceInputBox.Focus();
+        }
+        PushWebUiSnapshot();
+    }
+
+    private void SourceToggleButton_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_suppressSourceToggle)
+        {
+            return;
+        }
+        SetSourceExpanded(SourceToggleButton.IsChecked == true, focusEditor: false);
+    }
+
+    private async void SourceRetranslate_Click(object sender, RoutedEventArgs e)
+    {
+        await RetranslateCurrentTextAsync(forceRefresh: true);
+    }
+
+    private void UpdateSourcePreviewText()
+    {
+        if (SourcePreviewText is null || SourceInputBox is null)
+        {
+            return;
+        }
+        var raw = SourceInputBox.Text;
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            SourcePreviewText.Text = "输入或粘贴待翻译文本…";
+            SourcePreviewText.Opacity = 0.65;
+            return;
+        }
+        var singleLine = CollapsePreviewWhitespace(raw);
+        SourcePreviewText.Text = singleLine;
+        SourcePreviewText.Opacity = 1.0;
+    }
+
+    private static string CollapsePreviewWhitespace(string text)
+    {
+        var sb = new StringBuilder(Math.Min(text.Length, 240));
+        var prevSpace = true;
+        foreach (var ch in text)
+        {
+            if (char.IsWhiteSpace(ch))
+            {
+                if (!prevSpace && sb.Length > 0)
+                {
+                    sb.Append(' ');
+                    prevSpace = true;
+                }
+            }
+            else
+            {
+                sb.Append(ch);
+                prevSpace = false;
+                if (sb.Length >= 220)
+                {
+                    break;
+                }
+            }
+        }
+        return sb.ToString().Trim();
     }
 
     private void SetFixedRegionBanner(FixedCaptureRegion? region, bool wasClamped = false)
@@ -314,6 +563,7 @@ public partial class TranslationPanelWindow : Window
             Border.BackgroundProperty,
             wasClamped ? "WarningBrush" : "AccentBrush");
         FixedRegionBar.Visibility = Visibility.Visible;
+        PushWebUiSnapshot();
     }
 
     private void RecaptureFixedRegion_Click(object sender, RoutedEventArgs e) =>
@@ -321,6 +571,40 @@ public partial class TranslationPanelWindow : Window
 
     private void ReselectFixedRegion_Click(object sender, RoutedEventArgs e) =>
         ReselectFixedRegionRequested?.Invoke();
+
+    private void OcrEnglishNoticeDismiss_Click(object sender, RoutedEventArgs e)
+    {
+        _ocrEnglishTipDismissed = true;
+        OcrEnglishNoticeBar.Visibility = Visibility.Collapsed;
+        UpdateReadingBudget();
+    }
+
+    private void ActivateLocalOcrSourceUi(string? recognizedText)
+    {
+        _isLocalOcrSession = true;
+        SourceInputBox.MinHeight = 56;
+        SourceLabel.Text = "识别原文";
+        SetSourceKindLabel(_sourceKind == "取字"
+            ? "· 本机 OCR 取字 · 改字按 Enter 重译"
+            : "· 本机 OCR · 改字按 Enter 重译");
+        OcrEnglishNoticeBar.Visibility = !WindowsOcrService.HasEnglishOcrInstalled() && !_ocrEnglishTipDismissed
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        SetSourceExpanded(true);
+        if (!string.IsNullOrWhiteSpace(recognizedText))
+        {
+            FitInitialHeightToSource(recognizedText);
+        }
+        UpdateReadingBudget();
+    }
+
+    private void DeactivateLocalOcrSourceUi()
+    {
+        _isLocalOcrSession = false;
+        SourceInputBox.MinHeight = 52;
+        OcrEnglishNoticeBar.Visibility = Visibility.Collapsed;
+        UpdateReadingBudget();
+    }
 
     internal async Task StartSelectionAsync(
         ClipboardSelectionService selectionService,
@@ -332,12 +616,25 @@ public partial class TranslationPanelWindow : Window
         SetSourceKindLabel("· 划词");
         SetFixedRegionBanner(null);
         _screenshot = null;
+        _userEditedRecognizedSource = false;
+        _adHocComparisonSettings = null;
+        DeactivateLocalOcrSourceUi();
+        SetSourceExpanded(false);
         await RunOperationAsync(async (cancellation, epoch) =>
         {
             RenderState(TranslationSessionState.ReadingSelection);
             SourceLabel.Text = "所选文字";
             var inputTimer = Stopwatch.StartNew();
-            var source = await selectionService.ReadSelectionAsync(cancellation, targetWindow);
+            _selectionReadInFlight = true;
+            string source;
+            try
+            {
+                source = await selectionService.ReadSelectionAsync(cancellation, targetWindow);
+            }
+            finally
+            {
+                _selectionReadInFlight = false;
+            }
             inputTimer.Stop();
             _inputAcquisitionMs = inputTimer.ElapsedMilliseconds;
             WriteSourceText(source);
@@ -359,6 +656,10 @@ public partial class TranslationPanelWindow : Window
         SetSourceKindLabel("· 截图");
         SetFixedRegionBanner(null);
         _screenshot = image;
+        _userEditedRecognizedSource = false;
+        _adHocComparisonSettings = null;
+        DeactivateLocalOcrSourceUi();
+        SetSourceExpanded(false);
         SourceLabel.Text = "画面文字";
         AllowKeyboardInteraction();
         _retry = (token, ep) => TranslateScreenshotAsync(image, token, ep);
@@ -378,6 +679,10 @@ public partial class TranslationPanelWindow : Window
         SetSourceKindLabel("· 固定区域");
         SetFixedRegionBanner(region, wasClamped);
         _screenshot = image;
+        _userEditedRecognizedSource = false;
+        _adHocComparisonSettings = null;
+        DeactivateLocalOcrSourceUi();
+        SetSourceExpanded(false);
         SourceLabel.Text = "画面文字";
         if (stealFocus)
         {
@@ -391,13 +696,16 @@ public partial class TranslationPanelWindow : Window
     {
         ArgumentNullException.ThrowIfNull(image);
         _sourceKind = "取字";
-        SetSourceKindLabel("· 截图取字");
+        SetSourceKindLabel("· 本机 OCR 取字");
         SetFixedRegionBanner(null);
         _screenshot = image;
+        _userEditedRecognizedSource = false;
+        _adHocComparisonSettings = null;
+        ActivateLocalOcrSourceUi(null);
         SourceLabel.Text = "画面提取文字";
         AllowKeyboardInteraction();
         _retry = (token, ep) => RecognizeOcrAsync(image, token, ep);
-        await RunOperationAsync((cancellation, epoch) => RecognizeOcrAsync(image, cancellation, epoch));
+        await RunOperationAsync((cancellation, epoch) => RecognizeOcrAsync(image, cancellation, epoch, trace));
         // P02: an OCR-only run has no translation session to close the trace;
         // publish once the interaction is terminal.
         if (trace is not null)
@@ -407,16 +715,20 @@ public partial class TranslationPanelWindow : Window
         }
     }
 
-    private async Task RecognizeOcrAsync(byte[] image, CancellationToken cancellationToken, long epoch)
+    private async Task RecognizeOcrAsync(byte[] image, CancellationToken cancellationToken, long epoch, Services.InteractionTrace? trace = null)
     {
         RenderState(TranslationSessionState.Recognizing);
         SetResultActionsEnabled(false);
-        if (!WindowsOcrService.IsSupported)
+        trace?.Mark(TracePoint.OcrStarted);
+        string recognized;
+        try
         {
-            throw new InvalidOperationException("系统未安装 Windows OCR 语言包，无法进行离线文字提取。");
+            recognized = await WindowsOcrService.RecognizeTextAsync(image, SourceLanguage, cancellationToken);
         }
-
-        var recognized = await WindowsOcrService.RecognizeTextAsync(image, SourceLanguage, cancellationToken);
+        finally
+        {
+            trace?.Mark(TracePoint.OcrEnded);
+        }
         if (string.IsNullOrWhiteSpace(recognized))
         {
             throw new InvalidOperationException("未能在所选区域识别出有效文字。");
@@ -425,7 +737,10 @@ public partial class TranslationPanelWindow : Window
         // The recognized text is the original text: it is shown, stored and
         // auto-copied verbatim. Visual Pangu spacing must never be written
         // back into the original (it used to insert spaces inside paths).
+        _translationSource = recognized;
+        _userEditedRecognizedSource = false;
         WriteSourceText(recognized);
+        ActivateLocalOcrSourceUi(recognized);
         _gate.OnCompleted(recognized);
         SetTranslationContent(recognized, isMarkdown: false);
         SetResultActionsEnabled(true);
@@ -445,6 +760,9 @@ public partial class TranslationPanelWindow : Window
         SetSourceKindLabel("· 输入");
         SetFixedRegionBanner(null);
         SourceLabel.Text = "原文";
+        _userEditedRecognizedSource = false;
+        _adHocComparisonSettings = null;
+        DeactivateLocalOcrSourceUi();
         WriteSourceText(text ?? string.Empty);
         FitInitialHeightToSource(text);
         _screenshot = null;
@@ -454,9 +772,10 @@ public partial class TranslationPanelWindow : Window
         {
             _gate.ResetToIdle();
             RenderIdle();
-            SourceInputBox.Focus();
+            SetSourceExpanded(true, focusEditor: true);
             return;
         }
+        SetSourceExpanded(false);
         _retry = (token, ep) => TranslateTextAsync(text, token, ep, forceRefresh: true);
         await RunOperationAsync((cancellation, epoch) => TranslateTextAsync(text, cancellation, epoch));
     }
@@ -465,7 +784,7 @@ public partial class TranslationPanelWindow : Window
     {
         AllowKeyboardInteraction();
         RenderFailure(message);
-        SourceInputBox.Focus();
+        SetSourceExpanded(true, focusEditor: true);
         SourceInputBox.SelectAll();
     }
 
@@ -489,6 +808,9 @@ public partial class TranslationPanelWindow : Window
         // resurface as this attempt's "partial" content when this attempt
         // also fails or is cancelled before anything streams.
         _translation = string.Empty;
+        _singleCardCopiedFeedback = false;
+        _copiedComparisonCardIndex = null;
+        _webUiEditedTranslations.Clear();
         var cancellation = new CancellationTokenSource();
         _operation = cancellation;
         SetLanguageDirectionEnabled(false);
@@ -546,11 +868,35 @@ public partial class TranslationPanelWindow : Window
 
     private void SetLanguageDirectionEnabled(bool enabled)
     {
-        SourceLangCombo.IsEnabled = enabled;
-        TargetLangCombo.IsEnabled = enabled;
+        // 保持顶部语言下拉框始终可切换：用户切换目标语言时直接取消旧请求并整批重译。
+        _ = enabled;
+        SourceLangCombo.IsEnabled = true;
+        TargetLangCombo.IsEnabled = true;
         SwapLangButton.IsEnabled = true;
-        // T9.21：翻译期间原文保持可编辑（与工作台/查词一致）；改原文由
-        // SourceInputBox_TextChanged 失效旧结果。语言方向锁定保留。
+    }
+
+    private void CollapseSummaryDrawer(bool cancelRunning = false, bool clearText = false)
+    {
+        if (cancelRunning && _summaryLifecycle.IsRunning)
+        {
+            CancelSummary();
+        }
+        _summaryDrawerExpanded = false;
+        _holdingSummary = false;
+        ShowSummaryChoice.IsChecked = false;
+        SummaryDrawer.Visibility = Visibility.Collapsed;
+        if (clearText)
+        {
+            _summaryStreamText = string.Empty;
+            _summaryComplete = false;
+            SummaryTextBox.Text = string.Empty;
+            SummaryRichBox.Document.Blocks.Clear();
+            SummaryDrawerMetaText.Text = string.Empty;
+            SummaryCopyBtn.IsEnabled = false;
+            SummarySpeakBtn.IsEnabled = false;
+        }
+        UpdateReadingBudget();
+        PushWebUiSnapshot();
     }
 
     private void ShowTranslation_Click(object sender, RoutedEventArgs e) => ShowStoredTranslation();
@@ -559,59 +905,23 @@ public partial class TranslationPanelWindow : Window
     {
         SetSummaryStatusDetail(null);
         var wasHoldingSummary = _holdingSummary;
-        _holdingSummary = false;
+        CollapseSummaryDrawer(cancelRunning: false, clearText: false);
+        if (_comparisonActive)
+        {
+            SyncSelectedComparisonToolbarState();
+            return;
+        }
         _reading.ShowTranslation();
         ShowTranslationChoice.IsChecked = true;
-        ExplanationBox.Visibility = Visibility.Collapsed;
-        TermsList.Visibility = Visibility.Collapsed;
-        WarningBox.Visibility = Visibility.Collapsed;
-        PhoneticText.Visibility = Visibility.Collapsed;
-        ErrorSettingsButton.Visibility = Visibility.Collapsed;
-        TranslationTextBox.SetValue(Ui.PlaceholderProperty, "译文将显示在这里…");
-        SetResultActionsEnabled(_gate.CanPerformResultActions);
-        ResultCopyBtn.IsEnabled = _gate.CanCopy;
-        // The badge/route stash only exists on paths that entered a summary
-        // view. A fresh, failed or restored panel never wrote it, so an
-        // explicit toggle back to 译文 keeps the current provenance instead
-        // of repainting it from empty strings.
-        if (wasHoldingSummary)
+        UpdateReadingBudget();
+        if (!wasHoldingSummary)
         {
-            EngineBadge.ToolTip = null;
-            RouteText.ToolTip = null;
-            EngineBadge.Text = _translationBadge;
-            SetRouteText(_translationRoute);
+            return;
         }
         if (_gate.Stage is TranslationPanelStage.Preparing or TranslationPanelStage.Streaming or TranslationPanelStage.Finalizing)
         {
-            TranslationRichBox.Visibility = Visibility.Collapsed;
-            TranslationTextBox.Visibility = string.IsNullOrEmpty(_translation)
-                ? Visibility.Collapsed
-                : Visibility.Visible;
-            TranslationTextBox.Text = _translation;
-            Progress.Visibility = Visibility.Visible;
-            StreamIndicator.Visibility = string.IsNullOrEmpty(_translation)
-                ? Visibility.Collapsed
-                : Visibility.Visible;
-            ResultSkeleton.Visibility = string.IsNullOrEmpty(_translation)
-                ? Visibility.Visible
-                : Visibility.Collapsed;
             StatusText.Text = "正在翻译";
             return;
-        }
-
-        Progress.Visibility = Visibility.Collapsed;
-        ResultSkeleton.Visibility = Visibility.Collapsed;
-        SetTranslationContent(_translation, isMarkdown: _gate.CanPerformResultActions);
-        ExplanationText.Text = _translationNote;
-        ExplanationBox.Visibility = string.IsNullOrWhiteSpace(_translationNote)
-            ? Visibility.Collapsed
-            : Visibility.Visible;
-        if (_translationSession is { IsCleanCompletion: true } session && _gate.CanPerformResultActions)
-        {
-            ShowIfPresent(PhoneticText, session.Phonetic, value => $"[{value}]");
-            TermsList.ItemsSource = session.ProtectedTerms;
-            TermsList.Visibility = session.ProtectedTerms.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-            ShowCompletedNotes(session);
         }
         StatusText.Text = _gate.Stage switch
         {
@@ -619,12 +929,8 @@ public partial class TranslationPanelWindow : Window
             TranslationPanelStage.CancelledWithoutPartial => "翻译已取消",
             TranslationPanelStage.FailedWithPartial => "内容不完整 · " + _gate.ErrorMessage,
             TranslationPanelStage.FailedWithoutPartial => _gate.ErrorMessage ?? "翻译失败",
-            _ => wasHoldingSummary && !string.IsNullOrWhiteSpace(_translation) ? _translationStatus
-                : string.IsNullOrWhiteSpace(_translation) ? "还没有译文" : _translationStatus,
+            _ => string.IsNullOrWhiteSpace(_translation) ? "还没有译文" : _translationStatus,
         };
-        SetResultTone(
-            failed: _gate.Stage is TranslationPanelStage.FailedWithPartial or TranslationPanelStage.FailedWithoutPartial,
-            partial: _gate.Stage == TranslationPanelStage.CancelledWithPartial);
     }
 
     private void ShowCompletedNotes(TranslationSession session)
@@ -634,11 +940,70 @@ public partial class TranslationPanelWindow : Window
         ShowIfPresent(ExplanationText, string.Join("\n", notes), value => value, ExplanationBox);
         WarningText.Text = string.Empty;
         WarningBox.Visibility = Visibility.Collapsed;
+        UpdateReadingBudget();
     }
 
 
-    private async void ShowSummary_Click(object sender, RoutedEventArgs e) =>
+    private async void ShowSummary_Click(object sender, RoutedEventArgs e)
+    {
+        if (_comparisonActive)
+        {
+            ShowSummaryChoice.IsChecked = false;
+            await ToggleSelectedComparisonSummaryAsync();
+            return;
+        }
+        if (_summaryDrawerExpanded && _holdingSummary)
+        {
+            CollapseSummaryDrawer(cancelRunning: true, clearText: false);
+            return;
+        }
         await TriggerPanelSummaryAsync();
+    }
+
+    private void SummaryDrawerHeader_Click(object sender, MouseButtonEventArgs e)
+    {
+        if (e.OriginalSource is DependencyObject dep && FindAncestorButton(dep) is not null)
+        {
+            return;
+        }
+        CollapseSummaryDrawer(cancelRunning: _summaryLifecycle.IsRunning, clearText: false);
+    }
+
+    private void SummaryCollapse_Click(object sender, RoutedEventArgs e) =>
+        CollapseSummaryDrawer(cancelRunning: _summaryLifecycle.IsRunning, clearText: false);
+
+    private async void SummaryCopy_Click(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrWhiteSpace(_summaryStreamText))
+        {
+            return;
+        }
+        var clean = MarkdownPresenter.ToPlainText(_summaryStreamText, preserveListStructure: true);
+        if (await TrySetClipboardAsync(clean))
+        {
+            StatusText.Text = !_summaryComplete && !_summaryLifecycle.IsRunning
+                ? "内容不完整 · 已复制要点"
+                : "已复制要点";
+            ShowCopyFeedback(SummaryCopyIcon);
+            await Task.Delay(1400);
+            if (!_closing)
+            {
+                EndCopyFeedback(SummaryCopyIcon, _summaryCopyIconFillBinding);
+            }
+        }
+        else
+        {
+            StatusText.Text = "复制失败，剪贴板被占用";
+        }
+    }
+
+    private void SummarySpeak_Click(object sender, RoutedEventArgs e)
+    {
+        if (_summaryComplete && !string.IsNullOrWhiteSpace(_summaryStreamText))
+        {
+            SpeakOrStop(MarkdownPresenter.ToPlainText(_summaryStreamText), TargetLanguage);
+        }
+    }
 
     internal async Task TriggerPanelSummaryAsync()
     {
@@ -646,22 +1011,24 @@ public partial class TranslationPanelWindow : Window
         if (source.Length == 0)
         {
             StatusText.Text = ReadingRequestCopy.NeedSource;
-            ShowTranslationChoice.IsChecked = true;
+            ShowSummaryChoice.IsChecked = false;
             return;
         }
 
-        // R03: Probe capability before issuing request or throwing exceptions
-        var capability = RouteCapabilityService.EvaluateCurrent();
+        var explicitProfileId = SelectedComparisonSummaryProfileId();
+        var capability = _comparisonActive
+            ? RouteCapabilityService.EvaluateByProfileId(explicitProfileId)
+            : RouteCapabilityService.EvaluateCurrent();
         if (capability.State is RouteCapabilityState.Unsupported or RouteCapabilityState.NeedsConfiguration)
         {
             StatusText.Text = capability.Reason;
-            ShowTranslationChoice.IsChecked = true;
+            ShowSummaryChoice.IsChecked = false;
             return;
         }
 
         var sourceLang = SourceLanguage;
         var targetLang = TargetLanguage;
-        if (_summaryLifecycle.TryGetRunningSummary(source, sourceLang, targetLang, out var runningText))
+        if (_summaryLifecycle.TryGetRunningSummary(source, sourceLang, targetLang, out var runningText, explicitProfileId))
         {
             BeginPanelSummaryReading();
             PaintPanelSummaryStream(runningText, running: true);
@@ -689,15 +1056,18 @@ public partial class TranslationPanelWindow : Window
                 _summaryComplete = true;
                 if (!_holdingSummary) return;
                 PaintPanelSummary(outcome.SummaryText, outcome.Notes);
-                StatusText.Text = started
+                var elapsed = started
                     ? ReadingRequestCopy.Finished(outcome.ElapsedMs)
                     : ReadingRequestCopy.Cached;
-                EngineBadge.ToolTip = $"引擎：{outcome.EngineLabel}\n模型：{outcome.Identity.ModelName}";
+                SummaryDrawerMetaText.Text = string.IsNullOrWhiteSpace(outcome.EngineLabel)
+                    ? elapsed
+                    : $"{outcome.EngineLabel} · {elapsed}";
+                SummaryDrawerMetaText.ToolTip = $"引擎：{outcome.EngineLabel}\n模型：{outcome.Identity.ModelName}";
             },
             onError: error =>
             {
                 if (_closing || generation != _summaryViewGeneration) return;
-                if (_summaryLifecycle.TryGetRunningSummary(source, sourceLang, targetLang, out var partial))
+                if (_summaryLifecycle.TryGetRunningSummary(source, sourceLang, targetLang, out var partial, explicitProfileId))
                 {
                     _summaryStreamText = partial;
                 }
@@ -708,27 +1078,35 @@ public partial class TranslationPanelWindow : Window
             {
                 if (_closing || generation != _summaryViewGeneration || !_holdingSummary) return;
                 PaintPanelSummaryStream(text, running: true);
-            });
+            },
+            explicitProfileId: explicitProfileId);
     }
 
     private bool IsPanelSummaryIdentityCurrent(SummaryRequestIdentity identity) =>
         identity.Source == SourceInputBox.Text.Trim() &&
         identity.SourceLanguage == SourceLanguage &&
         identity.TargetLanguage == TargetLanguage &&
-        identity.ConfigVersion == ProfileManager.Revision;
+        identity.ConfigVersion == ProfileManager.Revision &&
+        (!_comparisonActive || string.Equals(identity.EngineProfileId, SelectedComparisonSummaryProfileId(), StringComparison.Ordinal));
 
     internal void FinishPanelSummaryError(string message, bool wasCancelled = false)
     {
         _summaryComplete = false;
         var hasPartial = !string.IsNullOrWhiteSpace(_summaryStreamText);
         if (hasPartial)
+        {
             PaintPanelSummaryStream(_summaryStreamText, running: false);
+            SummaryDrawerMetaText.Text = wasCancelled ? "要点已取消 · 内容不完整" : "要点未完整结束";
+            SummaryDrawerMetaText.ToolTip = message;
+        }
         else
-            ShowStoredTranslation();
-        StatusText.Text = wasCancelled ? "要点已取消" : hasPartial ? "内容不完整" : "要点未完成";
-        SetSummaryStatusDetail(wasCancelled
-            ? message
-            : $"{message}\n请检查连接或设置后重试。");
+        {
+            CollapseSummaryDrawer(cancelRunning: false, clearText: false);
+            StatusText.Text = wasCancelled ? "要点已取消" : "要点未完成";
+            SetSummaryStatusDetail(wasCancelled
+                ? message
+                : $"{message}\n请检查连接或设置后重试。");
+        }
     }
 
     private void SetSummaryStatusDetail(string? detail)
@@ -742,46 +1120,34 @@ public partial class TranslationPanelWindow : Window
         SetSummaryStatusDetail(null);
         _summaryStreamText = text;
         _summaryComplete = false;
-        TranslationRichBox.Visibility = Visibility.Collapsed;
-        TranslationTextBox.Visibility = Visibility.Visible;
-        var follow = Ui.IsScrolledToBottom(Ui.FindScrollViewer(TranslationTextBox));
-        if (text.StartsWith(TranslationTextBox.Text, StringComparison.Ordinal))
-            TranslationTextBox.AppendText(text[TranslationTextBox.Text.Length..]);
+        _summaryDrawerExpanded = true;
+        SummaryDrawer.Visibility = Visibility.Visible;
+        ShowSummaryChoice.IsChecked = true;
+        SummaryRichBox.Visibility = Visibility.Collapsed;
+        SummaryTextBox.Visibility = Visibility.Visible;
+        if (text.StartsWith(SummaryTextBox.Text, StringComparison.Ordinal))
+            SummaryTextBox.AppendText(text[SummaryTextBox.Text.Length..]);
         else
-            TranslationTextBox.Text = text;
-        if (follow) TranslationTextBox.ScrollToEnd();
-        TranslationTextBox.SetValue(Ui.PlaceholderProperty, string.Empty);
-        TranslationTextBox.SetResourceReference(Control.ForegroundProperty, "TextPrimaryBrush");
-        ResultSkeleton.Visibility = Visibility.Collapsed;
-        ExplanationBox.Visibility = Visibility.Collapsed;
-        ErrorSettingsButton.Visibility = Visibility.Collapsed;
-        TermsList.Visibility = Visibility.Collapsed;
-        WarningBox.Visibility = Visibility.Collapsed;
-        PhoneticText.Visibility = Visibility.Collapsed;
-        Progress.Visibility = running ? Visibility.Visible : Visibility.Collapsed;
-        StreamIndicator.Visibility = running ? Visibility.Visible : Visibility.Collapsed;
-        StatusText.Text = running ? ReadingRequestCopy.Preparing : "内容不完整";
-        EngineBadge.Text = "要点";
-        EngineBadge.ToolTip = null;
-        SetRouteText(string.Empty);
-        SetResultTone(failed: false, partial: !running);
-        SetResultActionsEnabled(false);
-        ResultCopyBtn.IsEnabled = !string.IsNullOrWhiteSpace(text);
+            SummaryTextBox.Text = text;
+        SummaryDrawerScroll.ScrollToEnd();
+        SummaryDrawerMetaText.Text = running ? ReadingRequestCopy.Preparing : "内容不完整";
+        SummaryDrawerMetaText.ToolTip = null;
+        SummaryCopyBtn.IsEnabled = !string.IsNullOrWhiteSpace(text);
+        SummarySpeakBtn.IsEnabled = false;
+        UpdateReadingBudget();
+        PushWebUiSnapshot();
     }
 
     internal void BeginPanelSummaryReading()
     {
-        if (!_holdingSummary)
-        {
-            _translationBadge = EngineBadge.Text;
-            _translationRoute = RouteText.Text;
-            _translationStatus = StatusText.Text;
-        }
         _reading.CaptureTranslation(_translation, _translationNote);
         _holdingSummary = true;
+        _summaryDrawerExpanded = true;
         ShowSummaryChoice.IsChecked = true;
+        SummaryDrawer.Visibility = Visibility.Visible;
         _summaryStreamText = string.Empty;
         _summaryComplete = false;
+        SummaryTextBox.Text = string.Empty;
         PaintPanelSummaryStream(string.Empty, running: true);
     }
 
@@ -791,50 +1157,39 @@ public partial class TranslationPanelWindow : Window
         _summaryStreamText = text;
         _summaryComplete = true;
         _holdingSummary = true;
+        _summaryDrawerExpanded = true;
         ShowSummaryChoice.IsChecked = true;
-        Progress.Visibility = Visibility.Collapsed;
-        ResultSkeleton.Visibility = Visibility.Collapsed;
-        StreamIndicator.Visibility = Visibility.Collapsed;
-        TranslationTextBox.Text = text;
+        SummaryDrawer.Visibility = Visibility.Visible;
+        SummaryTextBox.Text = text;
         if (string.IsNullOrWhiteSpace(text))
         {
-            TranslationRichBox.Visibility = Visibility.Collapsed;
-            TranslationTextBox.Visibility = Visibility.Visible;
+            SummaryRichBox.Visibility = Visibility.Collapsed;
+            SummaryTextBox.Visibility = Visibility.Visible;
         }
         else
         {
             try
             {
                 MarkdownPresenter.RenderToFlowDocument(
-                    TranslationRichBox.Document,
+                    SummaryRichBox.Document,
                     text,
                     Application.Current?.Resources ?? Resources);
-                TranslationRichBox.Visibility = Visibility.Visible;
-                TranslationTextBox.Visibility = Visibility.Collapsed;
+                SummaryRichBox.Visibility = Visibility.Visible;
+                SummaryTextBox.Visibility = Visibility.Collapsed;
             }
             catch
             {
-                TranslationRichBox.Visibility = Visibility.Collapsed;
-                TranslationTextBox.Visibility = Visibility.Visible;
+                SummaryRichBox.Visibility = Visibility.Collapsed;
+                SummaryTextBox.Visibility = Visibility.Visible;
             }
         }
-        ExplanationText.Text = note;
-        ExplanationBox.Visibility = string.IsNullOrWhiteSpace(note)
-            ? Visibility.Collapsed
-            : Visibility.Visible;
-        // 「打开设置」只属于错误说明；此前失败残留的按钮不能跟着
-        // 出现在要点视图的说明行旁。
-        ErrorSettingsButton.Visibility = Visibility.Collapsed;
-        TermsList.Visibility = Visibility.Collapsed;
-        PhoneticText.Visibility = Visibility.Collapsed;
-        EngineBadge.Text = "要点";
-        SetRouteText(string.Empty);
-        SetResultTone(failed: false, partial: false);
-        StarToggle.IsEnabled = false;
-        WarningBox.Visibility = Visibility.Collapsed;
-        StatusText.Text = ReadingRequestCopy.SummaryReadyHint;
-        ResultCopyBtn.IsEnabled = !string.IsNullOrWhiteSpace(text);
-        ResultSpeakBtn.IsEnabled = !string.IsNullOrWhiteSpace(text);
+        SummaryDrawerMetaText.Text = string.IsNullOrWhiteSpace(note)
+            ? ReadingRequestCopy.SummaryReadyHint
+            : note;
+        SummaryCopyBtn.IsEnabled = !string.IsNullOrWhiteSpace(text);
+        SummarySpeakBtn.IsEnabled = !string.IsNullOrWhiteSpace(text);
+        UpdateReadingBudget();
+        PushWebUiSnapshot();
     }
 
     private async Task TranslateTextAsync(
@@ -881,6 +1236,12 @@ public partial class TranslationPanelWindow : Window
         var configVersion = ProfileManager.Revision;
         var styleIdentity = TranslationStyleMenu.ActiveIdentity();
         cancellation.ThrowIfCancellationRequested();
+        if (ShouldUseComparisonMode())
+        {
+            await StartComparisonTextAsync(source, sourceLanguage, targetLanguage, cancellation, epoch, trace);
+            return;
+        }
+        ClearComparisonState();
         if (!forceRefresh && styleIdentity is not null && _roundTripCache.TryGet(
                 source, sourceLanguage, targetLanguage, configVersion, styleIdentity, out var cached))
         {
@@ -913,7 +1274,7 @@ public partial class TranslationPanelWindow : Window
             cancellationToken: cancellation,
             onStageChanged: stage =>
             {
-                if (!_gate.ShouldAcceptUpdate(epoch, _closing, IsLoaded || IsVisible)) return;
+                if (!_gate.ShouldAcceptUpdate(epoch, _closing, IsLoaded || IsVisible) || IsTerminalStage(_gate.Stage)) return;
                 _gate.OnStageChanged(stage);
                 OnStageChanged(stage);
             },
@@ -942,6 +1303,12 @@ public partial class TranslationPanelWindow : Window
         byte[] image, CancellationToken cancellation, long epoch, Services.InteractionTrace? trace = null)
     {
         _operationTrace = trace;
+        if (ShouldUseComparisonMode())
+        {
+            await StartComparisonScreenshotAsync(image, cancellation, epoch, trace);
+            return;
+        }
+        ClearComparisonState();
         // Honesty before the request goes out: when the resolved screenshot
         // route is vision-direct, the active TEXT style will not take part
         // (0.1.6 has no vision prompt support). Stated up front, rides above
@@ -973,7 +1340,7 @@ public partial class TranslationPanelWindow : Window
             cancellationToken: cancellation,
             onStageChanged: stage =>
             {
-                if (!_gate.ShouldAcceptUpdate(epoch, _closing, IsLoaded || IsVisible)) return;
+                if (!_gate.ShouldAcceptUpdate(epoch, _closing, IsLoaded || IsVisible) || IsTerminalStage(_gate.Stage)) return;
                 _gate.OnStageChanged(stage);
                 OnStageChanged(stage);
             },
@@ -999,14 +1366,32 @@ public partial class TranslationPanelWindow : Window
         var recognized = string.IsNullOrWhiteSpace(session.Transcription)
             ? (!string.IsNullOrWhiteSpace(session.SourceText) ? session.SourceText : "（模型未回传识别文本）")
             : session.Transcription;
+        _translationSource = recognized;
+        _userEditedRecognizedSource = false;
         WriteSourceText(recognized);
+        if (session.PipelineKind is TranslationPipelineKind.OcrUserText or TranslationPipelineKind.OcrFreeText)
+        {
+            ActivateLocalOcrSourceUi(recognized);
+        }
+        else
+        {
+            DeactivateLocalOcrSourceUi();
+            SetSourceKindLabel(_sourceKind == "固定区域" ? "· 固定区域" : "· 截图");
+        }
 
         await HandleSessionResultAsync(recognized, session, epoch, pipelineNote: session.RoutingReason ?? string.Empty);
     }
 
+    private static bool IsTerminalStage(TranslationPanelStage stage) =>
+        stage is TranslationPanelStage.Completed
+            or TranslationPanelStage.CancelledWithPartial
+            or TranslationPanelStage.CancelledWithoutPartial
+            or TranslationPanelStage.FailedWithPartial
+            or TranslationPanelStage.FailedWithoutPartial;
+
     private void OnStreamUpdate(TranslationStreamUpdate update, Services.InteractionTrace? trace = null)
     {
-        if (!_gate.ApplyUpdate(update))
+        if (IsTerminalStage(_gate.Stage) || !_gate.ApplyUpdate(update))
         {
             return;
         }
@@ -1015,17 +1400,15 @@ public partial class TranslationPanelWindow : Window
         {
             _lastStreamRenderTicks = 0;
             _translation = string.Empty;
+            _webUiEditedTranslations.Remove(0);
             _reading.CaptureTranslation(_translation, _translationNote);
-            if (_holdingSummary)
-            {
-                return;
-            }
             TranslationTextBox.Text = string.Empty;
             ResultSkeleton.Visibility = Visibility.Visible;
             TranslationTextBox.Visibility = Visibility.Collapsed;
             TranslationRichBox.Visibility = Visibility.Collapsed;
             StreamIndicator.Visibility = Visibility.Collapsed;
             SetResultActionsEnabled(false);
+            PushWebUiSnapshot();
             return;
         }
 
@@ -1033,11 +1416,8 @@ public partial class TranslationPanelWindow : Window
         {
             _translation = update.AccumulatedText ?? string.Empty;
             _reading.CaptureTranslation(_translation, _translationNote);
-            if (_holdingSummary)
-            {
-                return;
-            }
-            if (ResultSkeleton.Visibility == Visibility.Visible)
+            var wasShowingSkeleton = ResultSkeleton.Visibility == Visibility.Visible;
+            if (wasShowingSkeleton)
             {
                 ResultSkeleton.Visibility = Visibility.Collapsed;
                 TranslationTextBox.Visibility = Visibility.Visible;
@@ -1086,15 +1466,19 @@ public partial class TranslationPanelWindow : Window
             // 真实文本已到达：预提示完成使命，恢复常规生成状态。
             _pendingStyleNotice = null;
             StatusText.Text = "正在生成…";
+            if (!wasShowingSkeleton && IsWebUiActive)
+            {
+                PushWebUiStreamDelta(0, _translation, "正在生成…");
+            }
+            else
+            {
+                PushWebUiSnapshot();
+            }
         }
     }
 
     private void OnStageChanged(TranslationSessionStage stage)
     {
-        if (_holdingSummary)
-        {
-            return;
-        }
         // 预提示待决期间，准备态文本（选择模型/翻译/生成…）不覆盖它。
         switch (stage)
         {
@@ -1104,6 +1488,7 @@ public partial class TranslationPanelWindow : Window
                 // 「本次不会应用所选风格」就成了假话。立即撤下提示并回到
                 // 诚实的处理中状态，终态文本也不得再被它顶替。
                 _pendingStyleNotice = null;
+                ActivateLocalOcrSourceUi(null);
                 StatusText.Text = "正在识别画面文字";
                 StreamIndicator.Visibility = Visibility.Collapsed;
                 break;
@@ -1124,6 +1509,7 @@ public partial class TranslationPanelWindow : Window
                 StreamIndicator.Visibility = Visibility.Collapsed;
                 break;
         }
+        PushWebUiSnapshot();
     }
 
     private Task HandleSessionResultAsync(string source, TranslationSession session, long epoch, string pipelineNote) =>
@@ -1157,10 +1543,7 @@ public partial class TranslationPanelWindow : Window
         var paintLagTimer = Stopwatch.StartNew();
         if (session.Stage == TranslationSessionStage.Cancelled)
         {
-            if (!_holdingSummary)
-            {
-                Progress.Visibility = Visibility.Collapsed;
-            }
+            Progress.Visibility = Visibility.Collapsed;
             _gate.OnCancelled(session.TranslatedText);
             if (_gate.HasPartialText)
             {
@@ -1175,10 +1558,7 @@ public partial class TranslationPanelWindow : Window
 
         if (!session.IsCleanCompletion || session.Stage == TranslationSessionStage.Failed)
         {
-            if (!_holdingSummary)
-            {
-                Progress.Visibility = Visibility.Collapsed;
-            }
+            Progress.Visibility = Visibility.Collapsed;
             // A Partial keeps its visible text but lands here on purpose: the
             // gate records FailedWithPartial so result actions, auto-copy and
             // starring stay blocked while the retained text stays readable.
@@ -1228,14 +1608,13 @@ public partial class TranslationPanelWindow : Window
         // T9.28：新请求复位结果滚动，长译文滚到底后再译短文也能看到开头。
         Ui.FindScrollViewer(TranslationTextBox)?.ScrollToTop();
         Ui.FindScrollViewer(TranslationRichBox)?.ScrollToTop();
-        _holdingSummary = false;
         _reading.ShowTranslation();
         ShowTranslationChoice.IsChecked = true;
         // 预提示待决时压过「正在翻译/正在识别画面文字」等准备态。
         StatusText.Text = _pendingStyleNotice ?? status;
         Progress.Visibility = Visibility.Visible;
         ResultSkeleton.Visibility = Visibility.Visible;
-        TranslationTextBox.SetResourceReference(Control.ForegroundProperty, "TextPrimaryBrush");
+        TranslationTextBox.SetResourceReference(Control.ForegroundProperty, "CpFgBrush");
         TranslationTextBox.Visibility = Visibility.Collapsed;
         TranslationRichBox.Visibility = Visibility.Collapsed;
         StreamIndicator.Visibility = Visibility.Collapsed;
@@ -1249,16 +1628,14 @@ public partial class TranslationPanelWindow : Window
         SetResultActionsEnabled(false);
         // 准备态开始：空闲快捷键提示立即让位给真实状态。
         SetRouteText(string.Empty);
+        UpdateReadingBudget();
+        PushWebUiSnapshot();
     }
 
     private void RenderCancelledWithPartial(string partialText)
     {
         _translation = partialText;
         _reading.CaptureTranslation(_translation, _translationNote);
-        if (_holdingSummary)
-        {
-            return;
-        }
         Progress.Visibility = Visibility.Collapsed;
         ResultSkeleton.Visibility = Visibility.Collapsed;
         TranslationRichBox.Visibility = Visibility.Collapsed;
@@ -1282,16 +1659,14 @@ public partial class TranslationPanelWindow : Window
         ExplanationBox.Visibility = Visibility.Collapsed;
         TermsList.Visibility = Visibility.Collapsed;
         PhoneticText.Visibility = Visibility.Collapsed;
+        UpdateReadingBudget();
+        PushWebUiSnapshot();
     }
 
     private void RenderCancelledWithoutPartial()
     {
         _translation = string.Empty;
         _reading.CaptureTranslation(_translation, _translationNote);
-        if (_holdingSummary)
-        {
-            return;
-        }
         Progress.Visibility = Visibility.Collapsed;
         ResultSkeleton.Visibility = Visibility.Collapsed;
         TranslationRichBox.Visibility = Visibility.Collapsed;
@@ -1311,6 +1686,8 @@ public partial class TranslationPanelWindow : Window
         ExplanationBox.Visibility = Visibility.Collapsed;
         TermsList.Visibility = Visibility.Collapsed;
         PhoneticText.Visibility = Visibility.Collapsed;
+        UpdateReadingBudget();
+        PushWebUiSnapshot();
     }
 
     private void RenderIncompleteWithPartial(
@@ -1327,10 +1704,6 @@ public partial class TranslationPanelWindow : Window
         _translation = partialText;
         _translationNote = errorMessage;
         _reading.CaptureTranslation(_translation, _translationNote);
-        if (_holdingSummary)
-        {
-            return;
-        }
         statusCopy ??= TranslationStatusText.Resolve(
             TranslationSessionStage.Failed, !string.IsNullOrWhiteSpace(partialText), errorMessage, warnings: null);
         Progress.Visibility = Visibility.Collapsed;
@@ -1362,6 +1735,8 @@ public partial class TranslationPanelWindow : Window
         SetRouteText(statusCopy.RetryGuidance ?? "可检查网络或设置后重试");
         TermsList.Visibility = Visibility.Collapsed;
         PhoneticText.Visibility = Visibility.Collapsed;
+        UpdateReadingBudget();
+        PushWebUiSnapshot();
     }
 
     private void RenderIdle()
@@ -1379,6 +1754,8 @@ public partial class TranslationPanelWindow : Window
         StreamIndicator.Visibility = Visibility.Collapsed;
         TranslationTextBox.SetValue(Ui.PlaceholderProperty, "译文将显示在这里…");
         SetResultActionsEnabled(false);
+        UpdateReadingBudget();
+        PushWebUiSnapshot();
     }
 
     private void RenderState(TranslationSessionState state)
@@ -1415,6 +1792,7 @@ public partial class TranslationPanelWindow : Window
                 TranslationSessionState.Cancelled => "TextTertiaryBrush",
                 _ => "AccentBrush",
             });
+        PushWebUiSnapshot();
     }
 
     private void SetTranslationContent(string text, bool isMarkdown = true)
@@ -1430,16 +1808,25 @@ public partial class TranslationPanelWindow : Window
         }
         else if (isMarkdown)
         {
-            try
+            if (IsWebUiActive)
             {
-                MarkdownPresenter.RenderToFlowDocument(TranslationRichBox.Document, text, Application.Current?.Resources ?? Resources);
+                TranslationRichBox.Document.Blocks.Clear();
                 TranslationRichBox.Visibility = Visibility.Visible;
                 TranslationTextBox.Visibility = Visibility.Collapsed;
             }
-            catch
+            else
             {
-                TranslationRichBox.Visibility = Visibility.Collapsed;
-                TranslationTextBox.Visibility = Visibility.Visible;
+                try
+                {
+                    MarkdownPresenter.RenderToFlowDocument(TranslationRichBox.Document, text, Application.Current?.Resources ?? Resources);
+                    TranslationRichBox.Visibility = Visibility.Visible;
+                    TranslationTextBox.Visibility = Visibility.Collapsed;
+                }
+                catch
+                {
+                    TranslationRichBox.Visibility = Visibility.Collapsed;
+                    TranslationTextBox.Visibility = Visibility.Visible;
+                }
             }
         }
         else
@@ -1455,6 +1842,12 @@ public partial class TranslationPanelWindow : Window
     /// </summary>
     private async Task FinishTranslationBehindSummaryAsync(string source)
     {
+        RefreshStarStateAsync(source);
+        await AutoCopyCompletedTranslationAsync(updateStatusOnSuccess: false);
+    }
+
+    private void RefreshStarStateAsync(string source)
+    {
         _ = Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
         {
             if (!_closing && _vocabulary is not null)
@@ -1463,12 +1856,25 @@ public partial class TranslationPanelWindow : Window
                 UpdateStarIcon(starred);
             }
         });
+    }
+
+    private async Task<bool> AutoCopyCompletedTranslationAsync(bool updateStatusOnSuccess)
+    {
         var settings = _shellSettings();
-        if (_gate.ShouldTriggerAutoCopy(settings.CopyTranslationAutomatically))
+        if (!_gate.ShouldTriggerAutoCopy(settings.CopyTranslationAutomatically))
         {
-            var clean = MarkdownPresenter.ToPlainText(_translation, preserveListStructure: true);
-            await TrySetClipboardAsync(clean);
+            return false;
         }
+        var clean = MarkdownPresenter.ToPlainText(_translation, preserveListStructure: true);
+        if (await TrySetClipboardAsync(clean))
+        {
+            if (updateStatusOnSuccess && !_holdingSummary)
+            {
+                StatusText.Text = "翻译完成 · 已自动复制译文";
+            }
+            return true;
+        }
+        return false;
     }
 
     private async Task RenderFinalSuccessAsync(
@@ -1479,18 +1885,13 @@ public partial class TranslationPanelWindow : Window
         _translation = session.TranslatedText;
         _translationNote = session.Explanation;
         _reading.CaptureTranslation(session.TranslatedText, session.Explanation);
-        if (_holdingSummary)
-        {
-            await FinishTranslationBehindSummaryAsync(source);
-            return;
-        }
         _reading.ShowTranslation();
         ShowTranslationChoice.IsChecked = true;
         Progress.Visibility = Visibility.Collapsed;
         ResultSkeleton.Visibility = Visibility.Collapsed;
         StreamIndicator.Visibility = Visibility.Collapsed;
-        TranslationTextBox.SetResourceReference(Control.ForegroundProperty, "TextPrimaryBrush");
-        ExplanationText.SetResourceReference(Control.ForegroundProperty, "TextSecondaryBrush");
+        TranslationTextBox.SetResourceReference(Control.ForegroundProperty, "CpFgBrush");
+        ExplanationText.SetResourceReference(Control.ForegroundProperty, "CpFgMutedBrush");
         ErrorSettingsButton.Visibility = Visibility.Collapsed;
 
         try
@@ -1519,16 +1920,16 @@ public partial class TranslationPanelWindow : Window
             : Visibility.Visible;
 
         ShowCompletedNotes(session);
+        UpdateReadingBudget();
 
         EngineBadge.Text = session.PipelineLabel ?? "翻译完成";
         EngineBadge.ToolTip = string.IsNullOrWhiteSpace(session.PromptTemplateName)
             ? $"引擎：{session.PipelineLabel}"
             : $"引擎：{session.PipelineLabel}\n风格：{session.PromptTemplateName}";
-        EngineBadge.SetResourceReference(TextBlock.ForegroundProperty, "AccentBrush");
-        StatusDot.SetResourceReference(Border.BackgroundProperty, "AccentBrush");
+        EngineBadge.SetResourceReference(TextBlock.ForegroundProperty, "CpFgBrush");
+        StatusDot.SetResourceReference(Border.BackgroundProperty, "CpOkBrush");
 
         // The result badge identifies the engine; the footer keeps route + timing and screenshot privacy.
-        var totalMs = session.Timing.TotalElapsedMs + (ulong)Math.Max(0, _inputAcquisitionMs);
         var footerParts = new List<string>();
         if (session.InputSource == TranslationInputSource.Screenshot)
         {
@@ -1548,24 +1949,12 @@ public partial class TranslationPanelWindow : Window
                 ? TranslationSessionStateText.Describe(TranslationSessionState.Completed)
                 : pipelineNote;
 
-        var settings = _shellSettings();
         // PERF-HOTKEY-02: Move vocabulary star check out of the critical first-frame rendering path
         // to avoid holding lock(_gate) during initial render.
-        _ = Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+        RefreshStarStateAsync(source);
+        if (!isCached)
         {
-            if (!_closing && _vocabulary is not null)
-            {
-                var starred = _vocabulary.IsStarred(source, SourceLanguage, TargetLanguage);
-                UpdateStarIcon(starred);
-            }
-        });
-        if (!isCached && _gate.ShouldTriggerAutoCopy(settings.CopyTranslationAutomatically))
-        {
-            var clean = MarkdownPresenter.ToPlainText(_translation, preserveListStructure: true);
-            if (await TrySetClipboardAsync(clean) && !_holdingSummary)
-            {
-                StatusText.Text = "翻译完成 · 已自动复制译文";
-            }
+            await AutoCopyCompletedTranslationAsync(updateStatusOnSuccess: true);
         }
 
         // Honest provenance, typed not string-matched: the free engine (plain
@@ -1582,9 +1971,30 @@ public partial class TranslationPanelWindow : Window
             StatusText.Text = TranslationStyleMenu.StyleStatusFor(session.PromptSupport) +
                 (copied ? " · 已自动复制译文" : "。");
         }
+        PushWebUiSnapshot();
     }
 
     private static void ShowIfPresent(System.Windows.Controls.TextBox target, string value, Func<string, string> format, UIElement? container = null)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            target.Visibility = Visibility.Collapsed;
+            if (container is not null)
+            {
+                container.Visibility = Visibility.Collapsed;
+            }
+            target.Text = string.Empty;
+            return;
+        }
+        target.Text = format(value.Trim());
+        target.Visibility = Visibility.Visible;
+        if (container is not null)
+        {
+            container.Visibility = Visibility.Visible;
+        }
+    }
+
+    private static void ShowIfPresent(MarkdownText target, string value, Func<string, string> format, UIElement? container = null)
     {
         if (string.IsNullOrWhiteSpace(value))
         {
@@ -1620,12 +2030,6 @@ public partial class TranslationPanelWindow : Window
 
     private void RenderFailure(string message, TranslationErrorKind kind = TranslationErrorKind.Unknown)
     {
-        if (_holdingSummary)
-        {
-            _translationNote = message;
-            _reading.CaptureTranslation(_translation, _translationNote);
-            return;
-        }
         RenderState(TranslationSessionState.Failed);
         SetTranslationContent(FriendlyError(message, kind), isMarkdown: false);
         TranslationTextBox.SetResourceReference(Control.ForegroundProperty, "TextPrimaryBrush");
@@ -1651,6 +2055,8 @@ public partial class TranslationPanelWindow : Window
             SetRouteText("可检查网络或设置后重试");
         }
         SetResultActionsEnabled(false);
+        UpdateReadingBudget();
+        PushWebUiSnapshot();
     }
 
     private void SetResultActionsEnabled(bool enabled)
@@ -1658,6 +2064,7 @@ public partial class TranslationPanelWindow : Window
         ResultCopyBtn.IsEnabled = enabled;
         ResultSpeakBtn.IsEnabled = enabled;
         StarToggle.IsEnabled = enabled;
+        ResultWriteBackBtn.IsEnabled = enabled;
     }
 
     /// <summary>
@@ -1689,9 +2096,14 @@ public partial class TranslationPanelWindow : Window
     {
         TranslationErrorKind.RateLimited => "翻译请求被限流，请稍后重试",
         TranslationErrorKind.OfflineOnly or TranslationErrorKind.NetworkDisabled => "模型网络目前未启用",
+        TranslationErrorKind.Timeout => "模型响应超时",
         TranslationErrorKind.Transport => "这次没有翻译成功",
         TranslationErrorKind.Configuration => "还差一步：配置模型密钥",
         TranslationErrorKind.Unauthorized => "密钥无效或没有权限",
+        // 截图线路不可用（模式与缺环不一致）与「OCR 识别不出文字」共用 OcrFailed
+        // 类型；头条必须按真实原因分开，不能把「视觉模式没有图片服务」说成
+        // 「本地 OCR 没能识别出文字」。原文在下方解释区完整保留。
+        TranslationErrorKind.OcrFailed when IsUnavailableScreenshotRoute(message) => "截图翻译线路不可用",
         TranslationErrorKind.OcrFailed => "本地 OCR 没能识别出文字",
         TranslationErrorKind.ServerError => "翻译引擎服务端错误，请稍后重试",
         TranslationErrorKind.ParseError => "翻译引擎返回了无法解析的响应",
@@ -1701,6 +2113,11 @@ public partial class TranslationPanelWindow : Window
         // 不会成会话，Unknown 里可能藏着上面词典能识别的措辞。
         _ => FriendlyErrorByMessage(message),
     };
+
+    /// <summary>协调器为「截图线路不可用」生成的稳定文案前缀（见 TranslationCoordinator.DescribeUnavailableScreenshotRoute）。</summary>
+    internal static bool IsUnavailableScreenshotRoute(string message) =>
+        message.StartsWith("截图翻译方式设为", StringComparison.Ordinal) ||
+        message.StartsWith("没有可用的截图翻译线路", StringComparison.Ordinal);
 
     private static string FriendlyErrorByMessage(string message)
     {
@@ -1742,8 +2159,18 @@ public partial class TranslationPanelWindow : Window
         {
             return "本地 OCR 没能识别出文字";
         }
+        if (message.Contains("超时", StringComparison.Ordinal) ||
+            message.Contains("timed out", StringComparison.OrdinalIgnoreCase) ||
+            message.Contains("timeout", StringComparison.OrdinalIgnoreCase))
+        {
+            return "模型响应超时";
+        }
         if (message.Contains("网络访问未启用", StringComparison.Ordinal) ||
-            message.Contains("网络", StringComparison.Ordinal) ||
+            message.Contains("模型网络目前未启用", StringComparison.Ordinal) ||
+            message.Contains("网络未启用", StringComparison.Ordinal) ||
+            message.Contains("网络翻译已关闭", StringComparison.Ordinal) ||
+            message.Contains("联网已关闭", StringComparison.Ordinal) ||
+            message.Contains("网络已关闭", StringComparison.Ordinal) ||
             message.Contains("Safe", StringComparison.OrdinalIgnoreCase))
         {
             return "模型网络目前未启用";
@@ -1752,12 +2179,6 @@ public partial class TranslationPanelWindow : Window
             message.Contains("选区", StringComparison.Ordinal))
         {
             return "没有读到选中的文字";
-        }
-        if (message.Contains("超时", StringComparison.Ordinal) ||
-            message.Contains("timed out", StringComparison.OrdinalIgnoreCase) ||
-            message.Contains("timeout", StringComparison.OrdinalIgnoreCase))
-        {
-            return "模型响应超时";
         }
         if (message.Contains("500", StringComparison.Ordinal) ||
             message.Contains("502", StringComparison.Ordinal) ||
@@ -1786,6 +2207,11 @@ public partial class TranslationPanelWindow : Window
 
     private async void Retry_Click(object sender, RoutedEventArgs e)
     {
+        if (_comparisonActive)
+        {
+            await RetrySelectedComparisonTabAsync();
+            return;
+        }
         var retry = _retry;
         if (retry is null)
         {
@@ -1833,23 +2259,18 @@ public partial class TranslationPanelWindow : Window
 
     private async void ResultCopy_Click(object sender, RoutedEventArgs e)
     {
-        var text = _holdingSummary ? _summaryStreamText : _translation;
-        if (!ResultCopyBtn.IsEnabled || string.IsNullOrWhiteSpace(text) || (!_holdingSummary && !_gate.CanCopy))
+        var text = _translation;
+        if (!ResultCopyBtn.IsEnabled || string.IsNullOrWhiteSpace(text) || !CanCopyCurrentResult)
         {
             return;
         }
-        var summaryView = _holdingSummary;
-        var generation = _summaryViewGeneration;
         var epoch = _gate.CurrentEpoch;
         var clean = MarkdownPresenter.ToPlainText(text, preserveListStructure: true);
         var copied = await TrySetClipboardAsync(clean);
-        if (_closing || summaryView != _holdingSummary ||
-            generation != _summaryViewGeneration || epoch != _gate.CurrentEpoch) return;
+        if (_closing || epoch != _gate.CurrentEpoch) return;
         if (copied)
         {
-            StatusText.Text = summaryView
-                ? (!_summaryComplete && !_summaryLifecycle.IsRunning ? "内容不完整 · 已复制要点" : "已复制要点")
-                : "已复制译文到剪贴板";
+            StatusText.Text = "已复制译文到剪贴板";
             ShowCopyFeedback(ResultCopyIcon);
             await Task.Delay(1400);
             EndCopyFeedback(ResultCopyIcon, _resultCopyIconFillBinding);
@@ -1857,6 +2278,50 @@ public partial class TranslationPanelWindow : Window
         else
         {
             StatusText.Text = "复制失败，剪贴板被占用";
+        }
+    }
+
+    private async void ResultWriteBack_Click(object sender, RoutedEventArgs e)
+    {
+        if (!ResultWriteBackBtn.IsEnabled || string.IsNullOrWhiteSpace(_translation) || !CanPerformCurrentResultActions)
+        {
+            return;
+        }
+        await WriteBackTranslationAsync(_translation);
+    }
+
+    private async Task WriteBackTranslationAsync(string rawText, string? engineName = null)
+    {
+        var clean = MarkdownPresenter.ToPlainText(rawText, preserveListStructure: true);
+        if (string.IsNullOrWhiteSpace(clean))
+        {
+            StatusText.Text = "译文为空，无法写回原窗口";
+            PostWebUiToast("译文为空，无法写回");
+            return;
+        }
+        if (ReplaceInSourceWindowRequested is null)
+        {
+            StatusText.Text = "当前会话不支持写回原窗口";
+            PostWebUiToast(StatusText.Text);
+            return;
+        }
+        StatusText.Text = "正在写回原窗口…";
+        try
+        {
+            var replaced = await ReplaceInSourceWindowRequested(clean);
+            if (_closing) return;
+            StatusText.Text = replaced
+                ? (string.IsNullOrWhiteSpace(engineName) ? "已写回原窗口" : $"已将 {engineName} 译文写回原窗口")
+                : "原窗口已不可替换，请手动复制译文";
+            PostWebUiToast(StatusText.Text);
+        }
+        catch (Exception ex)
+        {
+            if (!_closing)
+            {
+                StatusText.Text = $"写回失败：{ex.Message}";
+                PostWebUiToast(StatusText.Text);
+            }
         }
     }
 
@@ -1902,20 +2367,48 @@ public partial class TranslationPanelWindow : Window
     /// unsafe expansions are refused downstream by keeping the result
     /// actions gated there.
     /// </summary>
-    internal TranslationSessionState CurrentSessionState => _gate.Stage switch
-    {
-        TranslationPanelStage.Completed => TranslationSessionState.Completed,
-        TranslationPanelStage.FailedWithPartial or
-        TranslationPanelStage.FailedWithoutPartial => TranslationSessionState.Failed,
-        _ => TranslationSessionState.Cancelled,
-    };
+    internal TranslationSessionState CurrentSessionState =>
+        _comparisonActive && SelectedComparisonTab is { } tab
+            ? tab.Stage switch
+            {
+                ComparisonSlotStage.Completed => TranslationSessionState.Completed,
+                ComparisonSlotStage.Partial or ComparisonSlotStage.Failed or ComparisonSlotStage.Blocked => TranslationSessionState.Failed,
+                _ => TranslationSessionState.Cancelled,
+            }
+            : _gate.Stage switch
+            {
+                TranslationPanelStage.Completed => TranslationSessionState.Completed,
+                TranslationPanelStage.FailedWithPartial or
+                TranslationPanelStage.FailedWithoutPartial => TranslationSessionState.Failed,
+                _ => TranslationSessionState.Cancelled,
+            };
 
     private void ExpandButton_Click(object sender, RoutedEventArgs e)
     {
         var text = SourceInputBox.Text;
         var sourceLang = SourceLanguage;
         var targetLang = TargetLanguage;
-        var translation = _translation;
+        var translation = !_comparisonActive && _webUiEditedTranslations.TryGetValue(0, out var singleEdited)
+            ? singleEdited
+            : _translation;
+
+        if (_comparisonActive && _comparisonTabs.Count > 0)
+        {
+            var transferItems = BuildComparisonTransferItems();
+            var hasComparisonContent = !string.IsNullOrWhiteSpace(text) ||
+                transferItems.Any(item => !string.IsNullOrWhiteSpace(item.Text));
+            if (!hasComparisonContent)
+            {
+                return;
+            }
+            if (OpenComparisonInMainRequested is not null)
+            {
+                OpenComparisonInMainRequested.Invoke(text, targetLang, sourceLang, transferItems);
+                Close();
+                return;
+            }
+        }
+
         // Nothing to hand over (fresh, cleared panel): expanding would only
         // wipe the workbench with an empty non-Completed state, so refuse.
         if (string.IsNullOrWhiteSpace(text) && string.IsNullOrWhiteSpace(translation))
@@ -1933,17 +2426,22 @@ public partial class TranslationPanelWindow : Window
     private void SourceClear_Click(object sender, RoutedEventArgs e)
     {
         CancelOperation();
+        _adHocComparisonSettings = null;
+        ClearComparisonState();
         CancelSummary();
-        _holdingSummary = false;
+        CollapseSummaryDrawer(cancelRunning: false, clearText: true);
         _reading.ClearSummaryDisplay();
-        _summaryStreamText = string.Empty;
-        _summaryComplete = false;
         _translationSession = null;
         _gate.ResetToIdle();
+        _webUiEditedTranslations.Clear();
         SourceInputBox.Clear();
         SetTranslationContent(string.Empty);
         _retry = null;
         _screenshot = null;
+        _userEditedRecognizedSource = false;
+        DeactivateLocalOcrSourceUi();
+        SourceLabel.Text = "原文";
+        SetSourceKindLabel("· 输入");
         PhoneticText.Visibility = Visibility.Collapsed;
         ExplanationText.Visibility = Visibility.Collapsed;
         ExplanationBox.Visibility = Visibility.Collapsed;
@@ -1954,7 +2452,9 @@ public partial class TranslationPanelWindow : Window
         SetResultActionsEnabled(false);
         ResetRetryButtonLabel();
         RenderIdle();
-        SourceInputBox.Focus();
+        RefreshRouteSelection();
+        RefreshSummaryCapability();
+        SetSourceExpanded(true, focusEditor: true);
     }
 
     private void MergeLines_Click(object sender, RoutedEventArgs e)
@@ -2045,15 +2545,7 @@ public partial class TranslationPanelWindow : Window
 
     private void ResultSpeak_Click(object sender, RoutedEventArgs e)
     {
-        if (_holdingSummary)
-        {
-            if (_summaryComplete && !string.IsNullOrWhiteSpace(_summaryStreamText))
-            {
-                SpeakOrStop(MarkdownPresenter.ToPlainText(_summaryStreamText), TargetLanguage);
-            }
-            return;
-        }
-        if (!_gate.CanPerformResultActions || string.IsNullOrWhiteSpace(_translation))
+        if (!CanPerformCurrentResultActions || string.IsNullOrWhiteSpace(_translation))
         {
             return;
         }
@@ -2073,7 +2565,7 @@ public partial class TranslationPanelWindow : Window
 
     private async void StarToggle_Click(object sender, RoutedEventArgs e)
     {
-        if (_holdingSummary || !_gate.CanPerformResultActions || _vocabulary is null) return;
+        if (!CanPerformCurrentResultActions || _vocabulary is null) return;
         var source = SourceInputBox.Text.Trim();
         if (string.IsNullOrWhiteSpace(source) || string.IsNullOrWhiteSpace(_translation)) return;
 
@@ -2088,12 +2580,13 @@ public partial class TranslationPanelWindow : Window
 
         // A failed write must not light the star: reflect the store's actual
         // state and say what went wrong.
-        UpdateStarIcon(result.Persisted
-            ? result.Starred
-            : _vocabulary.IsStarred(source, SourceLanguage, TargetLanguage));
         StatusText.Text = result.Persisted
             ? (result.Starred ? "已加入生词本" : "已从生词本移除")
             : result.DescribeFailureZh();
+        PostWebUiToast(StatusText.Text);
+        UpdateStarIcon(result.Persisted
+            ? result.Starred
+            : _vocabulary.IsStarred(source, SourceLanguage, TargetLanguage));
     }
 
     private void UpdateStarIcon(bool starred)
@@ -2103,6 +2596,7 @@ public partial class TranslationPanelWindow : Window
         // The accessibility name must follow the dynamic state so screen
         // readers announce the action the click will actually perform.
         System.Windows.Automation.AutomationProperties.SetName(StarToggle, (string)StarToggle.ToolTip);
+        PushWebUiSnapshot();
     }
 
     private void SettingsButton_Click(object sender, RoutedEventArgs e) => _openSettings?.Invoke(null);
@@ -2121,6 +2615,7 @@ public partial class TranslationPanelWindow : Window
         try
         {
             RefreshRouteSelection();
+            RefreshSingleEngineBrandVisual();
             TranslationStyleMenu.ApplyTo(StyleSelectorButton);
             StyleSelectorLabel.Text = TranslationStyleMenu.ActiveLabel();
         }
@@ -2128,6 +2623,19 @@ public partial class TranslationPanelWindow : Window
         {
             // The selector is additive UI; never break the panel over it.
         }
+    }
+
+    private void RefreshSingleEngineBrandVisual()
+    {
+        if (SingleBrandBadge is null || SingleBrandIcon is null)
+        {
+            return;
+        }
+        var key = ResolveCurrentSingleBrandKey();
+        var visual = ServicesSection.ResolveBrandVisual(key);
+        SingleBrandBadge.SetResourceReference(Border.BackgroundProperty, "CpSubtleBrush");
+        SingleBrandIcon.Data = ResolveCompactBrandGeometry(key, visual.Icon);
+        SingleBrandIcon.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "CpFgMutedBrush");
     }
 
     private System.Windows.Controls.ContextMenu? _routeMenu;
@@ -2138,6 +2646,24 @@ public partial class TranslationPanelWindow : Window
         if (RouteSelectorButton is null || RouteSelectorLabel is null) return;
         try
         {
+            var effectiveComparison = GetEffectiveComparisonSettings();
+            if (effectiveComparison is not null && effectiveComparison.IsComparisonActive)
+            {
+                var routes = _coordinator.ResolveComparisonRoutes(effectiveComparison);
+                var names = string.Join(" · ", routes.Select(r => r.DisplayName));
+                if (RouteSelectorIcon is not null && TryFindResource("IconLayout") is Geometry layoutGeo)
+                {
+                    RouteSelectorIcon.Data = layoutGeo;
+                }
+                RouteSelectorLabel.Text = $"{routes.Count} 路";
+                RouteSelectorButton.ToolTip = $"多引擎同时翻译：{names}\n点击切换线路或关闭对比 ({InterfaceKeys.ModelHotkey.DisplayName})";
+                RouteSelectorButton.IsEnabled = !_switchingRoute;
+                return;
+            }
+            if (RouteSelectorIcon is not null && TryFindResource("IconProvider") is Geometry providerGeo)
+            {
+                RouteSelectorIcon.Data = providerGeo;
+            }
             var route = TextRouteMenu.ReadCurrent();
             RouteSelectorLabel.Text = route.Label;
             RouteSelectorButton.ToolTip = (route.Detail ?? string.Empty) +
@@ -2149,10 +2675,15 @@ public partial class TranslationPanelWindow : Window
             RouteSelectorButton.ToolTip = "无法读取引擎配置，请打开设置检查。";
         }
         RouteSelectorButton.IsEnabled = !_switchingRoute;
+        PushWebUiSnapshot();
     }
 
-    internal System.Windows.Controls.ContextMenu BuildTextRouteMenu() =>
-        TextRouteMenu.Create(id => _ = SwitchProfileRouteAsync(id), SwitchPublicRouteAsync, () => _openSettings?.Invoke("Provider"));
+    internal System.Windows.Controls.ContextMenu BuildTextRouteMenu()
+    {
+        var menu = TextRouteMenu.Create(id => _ = SwitchProfileRouteAsync(id), SwitchPublicRouteAsync, () => _openSettings?.Invoke("Provider"), SwitchCustomApiRouteAsync);
+        AppendComparisonMenuItems(menu);
+        return menu;
+    }
 
     private void RouteSelector_Click(object sender, RoutedEventArgs e)
     {
@@ -2191,6 +2722,12 @@ public partial class TranslationPanelWindow : Window
         return (ok, error);
     });
 
+    private Task SwitchCustomApiRouteAsync(string customApiId) => ChangeTextRouteAsync(() =>
+    {
+        var ok = ProfileManager.TrySwitchToCustomTranslationApi(customApiId, out var error);
+        return (ok, error);
+    });
+
     private async Task ChangeTextRouteAsync(Func<(bool Ok, string Error)> change)
     {
         if (_switchingRoute) return;
@@ -2204,19 +2741,43 @@ public partial class TranslationPanelWindow : Window
         StatusText.Text = "正在切换…";
         try
         {
-            var result = await Task.Run(change);
+            var result = await Task.Run(() =>
+            {
+                var currentComparison = ComparisonSettings.NormalizeOrEmpty(ShellSettingsStore.Load().TranslationComparison);
+                if (currentComparison.Enabled)
+                {
+                    ShellSettingsStore.Update(s => s with
+                    {
+                        TranslationComparison = (s.TranslationComparison ?? ComparisonSettings.Empty) with { Enabled = false },
+                    });
+                }
+                return change();
+            });
             if (result.Ok)
             {
+                _adHocComparisonSettings = null;
+                CancelComparisonWork(collapseTabs: true);
                 StatusText.Text = "已切换模型";
-                var text = SourceInputBox.Text?.Trim();
-                if (!string.IsNullOrWhiteSpace(text) && text != "（模型未回传识别文本）")
+                if (_screenshot is { Length: > 0 } screenshot && !_userEditedRecognizedSource)
                 {
-                    _ = RetranslateCurrentTextAsync(forceRefresh: true);
+                    if (_sourceKind == "取字")
+                    {
+                        _retry = (token, ep) => RecognizeOcrAsync(screenshot, token, ep);
+                        _ = RunOperationAsync((cancellation, ep) => RecognizeOcrAsync(screenshot, cancellation, ep));
+                    }
+                    else
+                    {
+                        _retry = (token, ep) => TranslateScreenshotAsync(screenshot, token, ep);
+                        _ = RunOperationAsync((cancellation, ep) => TranslateScreenshotAsync(screenshot, cancellation, ep));
+                    }
                 }
-                else if (_screenshot is { Length: > 0 } screenshot)
+                else
                 {
-                    _retry = (token, ep) => TranslateScreenshotAsync(screenshot, token, ep);
-                    _ = RunOperationAsync((cancellation, ep) => TranslateScreenshotAsync(screenshot, cancellation, ep));
+                    var text = SourceInputBox.Text?.Trim();
+                    if (!string.IsNullOrWhiteSpace(text) && text != "（模型未回传识别文本）")
+                    {
+                        _ = RetranslateCurrentTextAsync(forceRefresh: true);
+                    }
                 }
             }
             else
@@ -2240,6 +2801,22 @@ public partial class TranslationPanelWindow : Window
 
     private void RefreshSummaryCapability()
     {
+        if (_comparisonActive)
+        {
+            var explicitProfileId = SelectedComparisonSummaryProfileId();
+            if (explicitProfileId is null)
+            {
+                if (_holdingSummary) CollapseSummaryDrawer(cancelRunning: true, clearText: false);
+                ShowSummaryChoice.Visibility = Visibility.Collapsed;
+                return;
+            }
+            var tabCapability = RouteCapabilityService.EvaluateByProfileId(explicitProfileId);
+            var tabCanSummarize = tabCapability.State is RouteCapabilityState.Available or RouteCapabilityState.Unknown;
+            ShowSummaryChoice.IsEnabled = tabCanSummarize || _holdingSummary;
+            ShowSummaryChoice.ToolTip = tabCanSummarize ? "提炼核心要点" : tabCapability.Reason;
+            ShowSummaryChoice.Visibility = tabCanSummarize || _holdingSummary ? Visibility.Visible : Visibility.Collapsed;
+            return;
+        }
         var capability = RouteCapabilityService.EvaluateCurrent();
         var canSummarize = capability.State is RouteCapabilityState.Available or RouteCapabilityState.Unknown;
         ShowSummaryChoice.IsEnabled = canSummarize || _holdingSummary;
@@ -2251,9 +2828,10 @@ public partial class TranslationPanelWindow : Window
             CancelSummary();
         }
         var isPublicRoute = capability.RouteKind == RouteKind.FreeEngine;
-        if (isPublicRoute && _holdingSummary) ShowStoredTranslation();
+        if (isPublicRoute && _holdingSummary) CollapseSummaryDrawer(cancelRunning: true, clearText: false);
         var shouldShow = !isPublicRoute && (canSummarize || _holdingSummary);
         ShowSummaryChoice.Visibility = shouldShow ? Visibility.Visible : Visibility.Collapsed;
+        PushWebUiSnapshot();
     }
 
     private void StyleSelector_Click(object sender, RoutedEventArgs e)
@@ -2290,6 +2868,20 @@ public partial class TranslationPanelWindow : Window
 
     private async Task RetranslateCurrentTextAsync(bool forceRefresh)
     {
+        if (_screenshot is { Length: > 0 } screenshot && !_userEditedRecognizedSource)
+        {
+            if (_sourceKind == "取字")
+            {
+                _retry = (token, ep) => RecognizeOcrAsync(screenshot, token, ep);
+                await RunOperationAsync((cancellation, ep) => RecognizeOcrAsync(screenshot, cancellation, ep));
+            }
+            else
+            {
+                _retry = (token, ep) => TranslateScreenshotAsync(screenshot, token, ep);
+                await RunOperationAsync((cancellation, ep) => TranslateScreenshotAsync(screenshot, cancellation, ep));
+            }
+            return;
+        }
         var text = SourceInputBox.Text?.Trim();
         if (string.IsNullOrWhiteSpace(text) || text == "（模型未回传识别文本）") return;
         _screenshot = null;
@@ -2317,20 +2909,21 @@ public partial class TranslationPanelWindow : Window
 
     private void SourceInputBox_TextChanged(object sender, System.Windows.Controls.TextChangedEventArgs e)
     {
+        UpdateSourcePreviewText();
         // Programmatic source writes (selection/screenshot/OCR/session restore)
         // are not user edits and must not cancel the running request.
         if (_sourceWriteSuspended) return;
+        CancelAllComparisonSummaries();
         if (_summaryLifecycle.IsRunning || _holdingSummary)
         {
             CancelSummary();
-            _summaryStreamText = string.Empty;
-            _summaryComplete = false;
+            CollapseSummaryDrawer(cancelRunning: false, clearText: true);
             _reading.ClearSummaryDisplay();
-            if (_holdingSummary) ShowStoredTranslation();
         }
         // Result delivery and session restore may synchronize the source box
         // after setting the result. That is not an edit to a different source.
         if (string.Equals(SourceInputBox.Text.Trim(), _translationSource?.Trim(), StringComparison.Ordinal)) return;
+        _userEditedRecognizedSource = true;
         // T9.21：流式中编辑原文与工作台同契约——取消旧请求并围栏 epoch，
         // 让排队回调失效，避免把旧译文当成新原文的结果。
         if (_operation is not null)
@@ -2339,22 +2932,37 @@ public partial class TranslationPanelWindow : Window
             _gate.BeginNewOperation();
         }
         if (_operation is null && string.IsNullOrEmpty(_translation) && !_holdingSummary &&
-            _gate.Stage == TranslationPanelStage.Idle)
+            _gate.Stage == TranslationPanelStage.Idle && !_comparisonActive)
         {
             return;
         }
-        ClearResultForLanguageChange();
+        ClearResultForLanguageChange(preserveScreenshot: false);
         _gate.ResetToIdle();
         _screenshot = null;
-        _sourceKind = "输入";
-        SetSourceKindLabel("· 输入");
+        if (!_isLocalOcrSession)
+        {
+            _sourceKind = "输入";
+            SetSourceKindLabel("· 输入");
+        }
         RenderIdle();
-        StatusText.Text = $"原文已修改，按 {Services.InterfaceKeys.TranslateKeyName} 翻译";
+        StatusText.Text = _isLocalOcrSession
+            ? "原文已修改，按 Enter 重译"
+            : $"原文已修改，按 {Services.InterfaceKeys.TranslateKeyName} 翻译";
+        if (!_updatingSourceFromWebUi)
+        {
+            PushWebUiSnapshot();
+        }
     }
 
     private async void SourceInputBox_KeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key != Key.Enter || Keyboard.Modifiers != ModifierKeys.Control)
+        if (e.Key != Key.Enter)
+        {
+            return;
+        }
+        var isTranslateShortcut = Keyboard.Modifiers == ModifierKeys.Control ||
+            (_isLocalOcrSession && Keyboard.Modifiers == ModifierKeys.None);
+        if (!isTranslateShortcut)
         {
             return;
         }
@@ -2376,6 +2984,7 @@ public partial class TranslationPanelWindow : Window
         }
         _sourceKind = _sourceKind is "截图" or "固定区域" ? _sourceKind : "输入";
         _screenshot = null;
+        _userEditedRecognizedSource = true;
         _retry = (token, ep) => TranslateTextAsync(text, token, ep, forceRefresh: true);
         var styleNotice = NotifyStyleBeforeTranslate();
         await RunOperationAsync((cancellation, ep) => TranslateTextAsync(text, cancellation, ep), styleNotice);
@@ -2388,10 +2997,15 @@ public partial class TranslationPanelWindow : Window
             return;
         }
         PersistLanguagePair();
-        ClearResultForLanguageChange();
-        if (_operation is null && !string.IsNullOrWhiteSpace(SourceInputBox.Text))
+        var keepScreenshot = _screenshot is { Length: > 0 } && !_userEditedRecognizedSource;
+        if (_operation is not null)
         {
-            _ = RetranslateCurrentTextAsync();
+            CancelOperation();
+        }
+        ClearResultForLanguageChange(preserveScreenshot: keepScreenshot);
+        if (keepScreenshot || !string.IsNullOrWhiteSpace(SourceInputBox.Text))
+        {
+            _ = RetranslateCurrentTextAsync(forceRefresh: false);
         }
         else
         {
@@ -2402,10 +3016,7 @@ public partial class TranslationPanelWindow : Window
     private void SwapLangButton_Click(object sender, RoutedEventArgs e)
     {
         CancelSummary();
-        if (_holdingSummary)
-        {
-            ShowStoredTranslation();
-        }
+        CollapseSummaryDrawer(cancelRunning: false, clearText: true);
 
         var (source, target) = LanguageCatalog.Swap(SourceLanguage, TargetLanguage);
 
@@ -2422,6 +3033,8 @@ public partial class TranslationPanelWindow : Window
             WriteSourceText(swapped);
             SetTranslationContent(string.Empty);
             _screenshot = null;
+            _userEditedRecognizedSource = true;
+            DeactivateLocalOcrSourceUi();
             _sourceKind = "输入";
         }
 
@@ -2437,10 +3050,15 @@ public partial class TranslationPanelWindow : Window
         }
         PersistLanguagePair();
 
-        ClearResultForLanguageChange();
-        if (!string.IsNullOrWhiteSpace(SourceInputBox.Text))
+        var keepScreenshot = _screenshot is { Length: > 0 } && !_userEditedRecognizedSource;
+        if (_operation is not null)
         {
-            _ = RetranslateCurrentTextAsync();
+            CancelOperation();
+        }
+        ClearResultForLanguageChange(preserveScreenshot: keepScreenshot);
+        if (keepScreenshot || !string.IsNullOrWhiteSpace(SourceInputBox.Text))
+        {
+            _ = RetranslateCurrentTextAsync(forceRefresh: false);
         }
         else
         {
@@ -2469,16 +3087,16 @@ public partial class TranslationPanelWindow : Window
             TargetLangCombo.SelectedItem = target;
         }
         finally { _languageChangeSuspended = false; }
-        ClearResultForLanguageChange();
+        ClearResultForLanguageChange(preserveScreenshot: !_userEditedRecognizedSource);
         StatusText.Text = $"语言已同步，按 {Services.InterfaceKeys.TranslateKeyName} 翻译";
     }
 
-    private void ClearResultForLanguageChange()
+    private void ClearResultForLanguageChange(bool preserveScreenshot = false)
     {
+        _webUiEditedTranslations.Clear();
+        ClearComparisonState(preserveAdHocOverride: preserveScreenshot || _adHocComparisonSettings is not null);
         CancelSummary();
-        _summaryStreamText = string.Empty;
-        _summaryComplete = false;
-        _holdingSummary = false;
+        CollapseSummaryDrawer(cancelRunning: false, clearText: true);
         _reading.ClearSummaryDisplay();
         _translationSession = null;
         _reading.CaptureTranslation(string.Empty, string.Empty);
@@ -2491,7 +3109,12 @@ public partial class TranslationPanelWindow : Window
         WarningBox.Visibility = Visibility.Collapsed;
         TermsList.Visibility = Visibility.Collapsed;
         PhoneticText.Visibility = Visibility.Collapsed;
+        if (!preserveScreenshot)
+        {
+            _screenshot = null;
+        }
         _retry = null;
+        UpdateReadingBudget();
     }
 
     /// <summary>Remembers the pair without overwriting other settings.</summary>
@@ -2544,14 +3167,17 @@ public partial class TranslationPanelWindow : Window
         // No window-level fade: animating the whole window's opacity breaks
         // ClearType on every glyph and makes text blur-then-sharpen.
         PositionNearAnchor();
+        OnWebUiLoaded();
     }
 
     /// <summary>A05: the gate approves automatic side effects only while the
     /// window is actually visible; every Hide/Show path flows through here.</summary>
     private void OnIsVisibleChanged(object? sender, DependencyPropertyChangedEventArgs e)
     {
-        _gate.WindowVisible = e.NewValue is true;
-        if (e.NewValue is true)
+        var visible = e.NewValue is true;
+        _gate.WindowVisible = visible;
+        OnWebUiVisibilityChanged(visible);
+        if (visible)
         {
             // The panel lives across shows: the engine (and therefore style
             // support) may have changed since it was last on screen.
@@ -2579,6 +3205,7 @@ public partial class TranslationPanelWindow : Window
         _readyForKeyboard = true;
         Activate();
         Focus();
+        OnWebUiAllowKeyboardInteraction();
     }
 
     protected override async void OnPreviewKeyDown(KeyEventArgs e)
@@ -2616,6 +3243,10 @@ public partial class TranslationPanelWindow : Window
             // When reading summary, cancel summary first; if translation is also running, next Esc cancels it; final Esc hides panel.
             // When reading translation, cancel translation first; if summary is also running, next Esc cancels it; final Esc hides panel.
             // Running requests always cancel before window hiding, keeping partial results intact.
+            if (_comparisonActive && CancelRunningComparisonSummaries())
+            {
+                return;
+            }
             if (_holdingSummary)
             {
                 if (_summaryLifecycle.IsRunning)
@@ -2698,7 +3329,13 @@ public partial class TranslationPanelWindow : Window
         // Ctrl+Shift+C: copy translation directly
         if (e.Key == Key.C && Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift))
         {
-            if (ResultCopyBtn.IsEnabled && !string.IsNullOrWhiteSpace(_holdingSummary ? _summaryStreamText : _translation))
+            if (_comparisonActive && SelectedComparisonTab is { } selectedTab && HasCopyableComparisonText(selectedTab))
+            {
+                e.Handled = true;
+                await CopyComparisonCardAsync(selectedTab);
+                return;
+            }
+            if (ResultCopyBtn.IsEnabled && !string.IsNullOrWhiteSpace(_translation))
             {
                 e.Handled = true;
                 ResultCopy_Click(this, new RoutedEventArgs());
@@ -2756,15 +3393,10 @@ public partial class TranslationPanelWindow : Window
         base.OnClosing(e);
     }
 
-    private static bool ForegroundBelongsToThisProcess()
+    private bool ForegroundBelongsToThisProcess()
     {
         var foreground = NativeMethods.GetForegroundWindow();
-        if (foreground == 0)
-        {
-            return false;
-        }
-        _ = NativeMethods.GetWindowThreadProcessId(foreground, out var processId);
-        return processId == Environment.ProcessId;
+        return CompactWebUiHost.IsOwnOrWebViewProcessWindow(foreground, _webView);
     }
 
     private void TrackDropDown(ComboBox comboBox)
@@ -2848,6 +3480,7 @@ public partial class TranslationPanelWindow : Window
         var pinned = PinToggle.IsChecked == true;
         StatusText.Text = pinned ? "浮窗已固定" : "浮窗已取消固定";
         RefreshPinTooltip();
+        PushWebUiSnapshot();
     }
 
     /// <summary>
@@ -2895,12 +3528,10 @@ public partial class TranslationPanelWindow : Window
         var scale = ScreenGeometry.ScaleOfMonitorAtPixel(new Point(
             _anchorPixels.Left + (_anchorPixels.Width / 2),
             _anchorPixels.Top + (_anchorPixels.Height / 2)));
-        var widthDip = ActualWidth > 0 ? ActualWidth : (Width > 0 ? Width : 540);
-        // Fallback matches the XAML Height/MinHeight (380): the old 360
-        // fallback disagreed with the real minimum and clipped the footer.
+        var widthDip = ActualWidth > 0 ? ActualWidth : (Width > 0 ? Width : 460);
         var heightDip = !double.IsNaN(Height) && Height > 0
             ? Math.Max(ActualHeight, Height)
-            : (ActualHeight > 0 ? ActualHeight : 380);
+            : (ActualHeight > 0 ? ActualHeight : MinHeight);
         var sizePixels = new Size(widthDip * scale.X, heightDip * scale.Y);
         var workArea = ScreenGeometry.WorkAreaForAnchor(_anchorPixels);
 
@@ -2924,6 +3555,7 @@ public partial class TranslationPanelWindow : Window
 
     private void CancelOperation()
     {
+        CancelComparisonWork(collapseTabs: false);
         var operation = _operation;
         _operation = null;
         // P02: the UI-level cancel request, as close to the user's intent
@@ -2960,6 +3592,7 @@ public partial class TranslationPanelWindow : Window
         {
             _sourceWriteSuspended = false;
         }
+        UpdateSourcePreviewText();
     }
 
     private void CancelSummary()
@@ -2990,6 +3623,7 @@ public partial class TranslationPanelWindow : Window
     {
         CancelOperation();
         CancelSummary();
+        CancelAllComparisonSummaries();
         var session = CreateSessionSnapshot();
         if (session is not null && !App.SharedSessionStore.TryStore(session, out var rejection))
         {
@@ -3019,15 +3653,36 @@ public partial class TranslationPanelWindow : Window
             _ => SessionOrigin.TranslationPanel
         };
 
-        var resultText = _translation ?? string.Empty;
+        var resultText = !_comparisonActive && _webUiEditedTranslations.TryGetValue(0, out var editedSingle)
+            ? editedSingle
+            : (_translation ?? string.Empty);
         var hasResult = !string.IsNullOrWhiteSpace(resultText);
         var state = CurrentSessionState;
         if (state != TranslationSessionState.Completed)
         {
+            if (_comparisonActive && SelectedComparisonTab is { } selectedTab)
+            {
+                var partial = GetComparisonResultForAction(selectedTab);
+                if ((selectedTab.Stage is ComparisonSlotStage.Streaming or ComparisonSlotStage.Partial or ComparisonSlotStage.Cancelled) &&
+                    !string.IsNullOrWhiteSpace(partial))
+                {
+                    resultText = partial;
+                    hasResult = true;
+                }
+                else
+                {
+                    resultText = string.Empty;
+                    hasResult = false;
+                }
+            }
             // 流式/整理中关闭时，异步取消回调还没机会把 gate 推进到
             // CancelledWithPartial：快照不能依赖它先完成。gate 是唯一权威，
             // 只要它握有真实流式文本，就必须立即按「已取消 · 不完整」保留。
-            if (!string.IsNullOrWhiteSpace(_gate.StreamedText))
+            else if (_webUiEditedTranslations.ContainsKey(0))
+            {
+                // Preserve explicit user edit (including emptied) instead of reviving _gate.StreamedText.
+            }
+            else if (!string.IsNullOrWhiteSpace(_gate.StreamedText))
             {
                 resultText = _gate.StreamedText;
                 hasResult = true;
@@ -3042,6 +3697,10 @@ public partial class TranslationPanelWindow : Window
             }
         }
         var isPartial = state != TranslationSessionState.Completed && hasResult;
+        if (!hasResult)
+        {
+            resultText = string.Empty;
+        }
 
         return StoredSession.Create(
             sessionId: _sessionId,
@@ -3065,8 +3724,25 @@ public partial class TranslationPanelWindow : Window
     internal void RestoreSession(StoredSession session)
     {
         ArgumentNullException.ThrowIfNull(session);
+        _adHocComparisonSettings = null;
+        _webUiEditedTranslations.Clear();
+        ClearComparisonState();
+        CollapseSummaryDrawer(cancelRunning: false, clearText: true);
         _sessionId = session.SessionId;
         SetFixedRegionBanner(null);
+        _userEditedRecognizedSource = false;
+        _isLocalOcrSession = session.Origin == SessionOrigin.ScreenshotOcr;
+        OcrEnglishNoticeBar.Visibility = Visibility.Collapsed;
+        SourceInputBox.MinHeight = _isLocalOcrSession ? 56 : 52;
+        _sourceKind = session.Origin switch
+        {
+            SessionOrigin.ScreenshotVision => "截图",
+            SessionOrigin.ScreenshotOcr => "取字",
+            _ => "划词",
+        };
+        SetSourceKindLabel($"· {_sourceKind}");
+        SetSourceExpanded(_isLocalOcrSession);
+        RefreshSingleEngineBrandVisual();
 
         WriteSourceText(session.SourceText);
         _translation = session.ResultText ?? string.Empty;
@@ -3159,7 +3835,9 @@ public partial class TranslationPanelWindow : Window
         {
             ResetRetryButtonLabel();
         }
+        UpdateReadingBudget();
         AllowKeyboardInteraction();
+        PushWebUiSnapshot();
     }
 
     /// <summary>Restores the retry button's default wording for in-session
@@ -3183,10 +3861,12 @@ public partial class TranslationPanelWindow : Window
         TtsService.Stop();
         CancelOperation();
         CancelSummary();
+        CancelAllComparisonSummaries();
         // 面板关闭后重试不再可能发生：释放截图与重试闭包（闭包本身
         // 捕获同一份 PNG 字节数组），避免已关闭面板长期钉住数 MB 内存。
         _screenshot = null;
         _retry = null;
+        DisposeWebUi();
         base.OnClosed(e);
     }
 

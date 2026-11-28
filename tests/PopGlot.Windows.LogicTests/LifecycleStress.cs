@@ -9,7 +9,7 @@ namespace PopGlot.Windows.LogicTests;
 
 /// <summary>
 /// C12 真机验收架（独立时段执行：exe lifecycle-stress）。
-/// 四窗口各 200 次真实 Show/Close：每次关窗后持 WeakReference，泵队排空
+/// 三种窗口各 200 次真实 Show/Close：每次关窗后持 WeakReference，泵队排空
 /// 调度回调，定期强制 GC 判活并采样 WS / 句柄 / 线程 / 托管堆 / 主题事件
 /// 订阅数，全部落盘 artifacts/lifecycle/。验收合同：GC 后对象回到稳定平台
 /// （窗口可回收、订阅数回基线、堆平台有界）；WS 不随次数单调增长。
@@ -26,8 +26,7 @@ internal static class LifecycleStress
 
     internal enum WindowFamily
     {
-        Main,
-        Settings,
+        Workbench,
         Panel,
         QuickSearch,
     }
@@ -346,8 +345,7 @@ internal static class LifecycleStress
     private static Window CreateWindow(WindowFamily family, HistoryStore history, VocabularyStore vocabulary) =>
         family switch
         {
-            WindowFamily.Main => new MainWindow(ShellSettings.Default, history, vocabulary),
-            WindowFamily.Settings => new SettingsWindow(ShellSettings.Default, history, vocabulary),
+            WindowFamily.Workbench => new WebWorkbenchWindow(new TranslationCoordinator(history, vocabulary), _ => { }),
             WindowFamily.Panel => new TranslationPanelWindow(
                 new Rect(100, 100, 20, 20), history, () => ShellSettings.Default, null, null, vocabulary),
             WindowFamily.QuickSearch => new QuickSearchWindow(history, vocabulary),
@@ -358,11 +356,8 @@ internal static class LifecycleStress
     {
         switch (family)
         {
-            case WindowFamily.Main:
-                ((MainWindow)window).AllowClose = true;
-                break;
-            case WindowFamily.Settings:
-                ((SettingsWindow)window).ForceClose = true;
+            case WindowFamily.Workbench:
+                ((WebWorkbenchWindow)window).ForceClose = true;
                 break;
             case WindowFamily.Panel:
                 ((TranslationPanelWindow)window).ForceClose = true;

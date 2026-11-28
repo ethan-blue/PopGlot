@@ -37,9 +37,17 @@ public partial class ServicesSection
         ChatGptLoginButton.IsEnabled = !busy;
         ChatGptCancelButton.Visibility = busy && !_cliCommitInProgress ? Visibility.Visible : Visibility.Collapsed;
         ChatGptAccountCombo.IsEnabled = ChatGptModelCombo.IsEnabled = !busy;
-        ChatGptRefreshButton.IsEnabled = ChatGptLogoutButton.IsEnabled = !busy && signedIn;
+        ChatGptRefreshButton.IsEnabled = !busy && signedIn;
+        ChatGptLogoutButton.IsEnabled = !busy && signedIn;
+        ChatGptLogoutButton.Visibility = signedIn ? Visibility.Visible : Visibility.Collapsed;
+        if (ChatGptEditTestButton is not null)
+        {
+            ChatGptEditTestButton.IsEnabled = !busy && signedIn && _directModelsCurrent && ChatGptModelCombo.SelectedItem is CliModel;
+        }
         ChatGptForgetAccountButton.IsEnabled = !busy && account is not null;
+        ChatGptForgetAccountButton.Visibility = account is not null ? Visibility.Visible : Visibility.Collapsed;
         ChatGptDisconnectButton.IsEnabled = !busy && _directProfileId is not null;
+        ChatGptDisconnectButton.Visibility = _directProfileId is not null ? Visibility.Visible : Visibility.Collapsed;
         if (OmpImportButton is not null)
         {
             OmpImportPanel.Visibility = _cliReady && _cliKind == EngineExecutionKind.OmpRpc && _cliConnection is not null &&
@@ -125,7 +133,7 @@ public partial class ServicesSection
         catch (Exception ex)
         {
             if (ex is ProfileActivationException)
-            { RefreshProfilesList(); EditorEmpty.Visibility = Visibility.Collapsed; ProfileChanged?.Invoke(); }
+            { RefreshProfilesList(); RefreshActiveSummaryPill(); UpdateSplitInspectorHeaders(); EditorEmpty.Visibility = Visibility.Collapsed; ProfileChanged?.Invoke(); }
             if (ReferenceEquals(_cliOperation, operation))
             {
                 status.Text = CliFailureText(ex);
@@ -208,7 +216,7 @@ public partial class ServicesSection
             try { await Task.Run(() => ProfileManager.SaveCliProfile(profile, editingId, use)); }
             catch (ProfileActivationException) { _directProfileId = profile.Id; throw; }
             _directProfileId = _editingProfileId = profile.Id;
-            RefreshProfilesList(); EditorEmpty.Visibility = Visibility.Collapsed; ProfileChanged?.Invoke();
+            RefreshProfilesList(); RefreshActiveSummaryPill(); UpdateSplitInspectorHeaders(); EditorEmpty.Visibility = Visibility.Collapsed; ProfileChanged?.Invoke();
             ClearEditorDirty();
             return use ? "已保存并使用 ChatGPT。" : "已保存 ChatGPT 连接。";
         }, "正在保存…", committing: true);
@@ -220,7 +228,7 @@ public partial class ServicesSection
         {
             if (id is not null) await Task.Run(() => ProfileManager.DisableCliProfile(id));
             _directTestIdentity = null; _directTestedAt = null; _directModelsCurrent = false; ChatGptModelCombo.ItemsSource = null;
-            RefreshProfilesList(); EditorEmpty.Visibility = Visibility.Collapsed; ProfileChanged?.Invoke();
+            RefreshProfilesList(); RefreshActiveSummaryPill(); UpdateSplitInspectorHeaders(); EditorEmpty.Visibility = Visibility.Collapsed; ProfileChanged?.Invoke();
             ClearEditorDirty();
             return "已断开此引擎。ChatGPT 登录保留，可重新选择模型保存。";
         }, "正在断开直连引擎…", committing: true);
@@ -274,7 +282,8 @@ public partial class ServicesSection
     private void SetDirectSourceIdentity()
     {
         ConnectionSourceTitle.Text = "ChatGPT";
-        ConnectionSourceDetail.Text = "官方账号直连，无需 CLI 或 API Key。";
+        ApplyBadgeVisual(ConnectionSourceBadge, ConnectionSourceIcon, ResolveBrandVisual("openai"));
+        ConnectionSourceDetail.Text = "官方账号直连，无需 API Key";
         ConnectionSourceDetail.ToolTip = "通过官方浏览器授权；内容直接发送到 OpenAI，并使用所选 ChatGPT 计划额度。账号授权独立保存并由 Windows 加密保护。请求可用性需显式测试确认。";
     }
 
@@ -309,7 +318,7 @@ public partial class ServicesSection
         await DirectOperation(async ct =>
         {
             var profile = await Task.Run(() => OmpApiKeyImporter.Import(model.Provider!, model.Id, confirmed, ct: ct), ct);
-            RefreshProfilesList(); EditorEmpty.Visibility = Visibility.Collapsed; ProfileChanged?.Invoke();
+            RefreshProfilesList(); RefreshActiveSummaryPill(); UpdateSplitInspectorHeaders(); EditorEmpty.Visibility = Visibility.Collapsed; ProfileChanged?.Invoke();
             OmpImportConsent.IsChecked = false;
             return $"已保存并切换到 {profile.Name}。尚未测试 API 直连，可在引擎列表测试。";
         }, "正在导入所选提供方的普通 API Key…", committing: true);

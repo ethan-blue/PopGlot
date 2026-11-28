@@ -314,7 +314,7 @@ internal static partial class DiagnosticsLog
     [GeneratedRegex(@"\b[a-f0-9]{40,}\b", RegexOptions.CultureInvariant)]
     private static partial Regex HexBlobRegex();
 
-    [GeneratedRegex(@"(?<base>https?://[^\s?""']+)\?[^\s""']+")]
+    [GeneratedRegex(@"(?<base>(?:https?|socks5h?)://[^\s?""']+)\?[^\s""']+")]
     private static partial Regex UrlQueryRegex();
 
     /// <summary>C:\Users\name, \\Users\name, /Users/name — the account name never survives.</summary>

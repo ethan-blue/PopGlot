@@ -36,7 +36,11 @@ internal sealed record UserDataBackupPackage(
     [property: JsonPropertyName("history")] IReadOnlyList<TranslationHistoryEntry>? History,
     [property: JsonPropertyName("vocabulary")] IReadOnlyList<VocabularyWord>? Vocabulary,
     [property: JsonPropertyName("shell_settings")] ShellSettings? ShellSettings,
-    [property: JsonPropertyName("product_config")] CoreProductConfig? ProductConfig);
+    [property: JsonPropertyName("product_config")] CoreProductConfig? ProductConfig,
+    /// <summary>Custom (non built-in) prompt templates; null in schema v1 packages.</summary>
+    [property: JsonPropertyName("prompt_templates")] IReadOnlyList<PromptTemplateDto>? PromptTemplates = null,
+    /// <summary>Custom translation API list (metadata only — keys live in the OS credential store); null in schema v1 packages.</summary>
+    [property: JsonPropertyName("custom_translation_apis")] CustomTranslationApiStore? CustomTranslationApis = null);
 
 /// <summary>
 /// Structured migration and recovery service for PopGlot user data (R08).
@@ -49,8 +53,16 @@ internal sealed record UserDataBackupPackage(
 /// </summary>
 internal static class UserDataBackupService
 {
-    public const int CurrentSchemaVersion = 1;
-    public const string CurrentAppVersion = "0.1.10";
+    /// <summary>v2 adds custom prompt templates and the custom translation API list.</summary>
+    public const int CurrentSchemaVersion = 2;
+
+    /// <summary>
+    /// The running build's version (e.g. "0.1.44"), read from the assembly so a
+    /// backup never claims a stale hardcoded release. Falls back to "0.0.0"
+    /// only when the assembly carries no version at all.
+    /// </summary>
+    public static string CurrentAppVersion { get; } =
+        typeof(UserDataBackupService).Assembly.GetName().Version?.ToString(3) ?? "0.0.0";
     public const long MaxBackupPackageBytes = 32 * 1024 * 1024; // 32 MiB budget
 
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -67,16 +79,34 @@ internal static class UserDataBackupService
         HistoryStore? historyStore,
         VocabularyStore? vocabularyStore,
         ShellSettings? shellSettings = null,
-        CoreProductConfig? productConfig = null)
+        CoreProductConfig? productConfig = null,
+        IReadOnlyList<PromptTemplateDto>? promptTemplates = null,
+        CustomTranslationApiStore? customTranslationApis = null)
     {
         var history = historyStore?.Load() ?? [];
         var vocabulary = vocabularyStore?.GetAll() ?? [];
+
+        // Only user-authored templates travel: built-ins ship with every build
+        // and are protected from editing anyway.
+        IReadOnlyList<PromptTemplateDto>? safePrompts = promptTemplates is null
+            ? null
+            : promptTemplates.Where(template => !template.IsBuiltIn).Select(template => template with { PastRevisions = null }).ToList();
+
+        // The custom API list carries endpoint/template/header metadata only;
+        // the key itself is bound to the endpoint inside the OS credential
+        // store and is never part of any file PopGlot writes.
+        CustomTranslationApiStore? safeCustomApis = customTranslationApis is null
+            ? null
+            : new CustomTranslationApiStore(customTranslationApis.ActiveId, customTranslationApis.Items.Select(item => item with { }).ToList());
 
         // Clone configs and ensure zero secrets
         ShellSettings? safeSettings = null;
         if (shellSettings is not null)
         {
-            safeSettings = shellSettings with { };
+            safeSettings = shellSettings with
+            {
+                TranslationComparison = ComparisonSettings.NormalizeForPersistence(shellSettings.TranslationComparison),
+            };
         }
 
         CoreProductConfig? safeConfig = null;
@@ -93,7 +123,9 @@ internal static class UserDataBackupService
             History: history,
             Vocabulary: vocabulary,
             ShellSettings: safeSettings,
-            ProductConfig: safeConfig);
+            ProductConfig: safeConfig,
+            PromptTemplates: safePrompts,
+            CustomTranslationApis: safeCustomApis);
     }
 
     /// <summary>
@@ -187,10 +219,24 @@ internal static class UserDataBackupService
         if (package.ShellSettings is not null)
         {
             sb.Append("包含快捷键与界面外观配置；");
+            var comparison = ComparisonSettings.NormalizeOrEmpty(package.ShellSettings.TranslationComparison);
+            if ((comparison.Engines?.Count ?? 0) > 0)
+            {
+                var statusLabel = comparison.IsComparisonActive ? "已启用" : "未启用";
+                sb.Append($"包含多引擎对比组（{comparison.Engines!.Count} 个成员，{statusLabel}）；");
+            }
         }
         if (package.ProductConfig is not null && package.ProductConfig.Profiles.Count > 0)
         {
             sb.Append($"包含 {package.ProductConfig.Profiles.Count} 个引擎服务配置（不含凭据）；");
+        }
+        if (package.PromptTemplates is { Count: > 0 } prompts)
+        {
+            sb.Append($"包含 {prompts.Count} 个自定义提示词模板；");
+        }
+        if (package.CustomTranslationApis is { Items.Count: > 0 } customApis)
+        {
+            sb.Append($"包含 {customApis.Items.Count} 个自定义翻译 API（不含密钥）；");
         }
 
         return new BackupDiffSummary(
@@ -198,9 +244,45 @@ internal static class UserDataBackupService
             BackupHistoryCount: backupHistoryCount,
             CurrentVocabularyCount: currentVocabCount,
             BackupVocabularyCount: backupVocabCount,
-            HasSettings: package.ShellSettings is not null || package.ProductConfig is not null,
+            HasSettings: package.ShellSettings is not null || package.ProductConfig is not null
+                || package.PromptTemplates is not null || package.CustomTranslationApis is not null,
             SummaryText: sb.ToString());
     }
+
+    /// <summary>True when the package carries custom prompt templates that need an applier.</summary>
+    internal static bool HasPromptTemplates(UserDataBackupPackage? package) =>
+        package?.PromptTemplates is not null;
+
+    /// <summary>True when the package carries a custom translation API list that needs an applier.</summary>
+    internal static bool HasCustomTranslationApis(UserDataBackupPackage? package) =>
+        package?.CustomTranslationApis is not null;
+
+    /// <summary>
+    /// Replaces the user-authored prompt templates with <paramref name="templates"/>:
+    /// custom templates absent from the list are deleted, present ones are saved
+    /// with their id preserved. Built-ins are never touched. Returns the custom
+    /// templates that existed before, so a failed restore can put them back.
+    /// </summary>
+    internal static async Task<IReadOnlyList<PromptTemplateDto>> ApplyPromptTemplatesAsync(IReadOnlyList<PromptTemplateDto> templates)
+    {
+        var before = CoreBridge.ListPromptTemplates().Where(template => !template.IsBuiltIn).ToList();
+        foreach (var gone in before.Where(template => templates.All(keep => keep.Id != template.Id)))
+        {
+            await CoreBridge.DeletePromptTemplateAsync(gone.Id).ConfigureAwait(false);
+        }
+        foreach (var template in templates.Where(template => !template.IsBuiltIn))
+        {
+            await CoreBridge.SavePromptTemplateAsync(template with { IsBuiltIn = false, PastRevisions = null }).ConfigureAwait(false);
+        }
+        return before;
+    }
+
+    internal static bool HasEngineConfiguration(CoreProductConfig? config) =>
+        config is not null &&
+        (config.Profiles.Count > 0 ||
+         !string.IsNullOrWhiteSpace(config.ActiveProfileId) ||
+         !string.IsNullOrWhiteSpace(config.VisionProfileId) ||
+         config.PreferFreeEngine);
 
     /// <summary>
     /// Restores data from the backup package with atomic pre-backup and rollback guarantee.
@@ -212,7 +294,10 @@ internal static class UserDataBackupService
         HistoryStore historyStore,
         VocabularyStore vocabularyStore,
         Action<ShellSettings>? applySettings = null,
-        Action<CoreProductConfig>? applyProductConfig = null)
+        Action<CoreProductConfig>? applyProductConfig = null,
+        Func<CoreProductConfig>? currentProductConfigProvider = null,
+        Func<IReadOnlyList<PromptTemplateDto>, Task<IReadOnlyList<PromptTemplateDto>>>? applyPromptTemplates = null,
+        Action<CustomTranslationApiStore>? applyCustomTranslationApis = null)
     {
         ArgumentNullException.ThrowIfNull(package);
         ArgumentNullException.ThrowIfNull(historyStore);
@@ -224,6 +309,25 @@ internal static class UserDataBackupService
                 $"备份包版本（v{package.SchemaVersion}）高于当前软件支持版本（v{CurrentSchemaVersion}），无法恢复。");
         }
 
+        if (HasEngineConfiguration(package.ProductConfig) && applyProductConfig is null)
+        {
+            throw new InvalidOperationException(
+                "备份包含翻译引擎配置，但当前恢复入口无法应用引擎配置，恢复已终止。");
+        }
+        // Same honesty for the v2 sections: a package that carries custom
+        // prompts or custom APIs must never be "restored" while silently
+        // dropping them.
+        if (HasPromptTemplates(package) && applyPromptTemplates is null)
+        {
+            throw new InvalidOperationException(
+                "备份包含自定义提示词模板，但当前恢复入口无法应用提示词模板，恢复已终止。");
+        }
+        if (HasCustomTranslationApis(package) && applyCustomTranslationApis is null)
+        {
+            throw new InvalidOperationException(
+                "备份包含自定义翻译 API，但当前恢复入口无法应用自定义翻译 API，恢复已终止。");
+        }
+
         var timestamp = DateTimeOffset.UtcNow.ToString("yyyyMMddHHmmssfff");
         var historyPreBak = historyStore.FilePath + $".pre-restore-{timestamp}.bak";
         var vocabPreBak = vocabularyStore.StoragePath + $".pre-restore-{timestamp}.bak";
@@ -231,6 +335,17 @@ internal static class UserDataBackupService
         // Snapshot existing in-memory data for rollback
         var oldHistory = historyStore.Load();
         var oldVocab = vocabularyStore.GetAll();
+        var oldProductConfig = package.ProductConfig is not null && currentProductConfigProvider is not null
+            ? currentProductConfigProvider().Clone()
+            : null;
+        CustomTranslationApiStore? oldCustomApis = null;
+        if (package.CustomTranslationApis is not null && applyCustomTranslationApis is not null)
+        {
+            try { oldCustomApis = CustomTranslationApi.LoadStore(); } catch (Exception) { oldCustomApis = null; }
+        }
+
+        var hasHistoryPreBak = false;
+        var hasVocabPreBak = false;
 
         // 1. Create disk backup copies if files exist
         try
@@ -238,20 +353,39 @@ internal static class UserDataBackupService
             if (File.Exists(historyStore.FilePath))
             {
                 File.Copy(historyStore.FilePath, historyPreBak, overwrite: true);
+                hasHistoryPreBak = true;
             }
             if (File.Exists(vocabularyStore.StoragePath))
             {
                 File.Copy(vocabularyStore.StoragePath, vocabPreBak, overwrite: true);
+                hasVocabPreBak = true;
             }
         }
         catch (Exception ex)
         {
+            try
+            {
+                if (hasHistoryPreBak && File.Exists(historyPreBak)) File.Delete(historyPreBak);
+                if (hasVocabPreBak && File.Exists(vocabPreBak)) File.Delete(vocabPreBak);
+            }
+            catch
+            {
+            }
             throw new InvalidOperationException($"创建恢复前安全备份失败，恢复已终止，未对现有数据做任何修改：{ex.Message}", ex);
         }
 
         // 2. Perform restoration
         var historyRestored = false;
         var vocabRestored = false;
+        var productConfigApplied = false;
+        var promptsApplied = false;
+        var customApisApplied = false;
+        var historyRollbackConfirmed = true;
+        var vocabRollbackConfirmed = true;
+        var productConfigRollbackConfirmed = true;
+        var promptsRollbackConfirmed = true;
+        var customApisRollbackConfirmed = true;
+        IReadOnlyList<PromptTemplateDto>? oldPrompts = null;
 
         try
         {
@@ -273,57 +407,165 @@ internal static class UserDataBackupService
                 }
             }
 
+            // Flush store writes before applying config changes
+            historyStore.Flush();
+            vocabularyStore.Flush();
+
+            // Apply product config before shell settings so any UI refresh in applySettings sees updated profiles
+            if (package.ProductConfig is not null && applyProductConfig is not null)
+            {
+                applyProductConfig(package.ProductConfig);
+                productConfigApplied = true;
+            }
+
+            if (package.CustomTranslationApis is not null && applyCustomTranslationApis is not null)
+            {
+                applyCustomTranslationApis(package.CustomTranslationApis);
+                customApisApplied = true;
+            }
+
+            if (package.PromptTemplates is not null && applyPromptTemplates is not null)
+            {
+                oldPrompts = applyPromptTemplates(package.PromptTemplates).GetAwaiter().GetResult();
+                promptsApplied = true;
+            }
+
             if (package.ShellSettings is not null && applySettings is not null)
             {
                 applySettings(package.ShellSettings);
             }
-
-            if (package.ProductConfig is not null && applyProductConfig is not null)
-            {
-                applyProductConfig(package.ProductConfig);
-            }
-
-            // Flush writes
-            historyStore.Flush();
-            vocabularyStore.Flush();
         }
         catch (Exception ex)
         {
-            // 3. Rollback immediately
-            try
+            // 3. Rollback immediately and record per-item outcomes honestly
+            var rollbackFailures = new List<string>();
+            var preservedBackups = new List<string>();
+
+            if (historyRestored)
             {
-                if (historyRestored)
+                historyRollbackConfirmed = false;
+                try
                 {
-                    historyStore.RestoreEntries(oldHistory);
-                    if (File.Exists(historyPreBak))
+                    if (historyStore.RestoreEntries(oldHistory))
                     {
-                        File.Copy(historyPreBak, historyStore.FilePath, overwrite: true);
+                        historyStore.Flush();
+                        historyRollbackConfirmed = true;
+                    }
+                    else
+                    {
+                        rollbackFailures.Add("历史记录无法写回原内容");
                     }
                 }
-                if (vocabRestored)
+                catch (Exception rbEx)
                 {
-                    vocabularyStore.RestoreWords(oldVocab);
-                    if (File.Exists(vocabPreBak))
-                    {
-                        File.Copy(vocabPreBak, vocabularyStore.StoragePath, overwrite: true);
-                    }
+                    rollbackFailures.Add($"历史记录回滚失败（{rbEx.Message}）");
                 }
-            }
-            catch
-            {
-                // Rollback failure secondary handling
+
+                if (!historyRollbackConfirmed && hasHistoryPreBak && File.Exists(historyPreBak))
+                {
+                    preservedBackups.Add(historyPreBak);
+                }
             }
 
+            if (vocabRestored)
+            {
+                vocabRollbackConfirmed = false;
+                try
+                {
+                    if (vocabularyStore.RestoreWords(oldVocab))
+                    {
+                        vocabularyStore.Flush();
+                        vocabRollbackConfirmed = true;
+                    }
+                    else
+                    {
+                        rollbackFailures.Add("生词本无法写回原内容");
+                    }
+                }
+                catch (Exception rbEx)
+                {
+                    rollbackFailures.Add($"生词本回滚失败（{rbEx.Message}）");
+                }
+
+                if (!vocabRollbackConfirmed && hasVocabPreBak && File.Exists(vocabPreBak))
+                {
+                    preservedBackups.Add(vocabPreBak);
+                }
+            }
+
+            if (productConfigApplied && oldProductConfig is not null && applyProductConfig is not null)
+            {
+                productConfigRollbackConfirmed = false;
+                try
+                {
+                    applyProductConfig(oldProductConfig);
+                    productConfigRollbackConfirmed = true;
+                }
+                catch (Exception rbEx)
+                {
+                    rollbackFailures.Add($"翻译引擎配置回滚失败（{rbEx.Message}）");
+                }
+            }
+
+            if (promptsApplied && oldPrompts is not null && applyPromptTemplates is not null)
+            {
+                promptsRollbackConfirmed = false;
+                try
+                {
+                    applyPromptTemplates(oldPrompts).GetAwaiter().GetResult();
+                    promptsRollbackConfirmed = true;
+                }
+                catch (Exception rbEx)
+                {
+                    rollbackFailures.Add($"自定义提示词模板回滚失败（{rbEx.Message}）");
+                }
+            }
+
+            if (customApisApplied && oldCustomApis is not null && applyCustomTranslationApis is not null)
+            {
+                customApisRollbackConfirmed = false;
+                try
+                {
+                    applyCustomTranslationApis(oldCustomApis);
+                    customApisRollbackConfirmed = true;
+                }
+                catch (Exception rbEx)
+                {
+                    rollbackFailures.Add($"自定义翻译 API 回滚失败（{rbEx.Message}）");
+                }
+            }
+
+            if (rollbackFailures.Count == 0 &&
+                historyRollbackConfirmed &&
+                vocabRollbackConfirmed &&
+                productConfigRollbackConfirmed &&
+                promptsRollbackConfirmed &&
+                customApisRollbackConfirmed)
+            {
+                throw new InvalidOperationException(
+                    $"数据恢复失败，已触发自动回滚保护，原数据已保留未被覆盖。错误：{ex.Message}", ex);
+            }
+
+            var backupHint = preservedBackups.Count > 0
+                ? $" 恢复前备份副本已保留，可手动还原：{string.Join("；", preservedBackups)}。"
+                : string.Empty;
             throw new InvalidOperationException(
-                $"数据恢复失败，已触发自动回滚保护，原数据已保留未被覆盖。错误：{ex.Message}", ex);
+                $"数据恢复失败，且自动回滚未能完整恢复原数据（{string.Join("；", rollbackFailures)}）。{backupHint}原始错误：{ex.Message}",
+                ex);
         }
         finally
         {
-            // Clean up pre-restore backup files on complete success or after rollback
+            // Clean up pre-restore backup files ONLY when restore succeeded or rollback is confirmed
             try
             {
-                if (File.Exists(historyPreBak)) File.Delete(historyPreBak);
-                if (File.Exists(vocabPreBak)) File.Delete(vocabPreBak);
+                if (historyRollbackConfirmed && hasHistoryPreBak && File.Exists(historyPreBak))
+                {
+                    File.Delete(historyPreBak);
+                }
+                if (vocabRollbackConfirmed && hasVocabPreBak && File.Exists(vocabPreBak))
+                {
+                    File.Delete(vocabPreBak);
+                }
             }
             catch
             {

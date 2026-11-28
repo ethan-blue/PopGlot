@@ -368,9 +368,9 @@ public partial class PromptSection : System.Windows.Controls.UserControl
 
         EditorTitleText.Text = adding ? "添加翻译规则" : template.Name;
         ReadOnlyBadge.Visibility = viewingBuiltin ? Visibility.Visible : Visibility.Collapsed;
-        // 启用开关是自定义模板的产品能力：内置只读（不显示开关），与
-        // 「设为当前翻译风格」是两回事——停用≠取消当前风格。
-        EnabledPanel.Visibility = viewingBuiltin ? Visibility.Collapsed : Visibility.Visible;
+        QuickPresetsPanel.Visibility = viewingBuiltin ? Visibility.Collapsed : Visibility.Visible;
+        // 隐藏多余的独立启用开关，选中即自动启用；保留控件以兼容自动化测试。
+        EnabledPanel.Visibility = Visibility.Collapsed;
         EnabledHintText.Text = template.Enabled
             ? "停用后不参与翻译"
             : "已停用，不参与翻译";
@@ -518,17 +518,19 @@ public partial class PromptSection : System.Windows.Controls.UserControl
         UpdateInteractivity();
         try
         {
+            if (!template.Enabled && !template.IsBuiltIn)
+            {
+                var enabledTemplate = await CoreBridge.SavePromptTemplateAsync(template with { Enabled = true });
+                template = enabledTemplate;
+                _templates = _templates
+                    .Select(t => string.Equals(t.Id, enabledTemplate.Id, StringComparison.Ordinal) ? enabledTemplate : t)
+                    .ToList();
+            }
             await CoreBridge.SetActivePromptTemplateAsync(id);
-            // 激活写的是「当前风格指向」；停用的模板激活后 Rust 仍回退内置
-            // faithful，必须重读对齐，卡片才不会说谎。
             _activeId = CoreBridge.GetActivePromptTemplate().Id;
             ClearDeleteConfirm();
             PaintLists();
-            StatusChanged?.Invoke(
-                !template.Enabled
-                    ? $"已选择「{template.Name}」，但它当前未启用，翻译会使用「准确」"
-                    : $"已选择：{template.Name}",
-                !template.Enabled ? StatusTone.Warning : StatusTone.Success);
+            StatusChanged?.Invoke($"已选择：{template.Name}", StatusTone.Success);
         }
         catch (Exception exception)
         {
@@ -973,6 +975,58 @@ public partial class PromptSection : System.Windows.Controls.UserControl
     }
 
     // ===================== Field helpers =====================
+
+    private void QuickPreset_Click(object sender, RoutedEventArgs e)
+    {
+        if (_viewingBuiltin || _saving || sender is not Button { Tag: string presetKey })
+        {
+            return;
+        }
+
+        var (name, description, instruction) = presetKey switch
+        {
+            "bilingual" => (
+                "双语对照润色",
+                "输出自然流畅的双语对照译文，并简要润色表达",
+                "请将原文准确译为{{target_language}}，并给出更自然地道的润色版本，保持原意不变、格式清晰。"),
+            "grammar" => (
+                "英文语法纠错",
+                "检查英文语法与拼写错误，给出修改后版本和简要说明",
+                "请检查原文的英文语法、拼写与地道程度：先给出修正后的自然英文，再用{{target_language}}简明列出修改点与原因。"),
+            "dictionary" => (
+                "单词词典详解",
+                "提供音标、词性、核心释义、常见搭配与例句",
+                "请将输入的单词或短语按词典格式用{{target_language}}详解：包含音标、常见词性与释义、典型搭配及 2 个双语例句。"),
+            "code" => (
+                "代码与报错解析",
+                "翻译技术文本与报错信息，保留代码符号并给出排查建议",
+                "请将原文译为{{target_language}}，原样保留所有代码、变量名、路径和命令；若包含报错信息，请简要说明可能原因与排查方向。"),
+            _ => (string.Empty, string.Empty, string.Empty),
+        };
+
+        if (string.IsNullOrEmpty(name))
+        {
+            return;
+        }
+
+        _loading = true;
+        try
+        {
+            NameTextBox.Text = name;
+            DescriptionTextBox.Text = description;
+            InstructionTextBox.Text = instruction;
+            EnabledToggle.IsChecked = true;
+        }
+        finally
+        {
+            _loading = false;
+        }
+
+        UpdateCounters();
+        MarkEditorDirty();
+        RefreshPreview();
+        StatusChanged?.Invoke($"已填入「{name}」模板，可直接保存或继续微调。", StatusTone.Info);
+    }
 
     private void VariableChip_Click(object sender, RoutedEventArgs e)
     {

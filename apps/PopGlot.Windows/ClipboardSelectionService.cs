@@ -13,15 +13,37 @@ internal interface ISelectionClipboardAdapter
     uint SequenceNumber { get; }
     Task<IClipboardSnapshot> CaptureAsync();
     Task SendCopyAsync(CancellationToken cancellationToken);
-    Task<string?> ReadTextAsync();
-    Task RestoreAsync(IClipboardSnapshot snapshot);
+    Task<string?> ReadTextAsync(uint expectedSequence);
+    Task RestoreAsync(IClipboardSnapshot snapshot, uint expectedSequence);
 }
 
 internal sealed class ClipboardSelectionService
 {
     internal const int MaxSelectedCharacters = 64 * 1024;
     private static readonly TimeSpan CopyTimeout = TimeSpan.FromMilliseconds(1000);
+    private static readonly object ClipboardSignalGate = new();
+    private static TaskCompletionSource<bool> _clipboardChangedSignal =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly ISelectionClipboardAdapter _clipboard;
+
+    internal static void NotifyClipboardChanged()
+    {
+        TaskCompletionSource<bool> previous;
+        lock (ClipboardSignalGate)
+        {
+            previous = _clipboardChangedSignal;
+            _clipboardChangedSignal = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+        previous.TrySetResult(true);
+    }
+
+    internal static Task WaitForClipboardChangedAsync()
+    {
+        lock (ClipboardSignalGate)
+        {
+            return _clipboardChangedSignal.Task;
+        }
+    }
 
     public ClipboardSelectionService(ISelectionClipboardAdapter clipboard)
     {
@@ -31,6 +53,7 @@ internal sealed class ClipboardSelectionService
     public async Task<string> ReadSelectionAsync(CancellationToken cancellationToken, nint targetWindow = 0)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        var isWindowsAdapter = _clipboard is WindowsSelectionClipboardAdapter;
         if (_clipboard is WindowsSelectionClipboardAdapter winAdapter)
         {
             winAdapter.TargetWindow = targetWindow;
@@ -44,12 +67,19 @@ internal sealed class ClipboardSelectionService
         var sequenceBeforeCopy = _clipboard.SequenceNumber;
         uint? copiedSequence = null;
         var cancellationRequested = false;
+        var hasSelectionText = false;
+        var failedInTry = false;
+        if (isWindowsAdapter)
+        {
+            WindowsSelectionClipboardAdapter.BeginInternalClipboardOperation();
+        }
         try
         {
             await _clipboard.SendCopyAsync(cancellationToken);
             var deadline = DateTime.UtcNow + CopyTimeout;
             while (DateTime.UtcNow < deadline)
             {
+                var signalTask = isWindowsAdapter ? WaitForClipboardChangedAsync() : null;
                 if (_clipboard.SequenceNumber != sequenceBeforeCopy)
                 {
                     copiedSequence = _clipboard.SequenceNumber;
@@ -59,7 +89,14 @@ internal sealed class ClipboardSelectionService
                 // Once Ctrl+C was sent, finish observing the bounded clipboard
                 // transaction even after cancellation so a delayed copy cannot
                 // escape restoration.
-                await Task.Delay(15);
+                if (signalTask is not null)
+                {
+                    await Task.WhenAny(signalTask, Task.Delay(15));
+                }
+                else
+                {
+                    await Task.Delay(15);
+                }
             }
 
             if (copiedSequence is null)
@@ -73,7 +110,11 @@ internal sealed class ClipboardSelectionService
 
             cancellationToken.ThrowIfCancellationRequested();
 
-            var text = (await _clipboard.ReadTextAsync())?.Trim();
+            var text = (await _clipboard.ReadTextAsync(copiedSequence.Value))?.Trim();
+            if (_clipboard.SequenceNumber != copiedSequence.Value)
+            {
+                throw new OperationCanceledException("剪贴板内容在读取期间已发生变化，已取消本次划词翻译。");
+            }
             if (string.IsNullOrWhiteSpace(text))
             {
                 throw new InvalidOperationException("选区没有可用文本，或当前应用禁止复制。");
@@ -87,18 +128,46 @@ internal sealed class ClipboardSelectionService
                 throw new InvalidOperationException("选中文本包含不支持的 NUL 字符。");
             }
             cancellationToken.ThrowIfCancellationRequested();
+            hasSelectionText = true;
             return text;
+        }
+        catch
+        {
+            failedInTry = true;
+            throw;
         }
         finally
         {
-            // Restore only if our synthetic copy is still the newest clipboard
-            // write. A real user write during the transaction always wins.
-            if (copiedSequence is not null && _clipboard.SequenceNumber == copiedSequence.Value)
+            try
             {
-                await _clipboard.RestoreAsync(snapshot);
+                // Restore only if our synthetic copy is still the newest clipboard
+                // write. A real user write during the transaction always wins.
+                if (copiedSequence is not null && _clipboard.SequenceNumber == copiedSequence.Value)
+                {
+                    try
+                    {
+                        await _clipboard.RestoreAsync(snapshot, copiedSequence.Value);
+                    }
+                    catch (Exception ex) when (hasSelectionText || failedInTry)
+                    {
+                        // Do not discard already-captured selection text or mask a
+                        // primary failure when a third-party clipboard manager locks restore.
+                        DiagnosticsLog.Log(ex, DiagnosticsLog.DiagnosticsStage.Clipboard);
+                    }
+                }
+            }
+            finally
+            {
+                if (isWindowsAdapter)
+                {
+                    WindowsSelectionClipboardAdapter.EndInternalClipboardOperation();
+                }
             }
         }
     }
+
+    internal static Task<bool> WriteTextBackToWindowAsync(nint targetWindow, string? text) =>
+        WindowsSelectionClipboardAdapter.WriteTextBackToWindowAsync(targetWindow, text);
 }
 
 internal sealed partial class WindowsSelectionClipboardAdapter : ISelectionClipboardAdapter
@@ -110,10 +179,33 @@ internal sealed partial class WindowsSelectionClipboardAdapter : ISelectionClipb
     private const ushort VkLWin = 0x5B;
     private const ushort VkRWin = 0x5C;
     private const ushort VkC = 0x43;
+    private const ushort VkV = 0x56;
+    private const int SwRestore = 9;
     private const int ClipboardAttempts = 6;
 
     private static readonly TimeSpan ClipboardOperationTimeout = TimeSpan.FromMilliseconds(1000);
     private static readonly SemaphoreSlim ClipboardWorkerGate = new(1, 1);
+    private static int _activeInternalClipboardOps;
+    private static long _lastInternalClipboardTick;
+
+    internal static void BeginInternalClipboardOperation()
+    {
+        Interlocked.Increment(ref _activeInternalClipboardOps);
+        Interlocked.Exchange(ref _lastInternalClipboardTick, Environment.TickCount64);
+    }
+
+    internal static void EndInternalClipboardOperation()
+    {
+        Interlocked.Exchange(ref _lastInternalClipboardTick, Environment.TickCount64);
+        if (Interlocked.Decrement(ref _activeInternalClipboardOps) < 0)
+        {
+            Interlocked.Exchange(ref _activeInternalClipboardOps, 0);
+        }
+    }
+
+    internal static bool ShouldSuppressClipboardListener() =>
+        Volatile.Read(ref _activeInternalClipboardOps) > 0 ||
+        (Environment.TickCount64 - Interlocked.Read(ref _lastInternalClipboardTick)) < 450;
 
     /// <summary>
     /// Hardened clipboard write for UI copy buttons: runs on the dedicated STA
@@ -127,6 +219,7 @@ internal sealed partial class WindowsSelectionClipboardAdapter : ISelectionClipb
         {
             return false;
         }
+        BeginInternalClipboardOperation();
         try
         {
             await RetryClipboardAsync(() => RunInStaAsync(() =>
@@ -142,6 +235,167 @@ internal sealed partial class WindowsSelectionClipboardAdapter : ISelectionClipb
                                               or InvalidOperationException)
         {
             return false;
+        }
+        finally
+        {
+            EndInternalClipboardOperation();
+        }
+    }
+
+    internal static async Task<string?> TryReadTextAsync()
+    {
+        try
+        {
+            return await RetryClipboardAsync(() => RunInStaAsync(() =>
+            {
+                if (!Clipboard.ContainsText(TextDataFormat.UnicodeText))
+                {
+                    return null;
+                }
+                var text = Clipboard.GetText(TextDataFormat.UnicodeText)?.Trim();
+                return string.IsNullOrWhiteSpace(text) ? null : text;
+            }, ClipboardOperationTimeout)).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is TimeoutException
+                                              or COMException
+                                              or ExternalException
+                                              or InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    internal static async Task<bool> WriteTextBackToWindowAsync(nint targetWindow, string? text)
+    {
+        if (string.IsNullOrEmpty(text) || targetWindow == 0 || !NativeMethods.IsWindow(targetWindow))
+        {
+            return false;
+        }
+        _ = NativeMethods.GetWindowThreadProcessId(targetWindow, out var pid);
+        if (pid == 0 || pid == (uint)Environment.ProcessId)
+        {
+            return false;
+        }
+
+        ClipboardSnapshot? snapshot = null;
+        var restoreScheduled = false;
+        BeginInternalClipboardOperation();
+        try
+        {
+            try
+            {
+                snapshot = await RetryClipboardAsync(() => RunInStaAsync(
+                    ClipboardSnapshot.Capture,
+                    ClipboardOperationTimeout)).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is TimeoutException or COMException or ExternalException or InvalidOperationException)
+            {
+                DiagnosticsLog.Log(ex, DiagnosticsLog.DiagnosticsStage.Clipboard);
+                snapshot = null;
+            }
+
+            if (!await TryWriteTextAsync(text).ConfigureAwait(false))
+            {
+                return false;
+            }
+            var writtenSequence = NativeMethods.GetClipboardSequenceNumber();
+
+            if (NativeMethods.IsIconic(targetWindow))
+            {
+                _ = NativeMethods.ShowWindow(targetWindow, SwRestore);
+            }
+            _ = NativeMethods.SetForegroundWindow(targetWindow);
+            await Task.Delay(50).ConfigureAwait(false);
+            if (NativeMethods.GetForegroundWindow() != targetWindow)
+            {
+                await Task.Delay(40).ConfigureAwait(false);
+            }
+
+            var inputs = new List<NativeInput>(8);
+            foreach (var modifier in CaptureModifiersToRelease())
+            {
+                inputs.Add(KeyboardInput(modifier, KeyeventfKeyup));
+            }
+            inputs.Add(KeyboardInput(VkControl, 0));
+            inputs.Add(KeyboardInput(VkV, 0));
+            inputs.Add(KeyboardInput(VkV, KeyeventfKeyup));
+            inputs.Add(KeyboardInput(VkControl, KeyeventfKeyup));
+
+            try
+            {
+                _ = SendViaSendInput(inputs);
+            }
+            catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
+            {
+                DiagnosticsLog.Log(ex, DiagnosticsLog.DiagnosticsStage.Clipboard);
+                return false;
+            }
+
+            if (snapshot is not null)
+            {
+                var captured = snapshot;
+                snapshot = null;
+                restoreScheduled = true;
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await Task.Delay(320).ConfigureAwait(false);
+                        if (NativeMethods.GetClipboardSequenceNumber() == writtenSequence)
+                        {
+                            await RestoreCoreAsync(
+                                NativeMethods.GetClipboardSequenceNumber,
+                                writtenSequence,
+                                action => RunInStaAsync(() =>
+                                {
+                                    action();
+                                    return true;
+                                }, ClipboardOperationTimeout),
+                                captured.Restore).ConfigureAwait(false);
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        DiagnosticsLog.Log(ex, DiagnosticsLog.DiagnosticsStage.Clipboard);
+                    }
+                    finally
+                    {
+                        captured.Dispose();
+                        EndInternalClipboardOperation();
+                    }
+                });
+            }
+            return true;
+        }
+        finally
+        {
+            if (snapshot is not null)
+            {
+                try
+                {
+                    await RestoreCoreAsync(
+                        NativeMethods.GetClipboardSequenceNumber,
+                        NativeMethods.GetClipboardSequenceNumber(),
+                        action => RunInStaAsync(() =>
+                        {
+                            action();
+                            return true;
+                        }, ClipboardOperationTimeout),
+                        snapshot.Restore).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    DiagnosticsLog.Log(ex, DiagnosticsLog.DiagnosticsStage.Clipboard);
+                }
+                finally
+                {
+                    snapshot.Dispose();
+                }
+            }
+            if (!restoreScheduled)
+            {
+                EndInternalClipboardOperation();
+            }
         }
     }
 
@@ -292,25 +546,67 @@ internal sealed partial class WindowsSelectionClipboardAdapter : ISelectionClipb
         return sent;
     }
 
-    public Task<string?> ReadTextAsync() => RetryClipboardAsync(() =>
-        RunInStaAsync(() =>
-            Clipboard.ContainsText(TextDataFormat.UnicodeText)
+    public Task<string?> ReadTextAsync(uint expectedSequence) => RetryClipboardAsync(() =>
+    {
+        if (SequenceNumber != expectedSequence)
+        {
+            throw new OperationCanceledException("剪贴板内容在读取前已发生变化，已取消本次划词翻译。");
+        }
+        return RunInStaAsync(() =>
+        {
+            if (NativeMethods.GetClipboardSequenceNumber() != expectedSequence)
+            {
+                throw new OperationCanceledException("剪贴板内容在读取前已发生变化，已取消本次划词翻译。");
+            }
+            var text = Clipboard.ContainsText(TextDataFormat.UnicodeText)
                 ? Clipboard.GetText(TextDataFormat.UnicodeText)
-                : null,
-            ClipboardOperationTimeout));
+                : null;
+            if (NativeMethods.GetClipboardSequenceNumber() != expectedSequence)
+            {
+                throw new OperationCanceledException("剪贴板内容在读取期间已发生变化，已取消本次划词翻译。");
+            }
+            return text;
+        }, ClipboardOperationTimeout);
+    });
 
-    public Task RestoreAsync(IClipboardSnapshot snapshot)
+    public Task RestoreAsync(IClipboardSnapshot snapshot, uint expectedSequence)
     {
         if (snapshot is not ClipboardSnapshot clipboardSnapshot)
         {
             throw new ArgumentException("Unsupported clipboard snapshot.", nameof(snapshot));
         }
-        return RetryClipboardAsync(() => RunInStaAsync(() =>
-        {
-            clipboardSnapshot.Restore();
-            return true;
-        }, ClipboardOperationTimeout));
+        return RestoreCoreAsync(
+            () => SequenceNumber,
+            expectedSequence,
+            action => RunInStaAsync(() =>
+            {
+                action();
+                return true;
+            }, ClipboardOperationTimeout),
+            clipboardSnapshot.Restore);
     }
+
+    internal static Task RestoreCoreAsync(
+        Func<uint> getSequence,
+        uint expectedSequence,
+        Func<Action, Task> runInStaAsync,
+        Action restoreAction) =>
+        RetryClipboardAsync(async () =>
+        {
+            if (getSequence() != expectedSequence)
+            {
+                return false;
+            }
+            await runInStaAsync(() =>
+            {
+                if (getSequence() != expectedSequence)
+                {
+                    return;
+                }
+                restoreAction();
+            }).ConfigureAwait(false);
+            return true;
+        });
 
     internal static async Task<T> RunInStaAsync<T>(Func<T> action, TimeSpan timeout)
     {
@@ -389,6 +685,7 @@ internal sealed partial class WindowsSelectionClipboardAdapter : ISelectionClipb
     /// </summary>
     public static async Task<bool> TrySetTextAsync(string text)
     {
+        BeginInternalClipboardOperation();
         try
         {
             return await RunInStaAsync(() =>
@@ -404,6 +701,10 @@ internal sealed partial class WindowsSelectionClipboardAdapter : ISelectionClipb
             // The gate stays owned by the stuck worker; a retry would only
             // pile onto it. Report failure and let the user retry by hand.
             return false;
+        }
+        finally
+        {
+            EndInternalClipboardOperation();
         }
     }
 
@@ -507,6 +808,21 @@ internal sealed partial class WindowsSelectionClipboardAdapter : ISelectionClipb
         [LibraryImport("user32.dll")]
         [return: MarshalAs(UnmanagedType.Bool)]
         internal static partial bool SetForegroundWindow(nint hWnd);
+
+        [LibraryImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static partial bool IsWindow(nint hWnd);
+
+        [LibraryImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static partial bool IsIconic(nint hWnd);
+
+        [LibraryImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static partial bool ShowWindow(nint hWnd, int nCmdShow);
+
+        [LibraryImport("user32.dll")]
+        internal static partial uint GetWindowThreadProcessId(nint hWnd, out uint lpdwProcessId);
     }
 }
 

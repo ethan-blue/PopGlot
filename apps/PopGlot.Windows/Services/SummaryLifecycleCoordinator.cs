@@ -52,7 +52,7 @@ internal sealed class SummaryLifecycleCoordinator
         }
     }
 
-    public bool TryGetRunningSummary(string source, string sourceLanguage, string targetLanguage, out string text)
+    public bool TryGetRunningSummary(string source, string sourceLanguage, string targetLanguage, out string text, string? explicitProfileId = null)
     {
         SummaryRequestIdentity? identity;
         lock (_gate)
@@ -63,6 +63,11 @@ internal sealed class SummaryLifecycleCoordinator
         if (identity is null || identity.Source != source.Trim() ||
             identity.SourceLanguage != sourceLanguage || identity.TargetLanguage != targetLanguage ||
             identity.ConfigVersion != ProfileManager.Revision) return false;
+        if (!string.IsNullOrWhiteSpace(explicitProfileId) &&
+            !string.Equals(identity.EngineProfileId, explicitProfileId.Trim(), StringComparison.Ordinal))
+        {
+            return false;
+        }
         try
         {
             var template = CoreBridge.GetActivePromptTemplate();
@@ -122,7 +127,8 @@ internal sealed class SummaryLifecycleCoordinator
         Action onStarting,
         Action<SummaryExecutionResult> onSuccess,
         Action<SummaryErrorResult> onError,
-        Action<string>? onDelta = null)
+        Action<string>? onDelta = null,
+        string? explicitProfileId = null)
     {
         ArgumentNullException.ThrowIfNull(coordinator);
         ArgumentNullException.ThrowIfNull(readingState);
@@ -136,7 +142,7 @@ internal sealed class SummaryLifecycleCoordinator
         try
         {
             snapshot = coordinator.CreateSummarySnapshot(
-                sourceText, sourceLanguage, targetLanguage, TextTaskKind.Summarize, gen);
+                sourceText, sourceLanguage, targetLanguage, TextTaskKind.Summarize, gen, explicitProfileId);
         }
         catch (Exception exception)
         {
@@ -205,7 +211,8 @@ internal sealed class SummaryLifecycleCoordinator
                         _activeText = accumulated;
                     }
                     if (isHoldingSummary()) onDelta?.Invoke(accumulated);
-                });
+                },
+                explicitProfileId: explicitProfileId);
 
             lock (_gate)
             {

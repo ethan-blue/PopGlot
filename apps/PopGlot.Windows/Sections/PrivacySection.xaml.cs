@@ -21,6 +21,9 @@ public partial class PrivacySection : System.Windows.Controls.UserControl
     /// <summary>Raised when free engine consent or sidebar-relevant state changes.</summary>
     internal event Action? SidebarChanged;
 
+    /// <summary>Raised after privacy/route policy settings are auto-saved.</summary>
+    internal event Action? PolicySettingsAutoSaved;
+
     public PrivacySection()
     {
         InitializeComponent();
@@ -57,6 +60,12 @@ public partial class PrivacySection : System.Windows.Controls.UserControl
     {
         try
         {
+            if (EnglishOcrMissingBanner is not null)
+            {
+                EnglishOcrMissingBanner.Visibility = !WindowsOcrService.HasEnglishOcrInstalled()
+                    ? Visibility.Visible
+                    : Visibility.Collapsed;
+            }
             if (WindowsOcrService.IsSupported)
             {
                 var languages = WindowsOcrService.AvailableLanguageDescriptions;
@@ -300,25 +309,87 @@ public partial class PrivacySection : System.Windows.Controls.UserControl
         SafeModeGateNote.Visibility = safe ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private void ProviderGate_Changed(object sender, RoutedEventArgs e)
+    private async void ProviderGate_Changed(object sender, RoutedEventArgs e)
     {
         UpdateSafeModeGating();
         if (_loading)
         {
             return;
         }
-        RefreshDraftRoutePreview();
-        ProviderDirty?.Invoke();
+        await AutoSavePolicyGatesAsync();
     }
 
-    private void ModeComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    private async void ModeComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_loading)
         {
             return;
         }
-        RefreshDraftRoutePreview();
-        ProviderDirty?.Invoke();
+        var selectedMode = Helpers.SelectedEnum(ModeComboBox, TranslationMode.Auto);
+        var autoEnabledImageUpload = false;
+        if (selectedMode == TranslationMode.VisionDirect &&
+            AllowImageUploadToggle.IsChecked != true &&
+            SafeModeToggle.IsChecked != true)
+        {
+            _loading = true;
+            try
+            {
+                AllowImageUploadToggle.IsChecked = true;
+                autoEnabledImageUpload = true;
+            }
+            finally
+            {
+                _loading = false;
+            }
+        }
+
+        await AutoSavePolicyGatesAsync(
+            autoEnabledImageUpload
+                ? "已切换为「视觉大模型直译」，并自动开启「允许上传截图」。"
+                : null);
+    }
+
+    private async Task AutoSavePolicyGatesAsync(string? customStatus = null)
+    {
+        var safeMode = SafeModeToggle.IsChecked == true;
+        var networkEnabled = NetworkEnabledToggle.IsChecked == true;
+        var allowImageUpload = AllowImageUploadToggle.IsChecked == true;
+        var mode = Helpers.SelectedEnum(ModeComboBox, TranslationMode.Auto);
+        try
+        {
+            await CoreBridge.UpdateSettingsAsync(current => current with
+            {
+                SafeDevMode = safeMode,
+                NetworkEnabled = networkEnabled,
+                AllowImageUploadInAuto = allowImageUpload,
+                Mode = mode,
+            });
+            SetRouteDraftPending(false);
+            RefreshRoutePreview();
+            PolicySettingsAutoSaved?.Invoke();
+            if (!string.IsNullOrWhiteSpace(customStatus))
+            {
+                StatusChanged?.Invoke(customStatus, StatusTone.Info);
+            }
+            else if (safeMode)
+            {
+                StatusChanged?.Invoke("安全离线模式已开启：所有翻译仅在本地运行，不发起外部网络连接。", StatusTone.Info);
+            }
+            else if (!networkEnabled)
+            {
+                StatusChanged?.Invoke("网络翻译已关闭：仅允许本机离线模型（如 Ollama）。", StatusTone.Info);
+            }
+            else
+            {
+                StatusChanged?.Invoke("隐私与截图设置已保存，即时生效。", StatusTone.Info);
+            }
+        }
+        catch (Exception exception)
+        {
+            RefreshDraftRoutePreview();
+            ProviderDirty?.Invoke();
+            StatusChanged?.Invoke($"保存隐私设置失败：{exception.Message}", StatusTone.Error);
+        }
     }
 
     // ================= GitHub 问题上报（自我迭代） =================
@@ -468,6 +539,25 @@ public partial class PrivacySection : System.Windows.Controls.UserControl
 
     private void ReportIssue_Click(object sender, RoutedEventArgs e) =>
         OpenIssuePage("https://github.com/ethan-blue/PopGlot/issues/new/choose");
+
+    private void ExportDiagnosticLog_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var report = SafeDiagnosticsExporter.FormatJson(SafeDiagnosticsExporter.CreatePackage());
+            var written = ExportFileWriter.WriteExclusive(
+                Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
+                "PopGlot_Diagnostics",
+                "json",
+                report,
+                DateTime.Now);
+            StatusChanged?.Invoke($"已导出脱敏诊断日志到桌面：{written.FileName}", StatusTone.Success);
+        }
+        catch (Exception exception)
+        {
+            StatusChanged?.Invoke(ExportFileWriter.DescribeWriteFailure(exception), StatusTone.Error);
+        }
+    }
 
     private void IssueUploadPatHelp_Click(object sender, RoutedEventArgs e) =>
         OpenIssuePage("https://github.com/settings/personal-access-tokens/new");

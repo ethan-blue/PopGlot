@@ -125,11 +125,15 @@ internal static class CliLauncher
                 connection.ExpectedVersion = string.IsNullOrEmpty(version) ? "unknown" : version;
                 return connection.ExpectedVersion;
             }
-            var expected = ReferenceToolVersion(EngineExecutionKind.CodexAppServer);
-            if (process.ExitCode != 0 || version != expected || (!string.IsNullOrWhiteSpace(connection.ExpectedVersion) && connection.ExpectedVersion != version))
-                throw new InvalidOperationException($"当前适配器支持 {toolId} {expected}；检测到的版本不匹配，请更新工具或 PopGlot 后重试。");
-            connection.ExpectedVersion = expected;
-            return expected;
+            var minExpected = ReferenceToolVersion(EngineExecutionKind.CodexAppServer);
+            if (process.ExitCode != 0 ||
+                !TryParseSemVer(version, out var parsed, out var parsedPre) ||
+                !TryParseSemVer(minExpected, out var minVer, out var minPre) ||
+                parsed < minVer ||
+                (parsed == minVer && parsedPre && !minPre))
+                throw new InvalidOperationException($"当前适配器需要 {toolId} >= {minExpected}；检测到的版本为 {(string.IsNullOrEmpty(version) ? "unknown" : version)}，请更新工具或 PopGlot 后重试。");
+            connection.ExpectedVersion = version;
+            return version;
         }
         catch (OperationCanceledException) when (toolId == CliDiscovery.OmpToolId && !ct.IsCancellationRequested)
         {
@@ -137,6 +141,26 @@ internal static class CliLauncher
             return connection.ExpectedVersion;
         }
         finally { try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { } }
+    }
+
+    private static bool TryParseSemVer(string? raw, out Version parsed, out bool hasPreRelease)
+    {
+        parsed = new Version(0, 0, 0);
+        hasPreRelease = false;
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return false;
+        }
+        var trimmed = raw.Trim();
+        var plus = trimmed.IndexOf('+');
+        if (plus >= 0) trimmed = trimmed[..plus];
+        var dash = trimmed.IndexOf('-');
+        if (dash >= 0)
+        {
+            hasPreRelease = dash + 1 < trimmed.Length;
+            trimmed = trimmed[..dash];
+        }
+        return Version.TryParse(trimmed, out parsed!);
     }
 
     public static void RequirePolicy(EngineExecutionKind kind, CliConnectionSettings connection)

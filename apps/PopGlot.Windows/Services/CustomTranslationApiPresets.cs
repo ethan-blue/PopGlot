@@ -3,6 +3,12 @@ namespace PopGlot.Windows.Services;
 /// <summary>Protocol-only JSON examples. No shared/public credential is bundled.</summary>
 internal static class CustomTranslationApiPresets
 {
+    internal static CustomTranslationApiOptions DeepLX(string endpoint) => new(
+        Name: "DeepLX",
+        Endpoint: endpoint,
+        RequestTemplate: """{"text":"{text}","source_lang":"{sourceUpper}","target_lang":"{targetUpper}"}""",
+        ResponsePointer: "/data");
+
     // Omitting source_lang is the documented auto-detection mode; the UI names it explicitly.
     internal static CustomTranslationApiOptions DeepLApi() => new(
         Name: "DeepL API（自动检测原文）",

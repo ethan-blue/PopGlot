@@ -125,15 +125,55 @@ internal static class ChatGptOAuth
         return new(access, refresh, string.IsNullOrEmpty(id) ? previous!.IdToken : id, scope,
             DateTimeOffset.UtcNow.AddSeconds(seconds), earliest, Guid.NewGuid().ToString("N"));
     }
+    private static readonly TimeSpan JwksTtl = TimeSpan.FromHours(6);
+    private static readonly SemaphoreSlim JwksLock = new(1, 1);
+    private static JsonElement? _cachedJwks;
+    private static long _cachedJwksTickMs;
+
+    private static async Task<JsonElement> GetJwksAsync(string? kid, CancellationToken ct)
+    {
+        await JwksLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var bypassCache = DirectHttp.TestClientFactory is not null;
+            var now = Environment.TickCount64;
+            if (!bypassCache && _cachedJwks is { } cached && now - _cachedJwksTickMs < (long)JwksTtl.TotalMilliseconds)
+            {
+                if (string.IsNullOrEmpty(kid) ||
+                    (cached.TryGetProperty("keys", out var cachedKeys) &&
+                     cachedKeys.ValueKind == JsonValueKind.Array &&
+                     cachedKeys.EnumerateArray().Any(k => k.TryGetProperty("kid", out var el) && el.GetString() == kid)))
+                {
+                    return cached;
+                }
+            }
+
+            using var keysRequest = new HttpRequestMessage(HttpMethod.Get, Issuer + "/.well-known/jwks.json");
+            var fresh = await DirectHttp.JsonAsync(keysRequest, ct).ConfigureAwait(false);
+            if (!fresh.TryGetProperty("keys", out var freshKeys) || freshKeys.ValueKind != JsonValueKind.Array)
+                throw new InvalidOperationException("ID token 签名密钥格式无效。");
+            if (!bypassCache)
+            {
+                _cachedJwks = fresh;
+                _cachedJwksTickMs = Environment.TickCount64;
+            }
+            return fresh;
+        }
+        finally
+        {
+            JwksLock.Release();
+        }
+    }
+
     internal static async Task<(string Subject, string Label)> ValidateIdTokenAsync(string token, string clientId, string? nonce, CancellationToken ct)
     {
         var parts = token.Split('.'); if (parts.Length != 3 || token.Length > 32768) throw new InvalidOperationException("ID token 无效。");
         using var header = JsonDocument.Parse(Decode(parts[0])); using var claims = JsonDocument.Parse(Decode(parts[1]));
         var h = header.RootElement; var c = claims.RootElement;
         if (h.GetProperty("alg").GetString() != "RS256") throw new InvalidOperationException("ID token 签名算法不受支持。");
-        using var keysRequest = new HttpRequestMessage(HttpMethod.Get, Issuer + "/.well-known/jwks.json");
-        var jwks = await DirectHttp.JsonAsync(keysRequest, ct).ConfigureAwait(false);
-        var matches = jwks.GetProperty("keys").EnumerateArray().Where(k => k.GetProperty("kid").GetString() == h.GetProperty("kid").GetString()).ToArray();
+        var kid = h.GetProperty("kid").GetString();
+        var jwks = await GetJwksAsync(kid, ct).ConfigureAwait(false);
+        var matches = jwks.GetProperty("keys").EnumerateArray().Where(k => k.TryGetProperty("kid", out var el) && el.GetString() == kid).ToArray();
         if (matches.Length != 1 || matches[0].GetProperty("kty").GetString() != "RSA") throw new InvalidOperationException("ID token 签名密钥无效。");
         var key = matches[0];
         if (key.TryGetProperty("use", out var use) && use.GetString() != "sig" || key.TryGetProperty("alg", out var alg) && alg.GetString() != "RS256")

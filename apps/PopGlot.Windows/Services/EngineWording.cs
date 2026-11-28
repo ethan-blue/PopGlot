@@ -17,12 +17,21 @@ internal static class EngineWording
     /// <summary>本机文字识别步骤名称（只描述识别，不描述翻译）。</summary>
     public const string LocalOcrStepName = "本地 OCR";
 
+    /// <summary>视觉识别步骤名称。</summary>
+    public const string VisionStepName = "视觉";
+
+    internal static string LocalOcrPipelineLabel(string engineLabel) =>
+        string.IsNullOrWhiteSpace(engineLabel) ? LocalOcrStepName : $"{LocalOcrStepName} · {engineLabel}";
+
+    internal static string VisionPipelineLabel(string engineLabel) =>
+        string.IsNullOrWhiteSpace(engineLabel) ? VisionStepName : $"{VisionStepName} · {engineLabel}";
+
     /// <summary>本地运行时（Ollama / LM Studio）线路名称。</summary>
     public const string LocalModelName = "本地模型";
 
     /// <summary>隐私语境中对免费引擎的诚实定性：它是联网公共服务。</summary>
     public const string FreeEngineOnlineServiceNote =
-        "联网公共翻译，每次只把待翻译文本发给你选中的那一条（选择「自动优选」时也仅发给当次优选的单条线路）：Google（translate.google.com / translate.googleapis.com / clients5.google.com）、Bing（cn.bing.com）、有道词典（dict.youdao.com）、MyMemory（api.mymemory.translated.net）或手动选择的 Yandex（translate.yandex.net，未加入自动优选）。不发送截图或历史；选择自定义翻译 API 时仅发给你配置的地址，可能携带你为该地址配置的密钥。";
+        "联网公共翻译，每次只把待翻译文本发给你选中的那一条（选择「自动优选」时也仅发给当次优选的单条线路）：Google（translate.google.com / translate.googleapis.com / clients5.google.com）、Bing（edge.microsoft.com）、有道词典（dict.youdao.com）、MyMemory（api.mymemory.translated.net）或手动选择的 Yandex（translate.yandex.net，未加入自动优选）。不发送截图或历史；选择自定义翻译 API 时仅发给你配置的地址，可能携带你为该地址配置的密钥。";
 
     public static string NameFor(FreeEngineProvider provider) => provider switch
     {
@@ -52,7 +61,7 @@ internal static class EngineWording
         FreeEngineProvider.Custom => "用户配置的翻译 API 地址",
         FreeEngineProvider.MyMemory => "api.mymemory.translated.net",
         FreeEngineProvider.Youdao => "dict.youdao.com",
-        FreeEngineProvider.Bing => "cn.bing.com",
+        FreeEngineProvider.Bing => "edge.microsoft.com",
         FreeEngineProvider.Auto => "Google / Bing / 有道 / MyMemory（单次择一）",
         _ => "translate.google.com / translate.googleapis.com / clients5.google.com",
     };

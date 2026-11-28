@@ -7,6 +7,22 @@ using MenuItem = System.Windows.Controls.MenuItem;
 
 namespace PopGlot.Windows.Services;
 
+internal enum TranslationStyleSupport
+{
+    /// <summary>A configured provider or local model runs next; the active prompt template applies.</summary>
+    Supported,
+
+    /// <summary>
+    /// The built-in free engine runs next. It has no personalization of its
+    /// own and the source text is never augmented client-side — the selector
+    /// must be disabled with an honest explanation instead.
+    /// </summary>
+    FreeEngine,
+
+    /// <summary>Local state could not be read; keep the selector visible but stay honest.</summary>
+    Unknown,
+}
+
 /// <summary>
 /// The shared global 文字翻译风格 (TEXT-translation style) selector (prompt
 /// templates) behind the main workbench, the floating panel and quick search.
@@ -205,7 +221,9 @@ internal static class TranslationStyleMenu
     /// the style applies normally.
     /// </summary>
     internal static bool IsVisionDirectPipeline(string? pipelineLabel) =>
-        pipelineLabel is "本地视觉模型" or "视觉模型 · 独立服务";
+        pipelineLabel is "本地视觉模型" or "视觉模型 · 独立服务" or EngineWording.VisionStepName ||
+        (pipelineLabel is not null &&
+         pipelineLabel.StartsWith($"{EngineWording.VisionStepName} · ", StringComparison.Ordinal));
 
     /// <summary>
     /// Builds the shared menu purely from local prompt-store state — no

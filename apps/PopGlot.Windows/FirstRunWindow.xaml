@@ -2,7 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:local="clr-namespace:PopGlot.Windows"
-        Title="首次配置 · PopGlot" Width="720" Height="560" MinWidth="640" MinHeight="520"
+        Title="欢迎使用 · PopGlot" Width="520" MinWidth="480" SizeToContent="Height"
         Icon="/PopGlot;component/Assets/PopGlot-v5.ico"
         WindowStartupLocation="CenterScreen" ResizeMode="NoResize"
         Background="{DynamicResource CanvasBrush}" Foreground="{DynamicResource TextPrimaryBrush}"
@@ -12,7 +12,7 @@
         KeyDown="Window_KeyDown">
 
     <WindowChrome.WindowChrome>
-        <WindowChrome CaptionHeight="38" CornerRadius="0" GlassFrameThickness="0"
+        <WindowChrome CaptionHeight="34" CornerRadius="0" GlassFrameThickness="0"
                       ResizeBorderThickness="0" UseAeroCaptionButtons="False" />
     </WindowChrome.WindowChrome>
 
@@ -20,15 +20,13 @@
             BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1">
         <Grid>
             <Grid.RowDefinitions>
-                <RowDefinition Height="38" />
+                <RowDefinition Height="34" />
                 <RowDefinition Height="*" />
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
 
+            <!-- Caption strip -->
             <Grid Grid.Row="0" Background="Transparent">
-                <TextBlock x:Name="StepIndicator" Margin="24,0,0,0" VerticalAlignment="Center"
-                           Style="{StaticResource Caption}"
-                           AutomationProperties.Name="当前步骤" />
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right"
                             WindowChrome.IsHitTestVisibleInChrome="True">
                     <Button x:Name="CloseBtn" Style="{StaticResource CaptionCloseButton}"
@@ -38,153 +36,196 @@
                 </StackPanel>
             </Grid>
 
-            <!-- 125%~150% 缩放或系统字体放大时内容可能超出窗口高度：步骤区可滚动，底部按钮永远可见。 -->
+            <!-- Scrollable single-view body -->
             <ScrollViewer x:Name="StepScroller" Grid.Row="1"
                           VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                           Focusable="False">
-            <Grid>
-            <!-- ==================== Step 1: welcome ==================== -->
-            <StackPanel x:Name="WelcomeStep" Margin="32,12,32,16">
-                <TextBlock Text="欢迎使用 PopGlot" Style="{StaticResource PageTitle}"
-                           FontSize="22" FontWeight="SemiBold" />
-                <TextBlock Margin="0,10,0,0" TextWrapping="Wrap" FontSize="13.5"
-                           Text="选中文字、框选屏幕或打开极速查词（支持边输边译）就能翻译，自带 Google、Bing、有道词典、MyMemory 等公共翻译线路，打开就能用。" />
-                <TextBlock Margin="0,18,0,6" Text="常用快捷键" Style="{StaticResource SectionTitle}" />
-                <Border Style="{StaticResource Card}" Padding="14,10">
-                    <StackPanel>
-                        <TextBlock x:Name="SelectionShortcutText" Text="划词翻译　Ctrl+Alt+W" FontSize="13" Margin="0,2" />
-                        <TextBlock x:Name="ScreenshotShortcutText" Text="截图翻译　Ctrl+Alt+Space" FontSize="13" Margin="0,2" />
-                        <TextBlock x:Name="QuickSearchShortcutText" Text="极速查词　Ctrl+Alt+Q" FontSize="13" Margin="0,2" />
-                        <TextBlock Text="关闭浮窗　Esc" FontSize="13" Margin="0,2" />
-                    </StackPanel>
-                </Border>
-                <TextBlock Margin="0,14,0,0" Style="{StaticResource Caption}" TextWrapping="Wrap"
-                           Text="这些快捷键和下面的联网选项，之后随时都能在「设置」里改。" />
-            </StackPanel>
+                <StackPanel Margin="24,4,24,20">
 
-            <!-- ==================== Step 2: privacy ==================== -->
-            <StackPanel x:Name="PrivacyStep" Margin="32,12,32,16" Visibility="Collapsed">
-                <TextBlock Text="联网与隐私" Style="{StaticResource PageTitle}"
-                           FontSize="22" FontWeight="SemiBold" />
-                <TextBlock Margin="0,8,0,14" TextWrapping="Wrap" FontSize="13"
-                           Foreground="{DynamicResource TextSecondaryBrush}"
-                           Text="这些开关只影响当前这台电脑，随时可以回「设置」调整。" />
+                    <!-- Compact header -->
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Border Width="38" Height="38" CornerRadius="10"
+                                Background="{DynamicResource AccentSoftBrush}"
+                                BorderBrush="{DynamicResource AccentBorderBrush}" BorderThickness="1"
+                                VerticalAlignment="Center">
+                            <Path Data="{StaticResource IconTranslate}" Width="18" Height="18"
+                                  Stretch="Uniform" Fill="{DynamicResource AccentBrush}"
+                                  HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <StackPanel Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center">
+                            <TextBlock Text="欢迎使用 PopGlot" FontSize="18" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource TextPrimaryBrush}" />
+                            <TextBlock Text="划词、截图或极速查词，即刻多引擎对照翻译。" FontSize="12.5"
+                                       Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,2,0,0"
+                                       TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
+                    </Grid>
 
-                <Border Style="{StaticResource Card}" Padding="14,6">
-                    <StackPanel>
-                        <Grid Style="{StaticResource SettingsRow}" Margin="0,4">
+                    <!-- Optional hotkey conflict banner -->
+                    <Border x:Name="HotkeyWarningBanner" Visibility="Collapsed"
+                            Margin="0,12,0,0" Padding="10,8" CornerRadius="8"
+                            Background="{DynamicResource WarningSoftBrush}"
+                            BorderBrush="{DynamicResource WarningBrush}" BorderThickness="1">
+                        <Grid>
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <StackPanel VerticalAlignment="Center">
-                                <TextBlock Text="允许连接云端翻译服务" Style="{StaticResource RowTitle}" />
-                                <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap"
-                                           Text="关闭后不再联网，只使用本地模型（如 Ollama）" />
-                            </StackPanel>
-                            <ToggleButton x:Name="CloudToggle" Grid.Column="1" VerticalAlignment="Center"
-                                          Style="{StaticResource ToggleSwitch}" IsChecked="True"
-                                          AutomationProperties.Name="允许连接云端翻译服务" />
-                        </Grid>
-
-                        <Border Style="{StaticResource SettingsDivider}" Margin="0,8" />
-
-                        <Grid Style="{StaticResource SettingsRow}" Margin="0,4">
-                            <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <StackPanel VerticalAlignment="Center">
-                                <TextBlock Text="开启免配置公共翻译" Style="{StaticResource RowTitle}" />
-                                <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap"
-                                           Text="不用填 API Key，待翻译的文字会发给你选定的公共线路（Google、Bing、有道词典、MyMemory；「自动优选」每次也只选其中一条）" />
-                            </StackPanel>
-                            <ToggleButton x:Name="FreeEngineToggle" Grid.Column="1" VerticalAlignment="Center"
-                                          Style="{StaticResource ToggleSwitch}" IsChecked="True"
-                                          AutomationProperties.Name="开启免配置公共翻译" />
+                            <Path Data="{StaticResource IconAlert}" Width="14" Height="14" Stretch="Uniform"
+                                  Fill="{DynamicResource WarningBrush}" VerticalAlignment="Center" Margin="0,0,8,0" />
+                            <TextBlock x:Name="HotkeyWarningText" Grid.Column="1" TextWrapping="Wrap" FontSize="12"
+                                       Foreground="{DynamicResource WarningBrush}" VerticalAlignment="Center" />
                         </Grid>
+                    </Border>
 
-                        <Border Style="{StaticResource SettingsDivider}" Margin="0,8" />
+                    <!-- Section 1: 3-column horizontal hotkey keycap cards -->
+                    <TextBlock Margin="0,16,0,8" Text="全局快捷键" Style="{StaticResource SectionTitle}" />
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="8" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="8" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
 
-                        <Grid Style="{StaticResource SettingsRow}" Margin="0,4">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <StackPanel VerticalAlignment="Center">
-                                <TextBlock Text="保存翻译历史" Style="{StaticResource RowTitle}" />
-                                <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap"
-                                           ToolTip="数据保存在 %LOCALAPPDATA%\PopGlot"
-                                           Text="历史和生词本只保存在本机，不会上传云端" />
+                        <Border Grid.Column="0" Style="{StaticResource Card}" Padding="10,10" CornerRadius="8">
+                            <StackPanel HorizontalAlignment="Center">
+                                <TextBlock Text="划词翻译" FontSize="12" HorizontalAlignment="Center"
+                                           Foreground="{DynamicResource TextSecondaryBrush}" />
+                                <Border Margin="0,6,0,0" Padding="8,4" CornerRadius="5"
+                                        Background="{DynamicResource SurfaceMutedBrush}"
+                                        BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1"
+                                        HorizontalAlignment="Center">
+                                    <TextBlock x:Name="SelectionShortcutText" Text="Ctrl+Alt+W"
+                                               FontFamily="{StaticResource MonoFontFamily}" FontSize="11.5"
+                                               FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}"
+                                               TextTrimming="CharacterEllipsis" />
+                                </Border>
                             </StackPanel>
-                            <ToggleButton x:Name="HistoryToggle" Grid.Column="1" VerticalAlignment="Center"
-                                          Style="{StaticResource ToggleSwitch}" IsChecked="True"
-                                          AutomationProperties.Name="保存翻译历史" />
-                        </Grid>
+                        </Border>
 
-                        <Border Style="{StaticResource SettingsDivider}" Margin="0,8" />
-
-                        <Grid Style="{StaticResource SettingsRow}" Margin="0,4">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <StackPanel VerticalAlignment="Center">
-                                <TextBlock Text="开机自动启动" Style="{StaticResource RowTitle}" />
-                                <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap"
-                                           Text="开机后留在系统托盘里，按快捷键随时就能用" />
+                        <Border Grid.Column="2" Style="{StaticResource Card}" Padding="10,10" CornerRadius="8">
+                            <StackPanel HorizontalAlignment="Center">
+                                <TextBlock Text="截图翻译" FontSize="12" HorizontalAlignment="Center"
+                                           Foreground="{DynamicResource TextSecondaryBrush}" />
+                                <Border Margin="0,6,0,0" Padding="8,4" CornerRadius="5"
+                                        Background="{DynamicResource SurfaceMutedBrush}"
+                                        BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1"
+                                        HorizontalAlignment="Center">
+                                    <TextBlock x:Name="ScreenshotShortcutText" Text="Ctrl+Alt+Space"
+                                               FontFamily="{StaticResource MonoFontFamily}" FontSize="11.5"
+                                               FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}"
+                                               TextTrimming="CharacterEllipsis" />
+                                </Border>
                             </StackPanel>
-                            <ToggleButton x:Name="StartupToggle" Grid.Column="1" VerticalAlignment="Center"
-                                          Style="{StaticResource ToggleSwitch}" IsChecked="False"
-                                          AutomationProperties.Name="开机自动启动" />
-                        </Grid>
+                        </Border>
 
-                        <Border Style="{StaticResource SettingsDivider}" Margin="0,8" />
-
-                        <Grid Style="{StaticResource SettingsRow}" Margin="0,4">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <StackPanel VerticalAlignment="Center">
-                                <TextBlock Text="崩溃时发送诊断报告" Style="{StaticResource RowTitle}" />
-                                <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap"
-                                           Text="仅用于排查程序闪退，不含翻译记录和密钥（默认关闭）" />
+                        <Border Grid.Column="4" Style="{StaticResource Card}" Padding="10,10" CornerRadius="8">
+                            <StackPanel HorizontalAlignment="Center">
+                                <TextBlock Text="极速查词" FontSize="12" HorizontalAlignment="Center"
+                                           Foreground="{DynamicResource TextSecondaryBrush}" />
+                                <Border Margin="0,6,0,0" Padding="8,4" CornerRadius="5"
+                                        Background="{DynamicResource SurfaceMutedBrush}"
+                                        BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1"
+                                        HorizontalAlignment="Center">
+                                    <TextBlock x:Name="QuickSearchShortcutText" Text="Ctrl+Alt+Q"
+                                               FontFamily="{StaticResource MonoFontFamily}" FontSize="11.5"
+                                               FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}"
+                                               TextTrimming="CharacterEllipsis" />
+                                </Border>
                             </StackPanel>
-                            <ToggleButton x:Name="DiagnosticsToggle" Grid.Column="1" VerticalAlignment="Center"
-                                          Style="{StaticResource ToggleSwitch}" IsChecked="False"
-                                          AutomationProperties.Name="崩溃时发送诊断报告" />
-                        </Grid>
-                    </StackPanel>
-                </Border>
-            </StackPanel>
+                        </Border>
+                    </Grid>
 
-            <!-- ==================== Step 3: done ==================== -->
-            <StackPanel x:Name="DoneStep" Margin="32,12,32,16" Visibility="Collapsed">
-                <TextBlock Text="一切就绪" Style="{StaticResource PageTitle}"
-                           FontSize="22" FontWeight="SemiBold" />
-                <TextBlock x:Name="DoneSummary" Margin="0,12,0,0" TextWrapping="Wrap" FontSize="13.5" />
-                <TextBlock Margin="0,16,0,0" TextWrapping="Wrap" FontSize="13.5"
-                           Text="如果你想用自己的模型或 API Key（OpenAI、DeepSeek、SiliconFlow、智谱 GLM、Claude、Gemini、Ollama 等），可以在「设置 → 引擎」里一键扫描或添加。" />
-                <Button x:Name="OpenServicesButton" Margin="0,16,0,0" HorizontalAlignment="Left"
-                        Style="{StaticResource GhostButton}" Padding="12,6"
-                        Content="打开设置 → 引擎" Click="OpenServices_Click" />
-            </StackPanel>
+                    <!-- Section 2: 4 compact single-row toggle switches -->
+                    <TextBlock Margin="0,16,0,8" Text="基础偏好" Style="{StaticResource SectionTitle}" />
+                    <Border Style="{StaticResource Card}" Padding="14,6">
+                        <StackPanel>
+                            <Grid MinHeight="40">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="开启免配置公共翻译（Google / Bing / 有道）" VerticalAlignment="Center"
+                                           Margin="0,0,12,0" FontSize="12.5" Foreground="{DynamicResource TextPrimaryBrush}"
+                                           TextTrimming="CharacterEllipsis" />
+                                <ToggleButton x:Name="FreeEngineToggle" Grid.Column="1" VerticalAlignment="Center"
+                                              Style="{StaticResource ToggleSwitch}" IsChecked="True"
+                                              AutomationProperties.Name="开启免配置公共翻译" />
+                            </Grid>
 
-            </Grid>
+                            <Border Style="{StaticResource SettingsDivider}" Margin="0,2" />
+
+                            <Grid MinHeight="40">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="本地保存翻译历史与生词本" VerticalAlignment="Center"
+                                           Margin="0,0,12,0" FontSize="12.5" Foreground="{DynamicResource TextPrimaryBrush}"
+                                           TextTrimming="CharacterEllipsis" />
+                                <ToggleButton x:Name="HistoryToggle" Grid.Column="1" VerticalAlignment="Center"
+                                              Style="{StaticResource ToggleSwitch}" IsChecked="True"
+                                              AutomationProperties.Name="本地保存翻译历史" />
+                            </Grid>
+
+                            <Border Style="{StaticResource SettingsDivider}" Margin="0,2" />
+
+                            <Grid MinHeight="40">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="开机自动启动并驻留托盘" VerticalAlignment="Center"
+                                           Margin="0,0,12,0" FontSize="12.5" Foreground="{DynamicResource TextPrimaryBrush}"
+                                           TextTrimming="CharacterEllipsis" />
+                                <ToggleButton x:Name="StartupToggle" Grid.Column="1" VerticalAlignment="Center"
+                                              Style="{StaticResource ToggleSwitch}" IsChecked="False"
+                                              AutomationProperties.Name="开机自动启动" />
+                            </Grid>
+
+                            <Border Style="{StaticResource SettingsDivider}" Margin="0,2" />
+
+                            <Grid MinHeight="40">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="崩溃时发送脱敏诊断报告" VerticalAlignment="Center"
+                                           Margin="0,0,12,0" FontSize="12.5" Foreground="{DynamicResource TextPrimaryBrush}"
+                                           TextTrimming="CharacterEllipsis" />
+                                <ToggleButton x:Name="DiagnosticsToggle" Grid.Column="1" VerticalAlignment="Center"
+                                              Style="{StaticResource ToggleSwitch}" IsChecked="False"
+                                              AutomationProperties.Name="崩溃时发送诊断报告" />
+                            </Grid>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
             </ScrollViewer>
 
-            <!-- ==================== Footer ==================== -->
+            <!-- Footer -->
             <Border Grid.Row="2" BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="0,1,0,0"
-                    Padding="24,12">
-                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                    <Button x:Name="BackButton" Style="{StaticResource GhostButton}" Padding="14,6"
-                            Content="上一步" IsEnabled="False" Click="Back_Click" />
-                    <Button x:Name="NextButton" Style="{StaticResource PrimaryButton}" Padding="14,6"
-                            Margin="8,0,0,0" Content="下一步" Click="Next_Click" />
-                    <Button x:Name="FinishButton" Style="{StaticResource PrimaryButton}" Padding="14,6"
-                            Margin="8,0,0,0" Content="开始使用" Visibility="Collapsed" Click="Finish_Click" />
-                </StackPanel>
+                    Background="{DynamicResource SurfaceMutedBrush}" Padding="24,12">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Button x:Name="OpenServicesButton" Grid.Column="0"
+                            local:Ui.Icon="{StaticResource IconSettings}"
+                            Style="{StaticResource GhostButton}" Padding="12,7"
+                            Content="配置 AI 引擎" Click="OpenServices_Click" />
+                    <Button x:Name="FinishButton" Grid.Column="2"
+                            local:Ui.Icon="{StaticResource IconPlayCircle}"
+                            Style="{StaticResource PrimaryButton}" Padding="16,7"
+                            Content="开始使用" Click="Finish_Click" />
+                </Grid>
             </Border>
         </Grid>
     </Border>

@@ -2,9 +2,249 @@
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:local="clr-namespace:PopGlot.Windows"
+             xmlns:sections="clr-namespace:PopGlot.Windows.Sections"
+             xmlns:primitives="clr-namespace:System.Windows.Controls.Primitives"
              PreviewKeyDown="TranslateSection_KeyDown">
 
-    <!-- High-density single-plane dual-column workstation -->
+    <UserControl.Resources>
+        <!-- Compact 26px select matching compact.html .select-compact -->
+        <Style x:Key="CompactSelectComboBox" TargetType="ComboBox" BasedOn="{StaticResource LanguagePickerComboBox}">
+            <Setter Property="Height" Value="26" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ComboBox">
+                        <Grid x:Name="Root" SnapsToDevicePixels="True">
+                            <ToggleButton x:Name="Toggle" Focusable="False" ClickMode="Press"
+                                          IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
+                                <ToggleButton.Template>
+                                    <ControlTemplate TargetType="ToggleButton">
+                                        <Border x:Name="Surface"
+                                                Background="{DynamicResource CanvasBrush}"
+                                                BorderBrush="{DynamicResource BorderSubtleBrush}"
+                                                BorderThickness="1"
+                                                CornerRadius="4"
+                                                SnapsToDevicePixels="True" />
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter TargetName="Surface" Property="BorderBrush" Value="{DynamicResource BorderStrongBrush}" />
+                                                <Setter TargetName="Surface" Property="Background" Value="{DynamicResource SurfaceHoverBrush}" />
+                                            </Trigger>
+                                            <Trigger Property="IsChecked" Value="True">
+                                                <Setter TargetName="Surface" Property="BorderBrush" Value="{DynamicResource AccentBorderBrush}" />
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </ToggleButton.Template>
+                            </ToggleButton>
+                            <ContentPresenter x:Name="Selection"
+                                              Margin="7,0,20,0" VerticalAlignment="Center"
+                                              IsHitTestVisible="False"
+                                              Content="{TemplateBinding SelectionBoxItem}"
+                                              ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
+                                              ContentStringFormat="{TemplateBinding SelectionBoxItemStringFormat}"
+                                              TextElement.Foreground="{TemplateBinding Foreground}"
+                                              TextElement.FontWeight="Normal" />
+                            <Path x:Name="Chevron" Width="8" Height="5" HorizontalAlignment="Right"
+                                  VerticalAlignment="Center" Margin="0,0,7,0" Stretch="Uniform"
+                                  Fill="{DynamicResource TextTertiaryBrush}"
+                                  Data="{StaticResource IconChevronDown}" IsHitTestVisible="False" />
+                            <Popup x:Name="PART_Popup" AllowsTransparency="True" Focusable="False"
+                                   Placement="Bottom" VerticalOffset="4" HorizontalOffset="0"
+                                   PopupAnimation="Fade"
+                                   IsOpen="{TemplateBinding IsDropDownOpen}">
+                                <Grid Margin="10,2,10,12" Background="Transparent">
+                                    <Border Background="{DynamicResource SurfaceRaisedBrush}"
+                                            CornerRadius="{StaticResource ControlRadius}"
+                                            SnapsToDevicePixels="True">
+                                        <Border.Effect>
+                                            <DropShadowEffect BlurRadius="14" ShadowDepth="3" Opacity="0.22"
+                                                              Color="{DynamicResource ShadowColor}" />
+                                        </Border.Effect>
+                                    </Border>
+                                    <Border Background="{DynamicResource SurfaceRaisedBrush}"
+                                            BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1"
+                                            CornerRadius="4"
+                                            MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}"
+                                            MaxHeight="{TemplateBinding MaxDropDownHeight}"
+                                            SnapsToDevicePixels="True">
+                                        <ScrollViewer x:Name="DropDownScrollViewer"
+                                                      CanContentScroll="{TemplateBinding ScrollViewer.CanContentScroll}"
+                                                      VerticalScrollBarVisibility="Auto" Padding="0,3">
+                                            <ItemsPresenter />
+                                        </ScrollViewer>
+                                    </Border>
+                                </Grid>
+                            </Popup>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Chevron" Property="Fill" Value="{DynamicResource TextSecondaryBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsDropDownOpen" Value="True">
+                                <Setter TargetName="Chevron" Property="Fill" Value="{DynamicResource TextSecondaryBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Chevron" Property="Fill" Value="{DynamicResource TextDisabledBrush}" />
+                                <Setter Property="Foreground" Value="{DynamicResource TextDisabledBrush}" />
+                                <Setter Property="Cursor" Value="Arrow" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Compact 26px standard button matching compact.html .btn -->
+        <Style x:Key="CompactToolbarButton" TargetType="Button" BasedOn="{StaticResource GhostButton}">
+            <Setter Property="Height" Value="26" />
+            <Setter Property="MinHeight" Value="26" />
+            <Setter Property="Padding" Value="9,0" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="FontWeight" Value="Medium" />
+            <Setter Property="Background" Value="{DynamicResource CanvasBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderSubtleBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
+            <Setter Property="local:Ui.CornerRadius" Value="4" />
+            <Setter Property="local:Ui.IconSize" Value="12" />
+        </Style>
+
+        <!-- Compact 22px extra-small button matching compact.html .btn-xs -->
+        <Style x:Key="CompactXsButton" TargetType="Button" BasedOn="{StaticResource GhostButton}">
+            <Setter Property="Height" Value="22" />
+            <Setter Property="MinHeight" Value="22" />
+            <Setter Property="Padding" Value="7,0" />
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="FontWeight" Value="Medium" />
+            <Setter Property="Background" Value="{DynamicResource SurfaceBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderSubtleBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
+            <Setter Property="local:Ui.CornerRadius" Value="4" />
+            <Setter Property="local:Ui.IconSize" Value="11" />
+        </Style>
+
+        <!-- Compact 22px RadioButton matching compact.html .btn-xs/.active -->
+        <Style x:Key="CompactXsChoice" TargetType="RadioButton">
+            <Setter Property="FontFamily" Value="{StaticResource UiFontFamily}" />
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="FontWeight" Value="Medium" />
+            <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
+            <Setter Property="Height" Value="22" />
+            <Setter Property="Padding" Value="7,0" />
+            <Setter Property="Margin" Value="0,0,4,0" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Border x:Name="Surface"
+                                Background="{DynamicResource SurfaceBrush}"
+                                BorderBrush="{DynamicResource BorderSubtleBrush}"
+                                BorderThickness="1"
+                                CornerRadius="4"
+                                Padding="{TemplateBinding Padding}"
+                                SnapsToDevicePixels="True">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Surface" Property="Background" Value="{DynamicResource SurfaceHoverBrush}" />
+                                <Setter TargetName="Surface" Property="BorderBrush" Value="{DynamicResource BorderStrongBrush}" />
+                                <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Surface" Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+                                <Setter TargetName="Surface" Property="BorderBrush" Value="{DynamicResource AccentBorderBrush}" />
+                                <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
+                                <Setter Property="FontWeight" Value="SemiBold" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.45" />
+                                <Setter Property="Cursor" Value="Arrow" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Compact 26px Primary Button matching compact.html .btn-primary -->
+        <Style x:Key="CompactPrimaryButton" TargetType="Button" BasedOn="{StaticResource PrimaryButton}">
+            <Setter Property="Height" Value="26" />
+            <Setter Property="MinHeight" Value="26" />
+            <Setter Property="Padding" Value="9,0" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="local:Ui.CornerRadius" Value="4" />
+            <Setter Property="local:Ui.IconSize" Value="12" />
+        </Style>
+
+        <!-- Compact 22px and 26px Icon Buttons matching .icon-btn / .icon-btn-sm -->
+        <Style x:Key="CompactIconBtn26" TargetType="Button" BasedOn="{StaticResource IconButton}">
+            <Setter Property="Width" Value="26" />
+            <Setter Property="Height" Value="26" />
+            <Setter Property="MinWidth" Value="26" />
+            <Setter Property="MinHeight" Value="26" />
+            <Setter Property="local:Ui.CornerRadius" Value="4" />
+            <Setter Property="local:Ui.IconSize" Value="12" />
+        </Style>
+        <Style x:Key="CompactIconBtn22" TargetType="Button" BasedOn="{StaticResource IconButton}">
+            <Setter Property="Width" Value="22" />
+            <Setter Property="Height" Value="22" />
+            <Setter Property="MinWidth" Value="22" />
+            <Setter Property="MinHeight" Value="22" />
+            <Setter Property="local:Ui.CornerRadius" Value="4" />
+            <Setter Property="local:Ui.IconSize" Value="11" />
+        </Style>
+
+        <!-- Route Segment Button matching compact.html .seg-btn -->
+        <Style x:Key="RouteSegmentButton" TargetType="RadioButton">
+            <Setter Property="FontFamily" Value="{StaticResource UiFontFamily}" />
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="FontWeight" Value="Medium" />
+            <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
+            <Setter Property="Height" Value="22" />
+            <Setter Property="Padding" Value="8,0" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+            <Setter Property="SnapsToDevicePixels" Value="True" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Border x:Name="Surface"
+                                Background="Transparent"
+                                BorderBrush="Transparent"
+                                BorderThickness="1"
+                                CornerRadius="2"
+                                Padding="{TemplateBinding Padding}"
+                                SnapsToDevicePixels="True">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Surface" Property="Background" Value="{DynamicResource SurfaceHoverBrush}" />
+                                <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Surface" Property="Background" Value="{DynamicResource SurfaceBrush}" />
+                                <Setter TargetName="Surface" Property="BorderBrush" Value="{DynamicResource BorderSubtleBrush}" />
+                                <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+                                <Setter Property="FontWeight" Value="SemiBold" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.45" />
+                                <Setter Property="Cursor" Value="Arrow" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </UserControl.Resources>
+
     <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
@@ -12,14 +252,11 @@
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <!-- N-ONB: non-blocking three-step first-run guide. It lives INSIDE
-             the workbench (no modal, no new window), reuses the existing
-             add-engine / free-consent paths, and can be skipped at any
-             point; skip/complete persists through the shell flag. -->
+        <!-- Non-blocking onboarding banner (collapsed by default) -->
         <Border x:Name="OnboardingBanner" Grid.Row="0" Visibility="Collapsed"
                 Background="{DynamicResource AccentSoftBrush}"
-                BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1"
-                CornerRadius="10" Padding="14,10" Margin="0,0,0,8">
+                BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="0,0,0,1"
+                Padding="12,8">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
@@ -28,17 +265,17 @@
                 <StackPanel VerticalAlignment="Center">
                     <TextBlock x:Name="OnboardingStepLabel" Style="{StaticResource Metadata}"
                                Foreground="{DynamicResource AccentBrush}" />
-                    <TextBlock x:Name="OnboardingTitle" FontSize="13.5" FontWeight="SemiBold"
+                    <TextBlock x:Name="OnboardingTitle" FontSize="13" FontWeight="SemiBold"
                                Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,2,0,2" />
                     <TextBlock x:Name="OnboardingDescription" Style="{StaticResource Caption}"
                                Foreground="{DynamicResource TextSecondaryBrush}"
                                TextWrapping="Wrap" MaxWidth="620" HorizontalAlignment="Left" />
                 </StackPanel>
                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
-                    <Button x:Name="OnboardingPrimaryButton" Style="{StaticResource PrimaryButton}"
-                            Padding="14,6" MinWidth="92" Click="OnboardingPrimary_Click" />
-                    <Button x:Name="OnboardingSkipButton" Style="{StaticResource GhostButton}"
-                            Padding="10,6" Margin="8,0,0,0" Content="跳过引导"
+                    <Button x:Name="OnboardingPrimaryButton" Style="{StaticResource CompactPrimaryButton}"
+                            MinWidth="84" Click="OnboardingPrimary_Click" />
+                    <Button x:Name="OnboardingSkipButton" Style="{StaticResource CompactToolbarButton}"
+                            Margin="6,0,0,0" Content="跳过引导"
                             AutomationProperties.Name="跳过新手引导"
                             ToolTip="可在「设置 → 通用」重新显示"
                             Click="OnboardingSkip_Click" />
@@ -46,71 +283,138 @@
             </Grid>
         </Border>
 
-        <!-- Top ToolBar: title / hint / actions each own a grid cell (Auto + * + Auto),
-             so a long style label or visible hint can only trim inside its own cell —
-             title and actions can never overlap. -->
-        <Grid Grid.Row="1" Margin="0,0,0,8">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" MinWidth="0" />
-                <ColumnDefinition Width="Auto" />
-            </Grid.ColumnDefinitions>
+        <!-- ==================== Top Compact Workbench Toolbar (wb-toolbar, min-height 38px) ==================== -->
+        <Border x:Name="WbToolbarBorder" Grid.Row="1" MinHeight="38"
+                Background="{DynamicResource CanvasBrush}"
+                BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="0,0,0,1"
+                Padding="10,5">
+            <Grid>
+                <Grid x:Name="WbToolbarLayoutGrid">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
 
-            <!-- 0.1.30：侧栏导航已标明「翻译」，页内不再重复大标题。 -->
-            <TextBlock x:Name="TranslateShortcutHint" Grid.Column="0"
-                       Text="Ctrl+Enter 翻译 · Enter 换行"
-                       Style="{StaticResource Metadata}"
-                       Foreground="{DynamicResource TextTertiaryBrush}"
-                       HorizontalAlignment="Left" VerticalAlignment="Center"
-                       Margin="0,0,12,0" TextTrimming="CharacterEllipsis" />
+                    <!-- Left: Source Lang + Swap + Target Lang + Style Selector -->
+                    <WrapPanel x:Name="ToolbarLeftGroup" Grid.Row="0" Grid.Column="0"
+                               Orientation="Horizontal" VerticalAlignment="Center">
+                        <ComboBox x:Name="TranslateSourceLang"
+                                  MinWidth="96" MaxWidth="136" Margin="0,1,6,1"
+                                  Style="{StaticResource CompactSelectComboBox}"
+                                  AutomationProperties.Name="源语言"
+                                  SelectionChanged="SourceLang_SelectionChanged" />
+                        <Button x:Name="TranslateSwapButton"
+                                Style="{StaticResource CompactIconBtn22}"
+                                Margin="0,1,6,1" VerticalAlignment="Center"
+                                ToolTip="互换语言 (Ctrl+L)" AutomationProperties.Name="交换语言方向"
+                                Click="TranslateSwap_Click">
+                            <Path Width="13" Height="13" Stretch="Uniform"
+                                  Fill="{DynamicResource TextSecondaryBrush}"
+                                  Data="{StaticResource IconSwap}" />
+                        </Button>
+                        <Button x:Name="StackedSwapButton"
+                                Style="{StaticResource CompactIconBtn22}"
+                                Margin="0,1,6,1" VerticalAlignment="Center"
+                                Visibility="Collapsed"
+                                ToolTip="互换语言 (Ctrl+L)" AutomationProperties.Name="交换语言方向"
+                                Click="TranslateSwap_Click">
+                            <Path Width="13" Height="13" Stretch="Uniform"
+                                  Fill="{DynamicResource TextSecondaryBrush}"
+                                  Data="{StaticResource IconSwap}" />
+                        </Button>
+                        <ComboBox x:Name="TranslateTargetLang"
+                                  MinWidth="96" MaxWidth="136" Margin="0,1,6,1"
+                                  Style="{StaticResource CompactSelectComboBox}"
+                                  AutomationProperties.Name="目标语言"
+                                  SelectionChanged="TargetLang_SelectionChanged" />
+                        <Button x:Name="StyleSelectorButton"
+                                Style="{StaticResource CompactToolbarButton}"
+                                Margin="0,1,6,1"
+                                AutomationProperties.Name="风格"
+                                ToolTipService.ShowOnDisabled="True"
+                                ToolTip="译文风格（点击选择）"
+                                Click="StyleSelector_Click">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock x:Name="StyleSelectorLabel" Text="风格"
+                                           VerticalAlignment="Center" MaxWidth="88"
+                                           TextTrimming="CharacterEllipsis" />
+                                <Path Width="8" Height="5" Stretch="Uniform" Margin="5,0,0,0"
+                                      Fill="{DynamicResource TextTertiaryBrush}"
+                                      Data="{StaticResource IconChevronDown}" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
 
-            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                <!-- 0.1.27：模型切换入口唯一化——工作台顶栏不再重复摆一个
-                     模型切换器，统一走主窗口底部的快速切换器（Ctrl+M 不变）。 -->
-                <Button x:Name="StyleSelectorButton" Style="{StaticResource GhostButton}"
-                        Height="28" Padding="8,0" Margin="0,0,8,0"
-                        AutomationProperties.Name="风格"
-                        ToolTipService.ShowOnDisabled="True"
-                        ToolTip="风格（点击选择）"
-                        Click="StyleSelector_Click">
-                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <Path Width="12" Height="12" Stretch="Uniform"
-                              Fill="{DynamicResource AccentBrush}"
-                              Data="{StaticResource IconStyle}" VerticalAlignment="Center" />
-                        <TextBlock x:Name="StyleSelectorLabel" Text="风格" Margin="5,0,0,0"
-                                   VerticalAlignment="Center" MaxWidth="72"
-                                   TextTrimming="CharacterEllipsis" />
-                        <Path Width="8" Height="5" Stretch="Uniform" Margin="4,0,0,0"
-                              Fill="{DynamicResource TextTertiaryBrush}"
-                              Data="{StaticResource IconChevronDown}" VerticalAlignment="Center" />
+                        <!-- Preserved compatibility elements -->
+                        <Button x:Name="CompareToggleButton" Visibility="Collapsed"
+                                Content="多引擎对比" Click="CompareToggle_Click" />
+                    </WrapPanel>
+
+                    <!-- Right: Segmented Route Selector (单路/2路/3路/4路) + Restore + Translate -->
+                    <StackPanel x:Name="ToolbarRightGroup" Grid.Row="0" Grid.Column="1"
+                                Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Right">
+                        <Border x:Name="RouteSegGroup"
+                                Background="{DynamicResource SidebarBrush}"
+                                CornerRadius="4" Padding="2" Margin="0,1,6,1"
+                                VerticalAlignment="Center"
+                                AutomationProperties.Name="引擎路数切换">
+                            <StackPanel Orientation="Horizontal">
+                                <RadioButton x:Name="Route1Btn" Style="{StaticResource RouteSegmentButton}"
+                                             GroupName="WbRouteCount" Tag="1" Content="单路" IsChecked="True"
+                                             ToolTip="单路对比视图 (Alt+1)" AutomationProperties.Name="单路"
+                                             Margin="0,0,2,0" Checked="RouteSegment_Checked" />
+                                <RadioButton x:Name="Route2Btn" Style="{StaticResource RouteSegmentButton}"
+                                             GroupName="WbRouteCount" Tag="2" Content="2路"
+                                             ToolTip="2 路并排对比 (Alt+2)" AutomationProperties.Name="2路"
+                                             Margin="0,0,2,0" Checked="RouteSegment_Checked" />
+                                <RadioButton x:Name="Route3Btn" Style="{StaticResource RouteSegmentButton}"
+                                             GroupName="WbRouteCount" Tag="3" Content="3路"
+                                             ToolTip="3 路并排对比 (Alt+3)" AutomationProperties.Name="3路"
+                                             Margin="0,0,2,0" Checked="RouteSegment_Checked" />
+                                <RadioButton x:Name="Route4Btn" Style="{StaticResource RouteSegmentButton}"
+                                             GroupName="WbRouteCount" Tag="4" Content="4路"
+                                             ToolTip="4 路矩阵对比 (Alt+4)" AutomationProperties.Name="4路"
+                                             Checked="RouteSegment_Checked" />
+                            </StackPanel>
+                        </Border>
+
+                        <Button x:Name="RestoreSessionButton" Style="{StaticResource CompactToolbarButton}"
+                                local:Ui.Icon="{StaticResource IconHistory}"
+                                Width="26" Padding="0" Margin="0,1,6,1"
+                                ToolTip="恢复上次暂存内容"
+                                AutomationProperties.Name="恢复暂存会话"
+                                Click="RestoreSession_Click" />
+
+                        <Button x:Name="TranslateButton" Style="{StaticResource CompactPrimaryButton}"
+                                Margin="0,1,0,1"
+                                ToolTip="发起翻译 (Ctrl+Enter)"
+                                AutomationProperties.Name="发起翻译"
+                                Click="Translate_Click">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock Text="翻译" VerticalAlignment="Center" />
+                                <TextBlock x:Name="TranslateBtnKeyHint" Text="Ctrl+↵"
+                                           Margin="5,0,0,0" VerticalAlignment="Center"
+                                           FontFamily="{StaticResource MonoFontFamily}"
+                                           FontSize="10.5" Opacity="0.85" />
+                            </StackPanel>
+                        </Button>
                     </StackPanel>
-                </Button>
-                <Button x:Name="RestoreSessionButton" Style="{StaticResource IconButton}"
-                        local:Ui.Icon="{StaticResource IconHistory}"
-                        Width="28" Height="28" Margin="0,0,8,0"
-                        ToolTip="恢复上次暂存内容"
-                        AutomationProperties.Name="恢复暂存会话"
-                        Click="RestoreSession_Click" />
-                <Button x:Name="TranslateButton" Style="{StaticResource PrimaryButton}"
-                        Height="28" Padding="18,0" Content="翻译"
-                        ToolTip="发起翻译 (Ctrl+Enter)"
-                        AutomationProperties.Name="发起翻译"
-                        Click="Translate_Click" />
-            </StackPanel>
+                </Grid>
 
-            <!-- Hairline loading progress bar -->
-            <ProgressBar x:Name="TranslateProgress" Grid.Column="0" Grid.ColumnSpan="2" Height="2" IsIndeterminate="True"
-                         Foreground="{DynamicResource AccentBrush}"
-                         Background="Transparent" BorderThickness="0"
-                         VerticalAlignment="Bottom" Visibility="Collapsed" />
-        </Grid>
+                <!-- Hairline indeterminate progress bar -->
+                <ProgressBar x:Name="TranslateProgress" Height="2" IsIndeterminate="True"
+                             Foreground="{DynamicResource AccentBrush}"
+                             Background="Transparent" BorderThickness="0"
+                             Margin="-10,0,-10,-5"
+                             VerticalAlignment="Bottom" Visibility="Collapsed" />
+            </Grid>
+        </Border>
 
-        <!--
-            Single-plane dual-column work surface: unified container, hairline separator,
-            symmetrical toolbars, maximized text editing and reading area.
-        -->
-        <Border Grid.Row="2" Background="{DynamicResource SurfaceBrush}"
-                BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1"
-                CornerRadius="{StaticResource CardRadius}">
+        <!-- ==================== Edge-to-Edge Workbench Body ==================== -->
+        <Border Grid.Row="2" Background="{DynamicResource SurfaceBrush}" BorderThickness="0">
             <Grid x:Name="TranslatePaneGrid">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
@@ -118,515 +422,463 @@
                     <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
                 <Grid.ColumnDefinitions>
-
                     <ColumnDefinition Width="*" />
-
-                    <ColumnDefinition Width="40" />
-
+                    <ColumnDefinition Width="1" />
                     <ColumnDefinition Width="*" />
-
                 </Grid.ColumnDefinitions>
 
+                <!-- Full-height background planes for single-route 50/50 split -->
+                <Border x:Name="SourcePaneSurface" Grid.Row="0" Grid.RowSpan="3" Grid.Column="0"
+                        Background="{DynamicResource SurfaceMutedBrush}" />
+                <Border x:Name="TargetPaneSurface" Grid.Row="0" Grid.RowSpan="3" Grid.Column="2"
+                        Background="{DynamicResource SurfaceBrush}" />
 
-
-                <!-- ==================== Left Column: Source ==================== -->
-
-                <!-- Source language bar: "原文" on left, auto hint & picker near center axis on right -->
-
-                <!-- 角部单元格带圆角：外层卡片是 1 DIP 描边 + CardRadius(10)，子层
-                     背景必须自己圆相同的角（内层半径 = 卡片半径 − 描边），否则方形
-                     底色会盖过外框圆弧。横排只圆外侧角；SetStacked 会按竖排重排。 -->
-
-                <Border x:Name="SourceLangBarCell" Grid.Row="0" Grid.Column="0" Background="{DynamicResource SurfaceMutedBrush}"
-
-                        BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="0,0,0,1"
-
-                        CornerRadius="9,0,0,0"
-
-                        Padding="12,6,8,6">
-
+                <!-- ==================== Single-Route Left Header: 原文输入 + 字符数 ==================== -->
+                <Border x:Name="SourceLangBarCell" Grid.Row="0" Grid.Column="0"
+                        Background="Transparent"
+                        BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="0"
+                        CornerRadius="5,0,0,0"
+                        Padding="12,10,12,4">
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="*" />
                         </Grid.ColumnDefinitions>
-
-                        <TextBlock Grid.Column="0" Text="原文" Style="{StaticResource FieldLabel}"
-
-                                   Foreground="{DynamicResource TextSecondaryBrush}"
-
-                                   FontWeight="SemiBold" VerticalAlignment="Center" Margin="0"
-
-                                   HorizontalAlignment="Left" />
-
-                        <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="8,0,0,0">
-
-                            <ComboBox x:Name="TranslateSourceLang"
-
-                                      MinWidth="96" MaxWidth="140"
-
-                                      Style="{StaticResource LanguagePickerComboBox}"
-
-                                      AutomationProperties.Name="源语言"
-
-                                      SelectionChanged="SourceLang_SelectionChanged" />
-
-                            <Button x:Name="StackedSwapButton"
-
-                                    Style="{StaticResource IconButton}"
-
-                                    Width="28" Height="28" Margin="6,0,0,0"
-
-                                    Visibility="Collapsed"
-
-                                    ToolTip="交换语言方向 (Ctrl+L)" AutomationProperties.Name="交换语言方向"
-
-                                    Click="TranslateSwap_Click">
-
-                                <Path Width="12" Height="12" Stretch="Uniform"
-
-                                      Fill="{DynamicResource TextSecondaryBrush}"
-
-                                      Data="{StaticResource IconSwap}" />
-
-                            </Button>
-
-                        </StackPanel>
-
-                    </Grid>
-
-                </Border>
-
-
-
-                <!-- Source text editor (maximized area) -->
-
-                <Border x:Name="SourceEditorCell" Grid.Row="1" Grid.Column="0" Background="{DynamicResource InputBrush}" Padding="12,10">
-
-                    <TextBox x:Name="TranslateInput"
-
-                             Style="{StaticResource FlatTextBox}"
-
-                             AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"
-
-                             FontSize="14.5"
-
-                             Foreground="{DynamicResource TextPrimaryBrush}"
-
-                             AutomationProperties.Name="翻译原文输入框"
-
-                             AutomationProperties.HelpText="Ctrl+Enter 翻译 · Enter 换行"
-
-                             local:Ui.Placeholder="输入要翻译的文本…"
-
-                             TextChanged="TranslateInput_TextChanged"
-
-                             KeyDown="TranslateInput_KeyDown" />
-
-                </Border>
-
-
-
-                <!-- Source action footer -->
-
-                <Border x:Name="SourceFooterCell" Grid.Row="2" Grid.Column="0" Background="{DynamicResource SurfaceMutedBrush}"
-
-                        BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="0,1,0,0"
-
-                        CornerRadius="0,0,0,9"
-
-                        Padding="12,5">
-
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-
-                        <TextBlock x:Name="TranslateCounter" Style="{StaticResource Metadata}"
-
+                        <TextBlock Grid.Column="0" Text="原文输入"
+                                   FontFamily="{StaticResource MonoFontFamily}" FontSize="11"
                                    Foreground="{DynamicResource TextTertiaryBrush}"
-
-                                   HorizontalAlignment="Left" VerticalAlignment="Center"
-
-                                   Visibility="Collapsed"
-
+                                   VerticalAlignment="Center" />
+                        <TextBlock x:Name="TranslateCounter" Grid.Column="1"
+                                   FontFamily="{StaticResource MonoFontFamily}" FontSize="11"
+                                   Foreground="{DynamicResource TextTertiaryBrush}"
+                                   HorizontalAlignment="Right" VerticalAlignment="Center"
+                                   Visibility="Visible"
                                    Text="0 字符" TextTrimming="CharacterEllipsis" />
+                    </Grid>
+                </Border>
+
+                <!-- ==================== Multi-Route Collapsible Source Strip (wb-src-bar) ==================== -->
+                <Border x:Name="ComparisonSourceBanner"
+                        Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="3"
+                        Visibility="Collapsed"
+                        Background="{DynamicResource SurfaceMutedBrush}"
+                        BorderBrush="{DynamicResource BorderSubtleBrush}"
+                        BorderThickness="0,0,0,1"
+                        Padding="12,7">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+
+                        <TextBlock Grid.Column="0" Text="原文"
+                                   FontFamily="{StaticResource MonoFontFamily}"
+                                   FontSize="11"
+                                   Foreground="{DynamicResource TextTertiaryBrush}"
+                                   Margin="0,0,6,0"
+                                   VerticalAlignment="Center" />
+
+                        <TextBlock x:Name="ComparisonSourcePreview"
+                                   Grid.Column="1"
+                                   FontSize="12.5"
+                                   Foreground="{DynamicResource TextPrimaryBrush}"
+                                   TextTrimming="CharacterEllipsis"
+                                   TextWrapping="NoWrap"
+                                   VerticalAlignment="Center"
+                                   Margin="0,0,8,0" />
+
+                        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock x:Name="ComparisonSourceMeta"
+                                       FontFamily="{StaticResource MonoFontFamily}"
+                                       FontSize="11"
+                                       Foreground="{DynamicResource TextTertiaryBrush}"
+                                       VerticalAlignment="Center"
+                                       Margin="0,0,8,0"
+                                       Text="0 字符" />
+                            <Button x:Name="ComparisonRetranslateButton"
+                                    Style="{StaticResource CompactPrimaryButton}"
+                                    Height="22" MinHeight="22"
+                                    Margin="0,0,6,0"
+                                    Padding="7,0"
+                                    FontSize="11"
+                                    Content="重新对比"
+                                    Visibility="Collapsed"
+                                    AutomationProperties.Name="重新对比"
+                                    ToolTip="使用修改后的原文重新发起多引擎对比"
+                                    Click="ComparisonRetranslate_Click" />
+                            <Button x:Name="ComparisonSourceToggleButton"
+                                    Style="{StaticResource CompactXsButton}"
+                                    AutomationProperties.Name="展开编辑原文"
+                                    ToolTip="展开或收起原文编辑区"
+                                    Click="ComparisonSourceToggle_Click">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Path x:Name="ComparisonSourceToggleIcon"
+                                          Width="8" Height="8"
+                                          Stretch="Uniform"
+                                          Fill="{DynamicResource TextSecondaryBrush}"
+                                          Data="{StaticResource IconChevronDown}"
+                                          Margin="0,0,4,0"
+                                          VerticalAlignment="Center" />
+                                    <TextBlock x:Name="ComparisonSourceToggleLabel"
+                                               Text="展开编辑"
+                                               FontSize="11"
+                                               VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                        </StackPanel>
+                    </Grid>
+                </Border>
+
+                <!-- ==================== Source Text Editor ==================== -->
+                <Border x:Name="SourceEditorCell" Grid.Row="1" Grid.Column="0"
+                        Background="Transparent" Padding="12,4,12,6">
+                    <Border x:Name="ComparisonInputFrame" Background="Transparent" BorderThickness="0" Padding="0">
+                        <TextBox x:Name="TranslateInput"
+                                 Style="{StaticResource FlatTextBox}"
+                                 AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"
+                                 FontSize="13.5" Padding="4,4"
+                                 Foreground="{DynamicResource TextPrimaryBrush}"
+                                 AutomationProperties.Name="翻译原文输入框"
+                                 AutomationProperties.HelpText="Ctrl+Enter 翻译 · Enter 换行"
+                                 local:Ui.Placeholder="输入要翻译的文本…"
+                                 TextChanged="TranslateInput_TextChanged"
+                                 KeyDown="TranslateInput_KeyDown" />
+                    </Border>
+                </Border>
+
+                <!-- ==================== Source Action Footer (compact inline bar) ==================== -->
+                <Border x:Name="SourceFooterCell" Grid.Row="2" Grid.Column="0"
+                        Background="Transparent"
+                        BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="0"
+                        CornerRadius="0,0,0,5"
+                        Padding="12,2,12,8">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+
+                        <TextBlock x:Name="TranslateShortcutHint" Grid.Column="0"
+                                   Text="Ctrl+Enter 翻译 · Enter 换行"
+                                   FontSize="11" Foreground="{DynamicResource TextTertiaryBrush}"
+                                   VerticalAlignment="Center" HorizontalAlignment="Left"
+                                   Margin="0,0,8,0" TextTrimming="CharacterEllipsis" />
 
                         <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right">
-
-                            <Button x:Name="TranslateSourceSpeakButton" Style="{StaticResource IconButton}" Width="32" Height="32"
-
+                            <Button x:Name="TranslateSourceSpeakButton" Style="{StaticResource CompactIconBtn22}"
                                     AutomationProperties.Name="朗读原文" ToolTip="朗读原文"
-
                                     Click="TranslateSourceSpeak_Click">
-
-                                <Path x:Name="TranslateSourceSpeakIcon" Width="12" Height="12" Stretch="Uniform"
-
+                                <Path x:Name="TranslateSourceSpeakIcon" Width="11" Height="11" Stretch="Uniform"
                                       Fill="{DynamicResource TextSecondaryBrush}"
-
                                       Data="{StaticResource IconSpeaker}" />
-
                             </Button>
-
-                            <Button Style="{StaticResource IconButton}" Width="32" Height="32" Margin="4,0,0,0"
-
+                            <Button Style="{StaticResource CompactIconBtn22}" Margin="3,0,0,0"
                                     AutomationProperties.Name="复制原文" ToolTip="复制原文"
-
                                     Click="TranslateSourceCopy_Click">
-
-                                <Path x:Name="TranslateSourceCopyIcon" Width="12" Height="12" Stretch="Uniform"
-
+                                <Path x:Name="TranslateSourceCopyIcon" Width="11" Height="11" Stretch="Uniform"
                                       Fill="{DynamicResource TextSecondaryBrush}"
-
                                       Data="{StaticResource IconCopy}" />
-
                             </Button>
-
-                            <Button Style="{StaticResource IconButton}" Width="32" Height="32" Margin="4,0,0,0"
-
-                                    AutomationProperties.Name="合并断行"
-
-                                    ToolTip="合并断行"
-
+                            <Button Style="{StaticResource CompactIconBtn22}" Margin="3,0,0,0"
+                                    AutomationProperties.Name="合并断行" ToolTip="合并断行"
                                     Click="TranslateMergeLines_Click">
-
-                                <Path Width="12" Height="12" Stretch="Uniform"
-
+                                <Path Width="11" Height="11" Stretch="Uniform"
                                       Fill="{DynamicResource TextSecondaryBrush}"
-
                                       Data="{StaticResource IconMergeLines}" />
-
                             </Button>
-
-                            <Button Style="{StaticResource IconButton}" Width="32" Height="32" Margin="4,0,0,0"
-
-                                    AutomationProperties.Name="清空原文"
-
-                                    ToolTip="清空原文"
-
+                            <Button Style="{StaticResource CompactIconBtn22}" Margin="3,0,0,0"
+                                    AutomationProperties.Name="清空原文" ToolTip="清空原文"
                                     Click="TranslateClear_Click">
-
-                                <Path Width="12" Height="12" Stretch="Uniform"
-
+                                <Path Width="11" Height="11" Stretch="Uniform"
                                       Fill="{DynamicResource TextSecondaryBrush}"
-
                                       Data="{StaticResource IconClear}" />
-
                             </Button>
-
                         </StackPanel>
-
                     </Grid>
-
                 </Border>
 
-
-
-                <!-- ==================== Center Column: Axis & Swap ==================== -->
-
-                <!-- Center top bar cell matching Row 0 background and bottom border -->
-
-                <Border x:Name="AxisTopCell" Grid.Row="0" Grid.Column="1" Background="{DynamicResource SurfaceMutedBrush}"
-
-                        BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="0,0,0,1" />
-
-
-
-                <!-- Language swap button: strictly placed in dedicated center column Grid.Column=1, Grid.Row=0 -->
-
-                <Button x:Name="TranslateSwapButton" Grid.Row="0" Grid.Column="1"
-
-                        Style="{StaticResource IconButton}"
-
-                        HorizontalAlignment="Center" VerticalAlignment="Center"
-
-                        Width="32" Height="32"
-                        ToolTip="交换语言方向 (Ctrl+L)" AutomationProperties.Name="交换语言方向"
-                        Click="TranslateSwap_Click">
-
-                    <Path Width="12" Height="12" Stretch="Uniform"
-
-                          Fill="{DynamicResource TextSecondaryBrush}"
-
-                          Data="{StaticResource IconSwap}" />
-
-                </Button>
-
-
-
-                <!-- Center footer cell matching Row 2 background and top border -->
-
-                <Border x:Name="AxisFooterCell" Grid.Row="2" Grid.Column="1" Background="{DynamicResource SurfaceMutedBrush}"
-
-                        BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="0,1,0,0" />
-
-
-
-                <!-- Center vertical line: 1px hairline drawn down the center spanning body and footer -->
-
+                <!-- ==================== Center 1px Vertical Hairline Divider ==================== -->
+                <Border x:Name="AxisTopCell" Grid.Row="0" Grid.Column="1"
+                        Background="{DynamicResource BorderSubtleBrush}" Width="1" />
+                <Border x:Name="AxisFooterCell" Grid.Row="2" Grid.Column="1"
+                        Background="Transparent" Width="1" />
                 <Rectangle x:Name="AxisDividerLine" Grid.Row="1" Grid.RowSpan="2" Grid.Column="1"
-
                            Width="1" Fill="{DynamicResource BorderSubtleBrush}"
-
                            HorizontalAlignment="Center" SnapsToDevicePixels="True" />
 
-
-
-                <!-- ==================== Right Column: Target ==================== -->
-
-                <!-- Target language bar: picker on left near center axis, "译文/生成状态" on right -->
-
-                <Border x:Name="TargetLangBarCell" Grid.Row="0" Grid.Column="2" Background="{DynamicResource SurfaceMutedBrush}"
-
-                        BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="0,0,0,1"
-
-                        CornerRadius="0,9,0,0"
-
-                        Padding="8,6,12,6">
-
+                <!-- ==================== Single-Route Right Header: Brand Badge + Engine Picker + Actions ==================== -->
+                <Border x:Name="TargetLangBarCell" Grid.Row="0" Grid.Column="2"
+                        Background="Transparent"
+                        BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="0"
+                        CornerRadius="0,5,0,0"
+                        Padding="12,8,12,4">
                     <Grid>
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" MinWidth="90" />
+                            <ColumnDefinition Width="*" MinWidth="120" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
 
-                        <ComboBox x:Name="TranslateTargetLang" Grid.Column="0" HorizontalAlignment="Left"
-
-                                  MinWidth="90" MaxWidth="140"
-
-                                  Style="{StaticResource LanguagePickerComboBox}"
-
-                                  AutomationProperties.Name="目标语言"
-
-                                  SelectionChanged="TargetLang_SelectionChanged" />
+                        <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Border x:Name="SingleRouteBrandBadge" Width="20" Height="20" CornerRadius="4"
+                                    Background="{DynamicResource SurfaceMutedBrush}"
+                                    Margin="0,0,6,0" VerticalAlignment="Center">
+                                <Path x:Name="SingleRouteBrandIcon" Width="12" Height="12" Stretch="Uniform"
+                                      Fill="{DynamicResource TextSecondaryBrush}"
+                                      Data="{StaticResource IconProvider}"
+                                      HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                            <ComboBox x:Name="SingleRouteEngineCombo"
+                                      MinWidth="80" MaxWidth="200" Margin="0,0,6,0"
+                                      Style="{StaticResource CompactSelectComboBox}"
+                                      AutomationProperties.Name="选择单路引擎"
+                                      SelectionChanged="SingleRouteEngineCombo_SelectionChanged" />
+                            <TextBlock x:Name="SingleRouteLatencyText"
+                                       FontFamily="{StaticResource MonoFontFamily}"
+                                       FontSize="11"
+                                       Foreground="{DynamicResource TextTertiaryBrush}"
+                                       VerticalAlignment="Center"
+                                       Visibility="Collapsed" />
+                            <Border x:Name="TranslateStreamIndicator" Visibility="Collapsed"
+                                    Margin="2,0,0,0" VerticalAlignment="Center">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Ellipse Width="6" Height="6" Fill="{DynamicResource AccentBrush}"
+                                             Margin="0,0,5,0" VerticalAlignment="Center" />
+                                    <TextBlock Text="翻译中…" FontSize="11.5"
+                                               Foreground="{DynamicResource TextTertiaryBrush}"
+                                               VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
 
                         <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="6,0,0,0">
+                            <Border x:Name="ComparisonRoutePill" Visibility="Collapsed"
+                                    Margin="0,0,6,0" Padding="6,2" CornerRadius="4"
+                                    Background="{DynamicResource AccentSoftBrush}"
+                                    BorderBrush="{DynamicResource AccentBorderBrush}" BorderThickness="1"
+                                    VerticalAlignment="Center">
+                                <TextBlock x:Name="ComparisonRoutePillText" Text="对比 · 2 路"
+                                           FontSize="11" Foreground="{DynamicResource AccentBrush}" />
+                            </Border>
+
+                            <Button x:Name="ReadingStyleToggleButton"
+                                    Style="{StaticResource CompactXsButton}"
+                                    Margin="0,0,4,0"
+                                    Content="A+"
+                                    AutomationProperties.Name="阅读舒适排版"
+                                    ToolTip="切换阅读舒适排版（增大字号与行距）"
+                                    Click="ReadingStyleToggle_Click" />
+                            <Button x:Name="ReadingSentenceAlignButton"
+                                    Style="{StaticResource CompactXsButton}"
+                                    Margin="0,0,4,0"
+                                    Content="按句序对照"
+                                    Visibility="Collapsed"
+                                    AutomationProperties.Name="逐句联动对照"
+                                    ToolTip="逐句高亮联动对照（仅在分句数量严格一对一时可用）"
+                                    Click="ReadingSentenceAlign_Click" />
 
                             <RadioButton x:Name="ShowTranslationChoice" Content="译文" GroupName="WorkbenchReading"
-                                         Style="{StaticResource SegmentChoice}" IsChecked="True"
+                                         Style="{StaticResource CompactXsChoice}" IsChecked="True"
                                          AutomationProperties.Name="显示译文"
                                          ToolTip="查看译文"
                                          Click="ShowTranslation_Click" />
                             <RadioButton x:Name="ShowSummaryChoice" Content="要点" GroupName="WorkbenchReading"
-                                         Style="{StaticResource SegmentChoice}" Margin="0"
+                                         Style="{StaticResource CompactXsChoice}"
+                                         Margin="0"
                                          Visibility="Collapsed"
                                          AutomationProperties.Name="显示要点"
-                                         ToolTip="提炼原文核心要点与摘要"
+                                         ToolTip="查看译文要点"
                                          Click="ShowSummary_Click" />
-
-                            <Border x:Name="TranslateStreamIndicator" Visibility="Collapsed"
-
-                                    Margin="8,0,0,0" Padding="6,2" CornerRadius="6"
-
-                                    Background="{DynamicResource AccentSoftBrush}">
-
-                                <TextBlock Text="正在生成…" Style="{StaticResource Metadata}"
-
-                                           Foreground="{DynamicResource AccentBrush}"
-
-                                           FontSize="11" VerticalAlignment="Center" />
-
-                            </Border>
-
                         </StackPanel>
-
                     </Grid>
-
                 </Border>
 
-                <!-- Target text reader (maximized area, scrollable, shared with explanation) -->
+                <!-- ==================== Target Text Reader / Matrix Area ==================== -->
+                <Border x:Name="TargetEditorCell" Grid.Row="1" Grid.Column="2"
+                        Background="{DynamicResource SurfaceBrush}" Padding="12,6,12,8"
+                        SizeChanged="TargetEditorCell_SizeChanged">
+                    <Grid>
+                        <ScrollViewer x:Name="TranslateResultScroll" VerticalScrollBarVisibility="Auto">
+                            <Grid MinHeight="{Binding ViewportHeight, ElementName=TranslateResultScroll}">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="*" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
 
-                <Border x:Name="TargetEditorCell" Grid.Row="1" Grid.Column="2" Background="{DynamicResource ResultSurfaceBrush}" Padding="12,10">
-
-                    <ScrollViewer x:Name="TranslateResultScroll" VerticalScrollBarVisibility="Auto">
-
-                        <Grid MinHeight="{Binding ViewportHeight, ElementName=TranslateResultScroll}">
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="*" />
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                            </Grid.RowDefinitions>
-
-                            <Grid Grid.Row="0">
-
-                                <TextBox x:Name="TranslateResult"
-
-                                         Style="{StaticResource ResultTextBox}"
-
-                                         AcceptsReturn="True" IsReadOnly="True" TextWrapping="Wrap"
-
-                                         VerticalScrollBarVisibility="Disabled" FontSize="14.5"
-
-                                         Foreground="{DynamicResource TextPrimaryBrush}"
-
-                             AutomationProperties.LiveSetting="Off"
-                              AutomationProperties.Name="翻译结果"
-
-                             AutomationProperties.HelpText="译文将显示在这里" />
-
-
-
-
-                                <RichTextBox x:Name="TranslateRichResult"
-                                             Visibility="Collapsed"
-                                             Style="{StaticResource FlatRichTextBox}"
-                                             FontSize="14.5"
-                                             Background="Transparent"
-                                             IsReadOnly="True"
-                                             IsDocumentEnabled="True"
-                                             VerticalScrollBarVisibility="Disabled"
+                                <Grid Grid.Row="0">
+                                    <TextBox x:Name="TranslateResult"
+                                             Style="{StaticResource ResultTextBox}"
+                                             AcceptsReturn="True" IsReadOnly="True" TextWrapping="Wrap"
+                                             VerticalScrollBarVisibility="Disabled" FontSize="14.5"
+                                             Foreground="{DynamicResource TextPrimaryBrush}"
                                              AutomationProperties.LiveSetting="Off"
-                                              AutomationProperties.Name="格式化翻译结果" />
+                                             AutomationProperties.Name="翻译结果"
+                                             AutomationProperties.HelpText="译文将显示在这里" />
 
-                                <TextBox x:Name="TranslateStreamResult"
+                                    <RichTextBox x:Name="TranslateRichResult"
+                                                 Visibility="Collapsed"
+                                                 Style="{StaticResource FlatRichTextBox}"
+                                                 FontSize="14.5"
+                                                 Background="Transparent"
+                                                 IsReadOnly="True"
+                                                 IsDocumentEnabled="True"
+                                                 VerticalScrollBarVisibility="Disabled"
+                                                 AutomationProperties.LiveSetting="Off"
+                                                 AutomationProperties.Name="格式化翻译结果" />
 
-                                         Visibility="Collapsed"
+                                    <StackPanel x:Name="TranslateSentenceLedger"
+                                                Visibility="Collapsed"
+                                                Margin="0,2,0,4" />
 
-                                         Focusable="False"
+                                    <TextBox x:Name="TranslateStreamResult"
+                                             Visibility="Collapsed"
+                                             Focusable="False"
+                                             IsHitTestVisible="True"
+                                             Style="{StaticResource ResultTextBox}"
+                                             AcceptsReturn="True" IsReadOnly="True" TextWrapping="Wrap"
+                                             VerticalScrollBarVisibility="Disabled" FontSize="14.5"
+                                             Foreground="{DynamicResource TextPrimaryBrush}"
+                                             AutomationProperties.LiveSetting="Off"
+                                             AutomationProperties.Name="流式翻译中" />
 
-                                         IsHitTestVisible="True"
+                                    <!-- First-use & idle guidance -->
+                                    <StackPanel x:Name="TranslateEmptyState" VerticalAlignment="Center"
+                                                HorizontalAlignment="Stretch">
+                                        <StackPanel x:Name="UnconfiguredGuidePanel" Visibility="Collapsed" HorizontalAlignment="Stretch" Margin="0">
+                                            <TextBlock x:Name="GuideTitle" Text="尚未配置翻译引擎" FontSize="13" FontWeight="SemiBold" HorizontalAlignment="Center"
+                                                       Foreground="{DynamicResource TextPrimaryBrush}" />
+                                            <TextBlock x:Name="GuideDescription" Text="无需配置即可使用公共直译；仅发送待翻译文本，不发送截图或本地数据。"
+                                                       Style="{StaticResource Caption}" TextAlignment="Center" TextWrapping="Wrap"
+                                                       Foreground="{DynamicResource TextTertiaryBrush}" Margin="0,3,0,6" />
+                                            <WrapPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                                                <Button local:Ui.Icon="{StaticResource IconAdd}" x:Name="GoToSettingsButton" Content="添加翻译引擎"
+                                                        Style="{StaticResource CompactPrimaryButton}"
+                                                        Margin="3" HorizontalAlignment="Center" Cursor="Hand"
+                                                        AutomationProperties.Name="添加翻译引擎"
+                                                        Click="OpenAddEngine_Click" />
+                                                <Button local:Ui.Icon="{StaticResource IconCheck}" x:Name="EnableFreeEngineButton" Content="允许公共翻译"
+                                                        Style="{StaticResource CompactToolbarButton}" Margin="3"
+                                                        HorizontalAlignment="Center"
+                                                        AutomationProperties.Name="允许公共翻译"
+                                                        ToolTip="开启公共直译服务；仅传输文本，不发送截图或本地数据"
+                                                        Click="EnableFreeEngine_Click" />
+                                                <Button local:Ui.Icon="{StaticResource IconEye}" x:Name="ViewOfflineUsageButton" Content="查看离线用法"
+                                                        Style="{StaticResource CompactToolbarButton}" Margin="3"
+                                                        HorizontalAlignment="Center"
+                                                        AutomationProperties.Name="查看离线用法"
+                                                        ToolTip="查看随包附带的离线使用指南"
+                                                        Click="ViewOfflineUsage_Click" />
+                                            </WrapPanel>
+                                            <Border x:Name="DomesticRouteTipsPanel" Margin="0,6,0,0" Padding="8,6"
+                                                    MaxWidth="440" HorizontalAlignment="Center"
+                                                    CornerRadius="4" Background="{DynamicResource SurfaceMutedBrush}"
+                                                    BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1">
+                                                <StackPanel>
+                                                    <TextBlock Text="国内直连提示" FontSize="12" FontWeight="SemiBold"
+                                                               Foreground="{DynamicResource TextPrimaryBrush}" />
+                                                    <TextBlock Style="{StaticResource Caption}" Margin="0,4,0,6" TextWrapping="Wrap"
+                                                               Text="Bing 与有道词典支持国内直连（有道适合单词与短语，MyMemory 单次 ≤500 字节）。如需稳定高并发长句翻译，可自备以下平台 Key（PopGlot 不内置密钥）：" />
+                                                    <WrapPanel>
+                                                        <Button local:Ui.Icon="{StaticResource IconOpenExternal}" x:Name="BaiduOpenPlatformLink" Content="百度翻译开放平台"
+                                                                Style="{StaticResource CompactXsButton}" Margin="0,0,6,2"
+                                                                Tag="https://fanyi-api.baidu.com"
+                                                                AutomationProperties.Name="百度翻译开放平台"
+                                                                Click="OpenExternalDocLink_Click" />
+                                                        <Button local:Ui.Icon="{StaticResource IconOpenExternal}" x:Name="YoudaoOpenPlatformLink" Content="有道智云开放平台"
+                                                                Style="{StaticResource CompactXsButton}" Margin="0,0,0,2"
+                                                                Tag="https://ai.youdao.com"
+                                                                AutomationProperties.Name="有道智云开放平台"
+                                                                Click="OpenExternalDocLink_Click" />
+                                                    </WrapPanel>
+                                                </StackPanel>
+                                            </Border>
+                                        </StackPanel>
 
-                                         Style="{StaticResource ResultTextBox}"
-
-                                         AcceptsReturn="True" IsReadOnly="True" TextWrapping="Wrap"
-
-                                         VerticalScrollBarVisibility="Disabled" FontSize="14.5"
-
-                                         Foreground="{DynamicResource TextPrimaryBrush}"
-
-                                         AutomationProperties.LiveSetting="Off"
-                                          AutomationProperties.Name="流式翻译中" />
-
-                                <!-- First-use guidance. Two disjoint states, one
-                                     hierarchy per state (层级收敛) — never stacked
-                                     with the result placeholder (removed: this card
-                                     IS the empty-state surface).
-
-                                     · Unconfigured: exactly two actions — 添加引擎
-                                       (primary) and 允许联网免费引擎 (first-use
-                                       consent, shown while undecided).
-                                     · Normal idle: one title, one hint, one CTA
-                                       (the offline demo example). -->
-
-                                <StackPanel x:Name="TranslateEmptyState" VerticalAlignment="Center"
-
-                                            HorizontalAlignment="Stretch">
-
-                                    <!-- Unconfigured service guidance card. Shown whenever no fully
-                                         configured user engine exists — the built-in free engine is a
-                                         fallback route and never hides this entry. -->
-                                    <StackPanel x:Name="UnconfiguredGuidePanel" Visibility="Collapsed" HorizontalAlignment="Stretch" Margin="0,0,0,10">
-                                        <TextBlock x:Name="GuideTitle" Text="尚未配置翻译引擎" FontSize="13" FontWeight="SemiBold" HorizontalAlignment="Center"
-                                                   Foreground="{DynamicResource TextPrimaryBrush}" />
-                                        <TextBlock x:Name="GuideDescription" Text="无需配置即可使用公共直译；仅发送待翻译文本，不发送截图或本地数据。"
-                                                   Style="{StaticResource Caption}" TextAlignment="Center" TextWrapping="Wrap"
-                                                   Foreground="{DynamicResource TextTertiaryBrush}" Margin="0,4,0,12" />
-                                        <WrapPanel Orientation="Horizontal" HorizontalAlignment="Center">
-                                            <Button x:Name="GoToSettingsButton" Content="添加翻译引擎" Style="{StaticResource PrimaryButton}"
-                                                    Padding="14,6" Margin="4" HorizontalAlignment="Center" Cursor="Hand"
-                                                    AutomationProperties.Name="添加翻译引擎"
-                                                    Click="OpenAddEngine_Click" />
-                                            <Button x:Name="EnableFreeEngineButton" Content="允许公共翻译"
-                                                    Style="{StaticResource GhostButton}" Padding="10,6" Margin="4"
-                                                    HorizontalAlignment="Center"
-                                                    AutomationProperties.Name="允许公共翻译"
-                                                    ToolTip="开启公共直译服务；仅传输文本，不发送截图或本地数据"
-                                                    Click="EnableFreeEngine_Click" />
-                                            <Button x:Name="ViewOfflineUsageButton" Content="查看离线用法"
-                                                    Style="{StaticResource GhostButton}" Padding="10,6" Margin="4"
-                                                    HorizontalAlignment="Center"
-                                                    AutomationProperties.Name="查看离线用法"
-                                                    ToolTip="查看随包附带的离线使用指南"
-                                                    Click="ViewOfflineUsage_Click" />
-                                        </WrapPanel>
-                                        <Border x:Name="DomesticRouteTipsPanel" Margin="0,12,0,0" Padding="10,8"
-                                                MaxWidth="460" HorizontalAlignment="Center"
-                                                CornerRadius="8" Background="{DynamicResource SurfaceMutedBrush}"
-                                                BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1">
-                                            <StackPanel>
-                                                <TextBlock Text="国内直连提示" FontSize="12" FontWeight="SemiBold"
-                                                           Foreground="{DynamicResource TextPrimaryBrush}" />
-                                                <TextBlock Style="{StaticResource Caption}" Margin="0,4,0,6" TextWrapping="Wrap"
-                                                           Text="Bing 与有道词典支持国内直连（有道适合单词与短语，MyMemory 单次 ≤500 字节）。如需稳定高并发长句翻译，可自备以下平台 Key（PopGlot 不内置密钥）：" />
-                                                <WrapPanel>
-                                                    <Button x:Name="BaiduOpenPlatformLink" Content="百度翻译开放平台"
-                                                            Style="{StaticResource GhostButton}" Padding="8,3" Margin="0,0,6,2"
-                                                            FontSize="11.5" Tag="https://fanyi-api.baidu.com"
-                                                            AutomationProperties.Name="百度翻译开放平台"
-                                                            Click="OpenExternalDocLink_Click" />
-                                                    <Button x:Name="YoudaoOpenPlatformLink" Content="有道智云开放平台"
-                                                            Style="{StaticResource GhostButton}" Padding="8,3" Margin="0,0,0,2"
-                                                            FontSize="11.5" Tag="https://ai.youdao.com"
-                                                            AutomationProperties.Name="有道智云开放平台"
-                                                            Click="OpenExternalDocLink_Click" />
-                                                </WrapPanel>
+                                        <StackPanel x:Name="NormalGuidePanel" HorizontalAlignment="Stretch">
+                                            <TextBlock x:Name="ShortcutEntriesHint" Text="划词 Ctrl+Alt+W · 截图 Ctrl+Alt+Space"
+                                                       Style="{StaticResource Caption}" TextAlignment="Center" TextWrapping="Wrap"
+                                                       Margin="0,0,0,10" Foreground="{DynamicResource TextTertiaryBrush}" />
+                                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                                                <Button local:Ui.Icon="{StaticResource IconEdit}" Content="填入示例"
+                                                        Style="{StaticResource CompactToolbarButton}"
+                                                        AutomationProperties.Name="填入示例文本"
+                                                        ToolTip="填入示例文本（离线测试）"
+                                                        Click="FillExample_Click" />
                                             </StackPanel>
-                                        </Border>
-                                    </StackPanel>
-
-                                    <!-- Normal idle guidance: one title, one hint, one primary CTA. -->
-                                    <StackPanel x:Name="NormalGuidePanel" HorizontalAlignment="Stretch">
-                                        <TextBlock x:Name="ShortcutEntriesHint" Text="划词 Ctrl+Alt+W · 截图 Ctrl+Alt+Space"
-
-                                                   Style="{StaticResource Caption}" TextAlignment="Center" TextWrapping="Wrap"
-
-                                                   Margin="0,0,0,12" Foreground="{DynamicResource TextTertiaryBrush}" />
-
-                                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
-                                            <Button Content="填入示例" Style="{StaticResource GhostButton}" Padding="10,6"
-
-                                                    AutomationProperties.Name="填入示例文本"
-
-                                                    ToolTip="填入示例文本（离线测试）"
-
-                                                    Click="FillExample_Click" />
                                         </StackPanel>
                                     </StackPanel>
+                                </Grid>
 
+                                <!-- Inline Note / Summary styled like compact.html .inline-note -->
+                                <StackPanel x:Name="TranslateExplanationBox" Grid.Row="1" Margin="0,10,0,0" Visibility="Collapsed">
+                                    <Border Background="{DynamicResource SurfaceMutedBrush}"
+                                            BorderBrush="{DynamicResource AccentBrush}" BorderThickness="2,0,0,0"
+                                            CornerRadius="2" Padding="9,7">
+                                        <StackPanel>
+                                            <TextBlock Text="补充说明" FontSize="11" FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource TextTertiaryBrush}" Margin="0,0,0,3" />
+                                            <local:MarkdownText x:Name="TranslateExplanation" Style="{StaticResource FlatRichTextBox}"
+                                                                Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12" />
+                                        </StackPanel>
+                                    </Border>
                                 </StackPanel>
 
+                                <!-- Glossary hit chips styled like compact.html .term-hit -->
+                                <ItemsControl x:Name="TranslateTermsList" Grid.Row="2" Margin="0,8,0,0" Visibility="Collapsed">
+                                    <ItemsControl.ItemsPanel>
+                                        <ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate>
+                                    </ItemsControl.ItemsPanel>
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Button Style="{StaticResource TokenChipButton}"
+                                                    Background="{DynamicResource AccentSoftBrush}"
+                                                    BorderBrush="{DynamicResource AccentBorderBrush}"
+                                                    Foreground="{DynamicResource AccentBrush}"
+                                                    local:Ui.CornerRadius="2" Padding="5,1"
+                                                    Content="{Binding}" Margin="0,2,4,2"
+                                                    AutomationProperties.Name="复制术语"
+                                                    Click="TranslateTermChip_Click" />
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
                             </Grid>
+                        </ScrollViewer>
 
-                            <StackPanel x:Name="TranslateExplanationBox" Grid.Row="1" Margin="0,12,0,0" Visibility="Collapsed">
-                                <Border Height="1" Background="{DynamicResource BorderSubtleBrush}" Margin="0,0,0,8" />
-                                <TextBlock Text="补充说明" Style="{StaticResource FieldLabel}"
-                                           Foreground="{DynamicResource TextTertiaryBrush}" Margin="0,0,0,4" />
-                                <TextBox x:Name="TranslateExplanation" Style="{StaticResource ResultTextBox}"
-                                           Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12"
-                                           IsReadOnly="True" TextWrapping="Wrap" Background="Transparent" BorderThickness="0"
-                                           VerticalScrollBarVisibility="Disabled" />
-                            </StackPanel>
-                            <ItemsControl x:Name="TranslateTermsList" Grid.Row="2" Margin="0,8,0,0" Visibility="Collapsed">
+                        <!-- Multi-route comparison matrix -->
+                        <ScrollViewer x:Name="ComparisonResultScroll"
+                                      VerticalScrollBarVisibility="Auto"
+                                      HorizontalScrollBarVisibility="Disabled"
+                                      Visibility="Collapsed">
+                            <ItemsControl x:Name="ComparisonCardsControl">
                                 <ItemsControl.ItemsPanel>
-                                    <ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate>
+                                    <ItemsPanelTemplate>
+                                        <primitives:UniformGrid Columns="{Binding ComparisonColumns, RelativeSource={RelativeSource AncestorType={x:Type sections:TranslateSection}}}"
+                                                                MinHeight="{Binding ViewportHeight, ElementName=ComparisonResultScroll}"
+                                                                VerticalAlignment="Stretch" />
+                                    </ItemsPanelTemplate>
                                 </ItemsControl.ItemsPanel>
-                                <ItemsControl.ItemTemplate>
-                                    <DataTemplate>
-                                        <Button Style="{StaticResource TokenChipButton}"
-                                                Content="{Binding}" Margin="0,2,4,2"
-                                                AutomationProperties.Name="复制术语"
-                                                Click="TranslateTermChip_Click" />
-                                    </DataTemplate>
-                                </ItemsControl.ItemTemplate>
                             </ItemsControl>
-                        </Grid>
-                    </ScrollViewer>
+                        </ScrollViewer>
+                    </Grid>
                 </Border>
 
-                <!-- Target action footer (symmetrical to source) -->
-                <Border x:Name="TargetFooterCell" Grid.Row="2" Grid.Column="2" Background="{DynamicResource SurfaceMutedBrush}"
-                        BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="0,1,0,0"
-                        CornerRadius="0,0,9,0"
-                        Padding="12,5">
+                <!-- ==================== Target Action Footer ==================== -->
+                <Border x:Name="TargetFooterCell" Grid.Row="2" Grid.Column="2"
+                        Background="Transparent"
+                        BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="0"
+                        CornerRadius="0,0,5,0"
+                        Padding="12,2,12,8">
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <TextBlock x:Name="TranslateStatus" Style="{StaticResource Metadata}"
+                        <TextBlock x:Name="TranslateStatus"
+                                   FontFamily="{StaticResource MonoFontFamily}" FontSize="11"
+                                   Foreground="{DynamicResource TextTertiaryBrush}"
                                    Margin="0,0,8,0" VerticalAlignment="Center" HorizontalAlignment="Left"
-                                   MaxWidth="260" TextTrimming="CharacterEllipsis" Text="就绪"
+                                   MaxWidth="260" TextTrimming="CharacterEllipsis" Text=""
                                    AutomationProperties.LiveSetting="Polite"
                                    AutomationProperties.Name="翻译状态">
                             <TextBlock.ToolTip>
@@ -642,27 +894,30 @@
                             </TextBlock.ToolTip>
                         </TextBlock>
                         <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right">
-                            <Button x:Name="TranslateResultSpeakButton" Style="{StaticResource IconButton}"
-                                    Width="32" Height="32"
+                            <Button x:Name="TranslateResultCopyButton" Style="{StaticResource CompactXsButton}"
+                                    Margin="0,0,4,0"
+                                    AutomationProperties.Name="复制译文" ToolTip="复制译文 (Ctrl+Shift+C)"
+                                    Click="TranslateResultCopy_Click">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Path x:Name="TranslateResultCopyIcon" Width="11" Height="11" Stretch="Uniform"
+                                          Margin="0,0,4,0"
+                                          Fill="{DynamicResource TextSecondaryBrush}"
+                                          Data="{StaticResource IconCopy}" />
+                                    <TextBlock x:Name="TranslateResultCopyLabel" Text="复制" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                            <Button x:Name="TranslateResultSpeakButton" Style="{StaticResource CompactIconBtn22}"
                                     AutomationProperties.Name="朗读译文" ToolTip="朗读译文"
                                     Click="TranslateResultSpeak_Click">
-                                <Path x:Name="TranslateResultSpeakIcon" Width="12" Height="12" Stretch="Uniform"
+                                <Path x:Name="TranslateResultSpeakIcon" Width="11" Height="11" Stretch="Uniform"
                                       Fill="{DynamicResource TextSecondaryBrush}"
                                       Data="{StaticResource IconSpeaker}" />
                             </Button>
-                            <Button x:Name="TranslateResultCopyButton" Style="{StaticResource IconButton}"
-                                    Width="32" Height="32" Margin="4,0,0,0"
-                                    AutomationProperties.Name="复制译文" ToolTip="复制译文 (Ctrl+Shift+C)"
-                                    Click="TranslateResultCopy_Click">
-                                <Path x:Name="TranslateResultCopyIcon" Width="12" Height="12" Stretch="Uniform"
-                                      Fill="{DynamicResource TextSecondaryBrush}"
-                                      Data="{StaticResource IconCopy}" />
-                            </Button>
-                            <Button x:Name="TranslateStarButton" Style="{StaticResource IconButton}"
-                                    Width="32" Height="32" Margin="4,0,0,0"
+                            <Button x:Name="TranslateStarButton" Style="{StaticResource CompactIconBtn22}"
+                                    Margin="3,0,0,0"
                                     AutomationProperties.Name="收藏到生词本"
                                     ToolTip="收藏到生词本 (Ctrl+S)" Click="TranslateStar_Click">
-                                <Path x:Name="TranslateStarIcon" Width="12" Height="12" Stretch="Uniform"
+                                <Path x:Name="TranslateStarIcon" Width="11" Height="11" Stretch="Uniform"
                                       Fill="{DynamicResource TextSecondaryBrush}"
                                       Data="{StaticResource IconStar}" />
                             </Button>

@@ -22,7 +22,8 @@ internal sealed record TranslationHistoryEntry(
     // snapshots written before these fields existed keep round-tripping.
     string? PromptTemplateId = null,
     string? PromptTemplateName = null,
-    ulong? PromptTemplateRevision = null);
+    ulong? PromptTemplateRevision = null,
+    string? EngineName = null);
 
 internal enum HistoryAddResult
 {
@@ -158,51 +159,19 @@ internal sealed partial class HistoryStore : IHistoryRepository
 
     private bool WriteSnapshotToDisk(string json)
     {
-        var temporaryPath = _path + ".tmp";
         try
         {
-            var directory = Path.GetDirectoryName(_path);
-            if (!string.IsNullOrEmpty(directory) && !Directory.Exists(directory))
-            {
-                Directory.CreateDirectory(directory);
-            }
-            // Write to the temporary file with exclusive access, flush it all
-            // the way to disk, then swap it in atomically — a crash mid-write
-            // leaves the previous snapshot intact instead of a torn file.
             var payload = Utf8NoBom.GetBytes(json);
-            using (var stream = new FileStream(
-                temporaryPath, FileMode.Create, FileAccess.Write, FileShare.None))
-            {
-                stream.Write(payload, 0, payload.Length);
-                stream.Flush(flushToDisk: true);
-            }
-            File.Move(temporaryPath, _path, overwrite: true);
+            AtomicFileWriter.WriteBytes(_path, payload);
             return true;
         }
         catch (IOException)
         {
-            TryDeleteTemp(temporaryPath);
             return false;
         }
         catch (UnauthorizedAccessException)
         {
-            TryDeleteTemp(temporaryPath);
             return false;
-        }
-    }
-
-    private static void TryDeleteTemp(string temporaryPath)
-    {
-        try
-        {
-            if (File.Exists(temporaryPath))
-            {
-                File.Delete(temporaryPath);
-            }
-        }
-        catch (Exception exception) when (
-            exception is IOException or UnauthorizedAccessException)
-        {
         }
     }
 
@@ -585,6 +554,8 @@ internal sealed partial class HistoryStore : IHistoryRepository
             .Take(MaxEntries)
             .ToList();
 
+        TaskCompletionSource<bool> tcs;
+        List<TranslationHistoryEntry> previous;
         lock (_gate)
         {
             try
@@ -594,16 +565,38 @@ internal sealed partial class HistoryStore : IHistoryRepository
                 {
                     return false;
                 }
+                previous = _entries;
                 _entries = next;
                 Revision++;
-                _persistChannel.Writer.TryWrite(new HistoryPersistRequest(json, false, null, _clearGeneration));
-                return true;
+                tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                if (!_persistChannel.Writer.TryWrite(new HistoryPersistRequest(json, false, tcs, _clearGeneration)))
+                {
+                    _entries = previous;
+                    Revision++;
+                    return false;
+                }
             }
             catch
             {
                 return false;
             }
         }
+
+        if (!WaitForPersist(tcs))
+        {
+            lock (_gate)
+            {
+                if (ReferenceEquals(_entries, next))
+                {
+                    _entries = previous;
+                    Revision++;
+                }
+            }
+
+            return false;
+        }
+
+        return true;
     }
 
     public string ExportToCsv()

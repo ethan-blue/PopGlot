@@ -183,7 +183,7 @@ internal static class ModelCatalogService
             ("zhipu", "智谱 GLM", "https://open.bigmodel.cn/api/paas/v4", ProviderType.OpenAiCompatible, "/chat/completions", "ZHIPU_API_KEY", "zhipu-coding-plan"),
             ("deepseek", "DeepSeek", "https://api.deepseek.com/v1", ProviderType.OpenAiCompatible, "/chat/completions", "DEEPSEEK_API_KEY", "deepseek"),
             ("openai", "OpenAI", "https://api.openai.com/v1", ProviderType.OpenAiCompatible, "/chat/completions", "OPENAI_API_KEY", "openai"),
-            ("gemini", "Google Gemini", "https://generativelanguage.googleapis.com", ProviderType.GeminiGenerateContent, "/v1beta/models", "GEMINI_API_KEY", null),
+            ("gemini", "Google Gemini", "https://generativelanguage.googleapis.com", ProviderType.GeminiGenerateContent, "/v1beta/models/{model}:generateContent", "GEMINI_API_KEY", null),
         };
 
         var envSources = new List<DiscoveredModelSource>();
@@ -371,17 +371,26 @@ internal static class ModelCatalogService
         CancellationToken cancellationToken = default,
         HttpMessageHandler? testHandler = null)
     {
-        if (settings.SafeDevMode)
+        var endpointClass = ProviderSettings.ClassifyEndpoint(settings.ApiBaseUrl);
+        if (endpointClass != EndpointClass.Loopback)
         {
-            throw new InvalidOperationException("安全离线模式已开启；未发送模型列表请求。");
-        }
-        if (!settings.NetworkEnabled)
-        {
-            throw new InvalidOperationException("网络翻译未启用；未发送模型列表请求。");
+            if (settings.SafeDevMode)
+            {
+                throw new InvalidOperationException("安全离线模式已开启；未发送远程模型列表请求。");
+            }
+            if (!settings.NetworkEnabled)
+            {
+                throw new InvalidOperationException("网络翻译未启用；未发送远程模型列表请求。");
+            }
+            if (endpointClass == EndpointClass.PrivateNetwork && !settings.AllowLanEndpoints)
+            {
+                throw new InvalidOperationException("该模型目录位于局域网的另一台设备；需在设置中单独允许局域网模型后才会访问。");
+            }
         }
 
         var adapter = CatalogAdapter.For(settings);
         var (uri, request) = adapter.BuildRequest(settings, apiKey);
+        using var ownedRequest = request;
         var stopwatch = Stopwatch.StartNew();
         using var ownedClient = testHandler is not null
             ? new HttpClient(testHandler) { Timeout = TimeSpan.FromSeconds(15) }
@@ -395,7 +404,7 @@ internal static class ModelCatalogService
         // 1 MiB cap is enforced below on the decoded stream itself, with or
         // without a Content-Length header.
         using var response = await httpClient.SendAsync(
-            request,
+            ownedRequest,
             HttpCompletionOption.ResponseHeadersRead,
             cancellationToken);
 
@@ -531,7 +540,7 @@ internal static class CatalogAdapter
         _ => new OpenAiCompatibleCatalogAdapter(),
     };
 
-    internal static Uri BuildUri(string baseUrl, string path, string? query = null)
+    internal static Uri BuildUri(string baseUrl, string path, string? query = null, bool allowLanEndpoints = false)
     {
         var trimmed = baseUrl.Trim().TrimEnd('/');
         if (!trimmed.Contains("://", StringComparison.Ordinal))
@@ -540,9 +549,14 @@ internal static class CatalogAdapter
         }
         var full = trimmed + (path.StartsWith('/') ? path : "/" + path) + (query ?? string.Empty);
         var uri = new Uri(full, UriKind.Absolute);
-        if (uri.Scheme == Uri.UriSchemeHttp && !ProviderSettings.IsLocalBaseUrl(uri.GetLeftPart(UriPartial.Authority)))
+        if (uri.Scheme == Uri.UriSchemeHttp)
         {
-            throw new InvalidOperationException("公网模型目录必须使用 HTTPS。");
+            var endpointClass = ProviderSettings.ClassifyEndpoint(uri.GetLeftPart(UriPartial.Authority));
+            if (endpointClass == EndpointClass.Internet ||
+                (endpointClass == EndpointClass.PrivateNetwork && !allowLanEndpoints))
+            {
+                throw new InvalidOperationException("公网或未授权的局域网模型目录必须使用 HTTPS。");
+            }
         }
         if (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)
         {
@@ -572,7 +586,7 @@ internal sealed class OpenAiCompatibleCatalogAdapter : ICatalogAdapter
     public (Uri Endpoint, HttpRequestMessage Request) BuildRequest(
         ProviderSettings settings, string apiKey)
     {
-        var uri = CatalogAdapter.BuildUri(settings.ApiBaseUrl, "/models");
+        var uri = CatalogAdapter.BuildUri(settings.ApiBaseUrl, "/models", allowLanEndpoints: settings.AllowLanEndpoints);
         var request = new HttpRequestMessage(HttpMethod.Get, uri);
         if (!string.IsNullOrWhiteSpace(apiKey))
         {
@@ -613,7 +627,7 @@ internal sealed class GeminiCatalogAdapter : ICatalogAdapter
         ProviderSettings settings, string apiKey)
     {
         var path = CatalogAdapter.AppendPathOnce(settings.ApiBaseUrl, "/v1beta", "/models");
-        var uri = CatalogAdapter.BuildUri(settings.ApiBaseUrl, path, "?pageSize=1000");
+        var uri = CatalogAdapter.BuildUri(settings.ApiBaseUrl, path, "?pageSize=1000", allowLanEndpoints: settings.AllowLanEndpoints);
         var request = new HttpRequestMessage(HttpMethod.Get, uri);
         if (!string.IsNullOrWhiteSpace(apiKey))
         {
@@ -672,7 +686,7 @@ internal sealed class AnthropicCatalogAdapter : ICatalogAdapter
         ProviderSettings settings, string apiKey)
     {
         var path = CatalogAdapter.AppendPathOnce(settings.ApiBaseUrl, "/v1", "/models");
-        var uri = CatalogAdapter.BuildUri(settings.ApiBaseUrl, path, "?limit=1000");
+        var uri = CatalogAdapter.BuildUri(settings.ApiBaseUrl, path, "?limit=1000", allowLanEndpoints: settings.AllowLanEndpoints);
         var request = new HttpRequestMessage(HttpMethod.Get, uri);
         if (!string.IsNullOrWhiteSpace(apiKey))
         {

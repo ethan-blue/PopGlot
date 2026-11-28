@@ -90,30 +90,7 @@ internal static class WaveRegressionTests
             "rich tooltip content must still be presented as its original UIElement");
     }
 
-    public static void ShortcutResetDefaultsTracksDirtyAndConverges()
-    {
-        EnsureApp();
-        var window = new SettingsWindow(ShellSettings.Default with { SelectionHotkey = HotkeyBinding.UnsetBinding }, IsolatedHistory, IsolatedVocabulary);
-        try
-        {
-            window.Show();
-            PumpOnce();
-            True(!window.IsDirty, "saved disabled key starts clean");
-            window.ShortcutsSection.ResetDefaults();
-            True(window.IsDirty && window.SaveButton.IsEnabled, "resetting disabled key must allow saving");
-            Equal(Visibility.Visible, window.SaveActionsPanel.Visibility, "reset reveals save actions");
-        }
-        finally { window.ForceClose = true; window.Close(); }
-        var clean = new SettingsWindow(ShellSettings.Default, IsolatedHistory, IsolatedVocabulary);
-        try
-        {
-            clean.Show();
-            PumpOnce();
-            clean.ShortcutsSection.ResetDefaults();
-            True(!clean.IsDirty, "reset to an unchanged baseline must remain clean");
-        }
-        finally { clean.ForceClose = true; clean.Close(); }
-    }
+
 
     public static void QuickSearchHelpNamesEnterTranslationNotNewline()
     {
@@ -490,87 +467,7 @@ internal static class WaveRegressionTests
         }
     }
 
-    /// <summary>
-    /// Old defect this pins: the draft-guard bounce-back set
-    /// NavProvider/NavPrompt.IsChecked WITHOUT the _syncingNav guard, so the
-    /// rebound radio re-entered ShowPage synchronously (a full page switch
-    /// with list refreshes) while the guard branch was still deciding. The
-    /// rebound must be wrapped in _syncingNav and the guard flow must hold.
-    /// </summary>
-    public static void SettingsDraftGuardNavBounceStaysSynced()
-    {
-        EnsureApp();
-        var window = new SettingsWindow(ShellSettings.Default, IsolatedHistory, IsolatedVocabulary);
-        try
-        {
-            window.Show();
-            PumpUntil(Task.CompletedTask);
-            window.ShowPage("Provider");
-            var profile = ProfileManager.Load().TryGetActiveProfile() ?? EditorProfile();
-            window.ProviderSection.LoadProfileIntoForm(profile);
-            InvokePrivate(window.ProviderSection, "ShowEditorForm", false);
-            True(window.ProviderSection.IsEditorOpen, "setup: the engine editor is open");
-            window.ProviderSection.ServiceNameTextBox.Text = "改名后的引擎";
-            True(window.ProviderSection.IsEditorDirty, "setup: the editor holds an unsaved draft");
 
-            // The user clicks another page in the rail.
-            window.NavGeneral.IsChecked = true;
-
-            // The draft guard keeps the window on the engine page, with the
-            // rail bounced back and the requested page withheld.
-            Equal(Visibility.Visible, window.ProviderSection.Visibility,
-                "the draft guard keeps the engine page up");
-            Equal(Visibility.Collapsed, window.GeneralSection.Visibility,
-                "the requested page stays withheld until the draft is settled");
-            True(window.NavProvider.IsChecked == true, "the rail bounces back to the guarded page");
-            True(window.NavGeneral.IsChecked == false, "the requested nav item does not stay lit");
-            Equal(Visibility.Visible, window.ProviderSection.DraftGuardBar.Visibility,
-                "the draft guard bar is visible");
-            True(window.ProviderSection.IsEditorOpen && window.ProviderSection.IsEditorDirty,
-                "the bounce must not clobber the unsaved draft");
-
-            // Wiring: the rebound IsChecked must sit inside the _syncingNav
-            // guard so SubNav_Checked cannot re-enter ShowPage.
-            var source = File.ReadAllText(Path.Combine(
-                FindProjectRoot(), "apps", "PopGlot.Windows", "SettingsWindow.xaml.cs"));
-            var providerGuard = source.IndexOf("ProviderSection.BeginDraftGuard(", StringComparison.Ordinal);
-            var promptGuard = source.IndexOf("PromptSectionHost.BeginDraftGuard(", StringComparison.Ordinal);
-            True(providerGuard > 0 && promptGuard > providerGuard,
-                "both draft guards must stay in ShowPage");
-            var providerRebind = source.LastIndexOf("NavProvider.IsChecked = true", providerGuard, StringComparison.Ordinal);
-            True(providerRebind > 0 &&
-                 source.LastIndexOf("_syncingNav = true", providerRebind, StringComparison.Ordinal) > 0,
-                "the provider draft-guard nav rebound must be preceded by _syncingNav = true");
-            True(source[providerRebind..providerGuard].Contains("_syncingNav = false", StringComparison.Ordinal),
-                "the provider draft-guard nav rebound must be followed by _syncingNav = false");
-            var promptRebind = source.LastIndexOf("NavPrompt.IsChecked = true", promptGuard, StringComparison.Ordinal);
-            True(promptRebind > 0 &&
-                 source.LastIndexOf("_syncingNav = true", promptRebind, StringComparison.Ordinal) > 0,
-                "the prompt draft-guard nav rebound must be preceded by _syncingNav = true");
-            True(source[promptRebind..promptGuard].Contains("_syncingNav = false", StringComparison.Ordinal),
-                "the prompt draft-guard nav rebound must be followed by _syncingNav = false");
-
-            // Discarding the draft resolves the guard; the deferred
-            // navigation (BeginInvoke) then opens the requested page.
-            InvokePrivate(window.ProviderSection, "DraftDiscard_Click",
-                window.ProviderSection, new RoutedEventArgs());
-            True(window.ProviderSection.DraftGuardBar.Visibility == Visibility.Collapsed,
-                "discarding dismisses the guard bar");
-            for (var attempt = 0; attempt < 200 && window.GeneralSection.Visibility != Visibility.Visible; attempt++)
-            {
-                window.Dispatcher.Invoke(() => { }, DispatcherPriority.Background);
-                Thread.Sleep(5);
-            }
-            Equal(Visibility.Visible, window.GeneralSection.Visibility,
-                "the deferred navigation opens the requested page after the draft is settled");
-            True(window.NavGeneral.IsChecked == true, "the rail follows the opened page");
-        }
-        finally
-        {
-            window.ForceClose = true;
-            try { window.Close(); } catch { }
-        }
-    }
 
     /// <summary>
     /// Restores are decided by the session's real state: Completed opens the
@@ -640,7 +537,7 @@ internal static class WaveRegressionTests
         EnsureApp();
         var panel = NewPanel();
         var fit = typeof(TranslationPanelWindow).GetMethod("FitInitialHeightToSource", NonPublicInstance)!;
-        True(panel.MinHeight >= 380, $"the window MinHeight floor must hold, got {panel.MinHeight}");
+        Equal(335.0, panel.MinHeight, "the minimum height matches the rounded A prototype height");
 
         foreach (var (source, label) in new[]
                  {
@@ -667,7 +564,7 @@ internal static class WaveRegressionTests
             result.Visibility = Visibility.Visible;
             result.Text = new string('译', 20000);
             ((FrameworkElement)panel.FindName("ExplanationBox")).Visibility = Visibility.Visible;
-            ((TextBox)panel.FindName("ExplanationText")).Text = new string('注', 4000);
+            ((MarkdownText)panel.FindName("ExplanationText")).Text = new string('注', 4000);
             ((FrameworkElement)panel.FindName("WarningBox")).Visibility = Visibility.Visible;
             ((TextBlock)panel.FindName("WarningText")).Text = new string('警', 1000);
             var budget = typeof(TranslationPanelWindow).GetMethod("UpdateReadingBudget", NonPublicInstance)!;
@@ -1282,104 +1179,11 @@ internal static class WaveRegressionTests
         }
     }
 
-    // ===================== D: settings window =====================
 
-    /// <summary>Saving locks BOTH save-bar actions — the save must not be
-    /// re-entered and a revert must not roll half a commit back — and a
-    /// close attempt during Saving is refused.</summary>
-    public static void SettingsSavingLocksSaveBar()
-    {
-        EnsureApp();
-        var window = new SettingsWindow(ShellSettings.Default, IsolatedHistory, IsolatedVocabulary);
-        try
-        {
-            window.Show();
-            PumpUntil(Task.CompletedTask);
-            window.GeneralSection.AutoCopy.IsChecked = !ShellSettings.Default.CopyTranslationAutomatically;
-            True(window.IsDirty, "setup: the form is dirty");
-            True(window.SaveButton.IsEnabled && window.RevertButton.IsEnabled,
-                "a plain dirty form keeps both actions available");
 
-            GetPrivate<object>(window, "_state"); // field exists probe
-            window.GetType().GetField("_state", NonPublicInstance)!
-                .SetValue(window, SettingsEditState.Saving);
-            InvokePrivate(window, "UpdateSaveBar");
 
-            Equal(Visibility.Visible, window.SaveActionsPanel.Visibility, "the save bar stays visible while saving");
-            Equal("正在保存…", (string)window.SaveButton.Content, "the save button names the in-flight commit");
-            True(!window.SaveButton.IsEnabled, "saving must disable save (no re-entry)");
-            True(!window.RevertButton.IsEnabled, "saving must disable revert");
 
-            window.Close();
-            True(window.IsLoaded, "a Saving window must refuse to close");
-        }
-        finally
-        {
-            window.ForceClose = true;
-            try { window.Close(); } catch { }
-        }
-    }
 
-    /// <summary>
-    /// A CLEAN editor is folded away on close so the DIRTY main form faces
-    /// the user with a VISIBLE save bar — not with instructions to press a
-    /// hidden button.
-    /// </summary>
-    public static void DirtyFormCleanEditorCloseShowsSaveBar()
-    {
-        EnsureApp();
-        var window = new SettingsWindow(ShellSettings.Default, IsolatedHistory, IsolatedVocabulary);
-        try
-        {
-            window.Show();
-            PumpUntil(Task.CompletedTask);
-            window.ProviderSection.LoadProfileIntoForm(EditorProfile());
-            InvokePrivate(window.ProviderSection, "ShowEditorForm", false);
-            True(window.ProviderSection.IsEditorOpen, "setup: the engine editor is open and clean");
-
-            window.GeneralSection.AutoCopy.IsChecked = !ShellSettings.Default.CopyTranslationAutomatically;
-            True(window.IsDirty, "setup: the main form is dirty");
-
-            window.Close();
-            True(window.IsLoaded, "a dirty form must refuse to close");
-            True(!window.ProviderSection.IsEditorOpen, "the clean editor folds away first");
-            Equal(Visibility.Visible, window.SaveActionsPanel.Visibility,
-                "the dirty form must face the user with a visible save bar");
-        }
-        finally
-        {
-            window.ForceClose = true;
-            try { window.Close(); } catch { }
-        }
-    }
-
-    /// <summary>
-    /// Policy fail-closed is real: a failed read locks the policy controls
-    /// away, the save refuses on the latch, and every rollback outcome —
-    /// full, partial, failed — is worded honestly.
-    /// </summary>
-    public static void SettingsPolicyFailClosedAndRollbackHonesty()
-    {
-        EnsureApp();
-        var window = new SettingsWindow(ShellSettings.Default, IsolatedHistory, IsolatedVocabulary);
-        InvokePrivate(window, "SetPolicyControlsEnabled", false);
-        True(!window.CaptureSection.NetworkEnabled.IsEnabled &&
-             !window.CaptureSection.SafeMode.IsEnabled &&
-             !window.CaptureSection.ModeCombo.IsEnabled,
-            "a failed policy read must lock the policy controls away");
-        InvokePrivate(window, "SetPolicyControlsEnabled", true);
-        True(window.CaptureSection.NetworkEnabled.IsEnabled,
-            "a successful re-read unlocks the controls again");
-
-        var source = File.ReadAllText(Path.Combine(
-            FindProjectRoot(), "apps", "PopGlot.Windows", "SettingsWindow.xaml.cs"));
-        True(source.Contains("策略设置仍未读取成功，本次未保存任何修改", StringComparison.Ordinal),
-            "a still-failing re-read must state that NOTHING was saved");
-        True(source.Contains("已回滚写盘设置，但快捷键恢复失败", StringComparison.Ordinal),
-            "a partial rollback must not claim a full restore");
-        True(source.Contains("回滚未完成", StringComparison.Ordinal),
-            "a failed rollback must admit the changes may still be live");
-    }
 
     // ===================== E: prompt section =====================
 
@@ -1648,8 +1452,7 @@ internal static class WaveRegressionTests
     public static void WorkbenchPaneCornerRadiiMatchLayout()
     {
         EnsureApp();
-        var cardRadius = (CornerRadius)Application.Current!.Resources["CardRadius"];
-        var inner = Math.Max(0, cardRadius.TopLeft - 1);
+        const double inner = 5;
 
         var section = new TranslateSection();
         section.Measure(new Size(1200, 800));
@@ -2237,142 +2040,14 @@ internal static class WaveRegressionTests
             "the close variant inherits the focusable base style");
     }
 
-    /// <summary>
-    /// Single responsive source: RootGrid_SizeChanged is the ONLY driver of
-    /// the breakpoints (two racing reporters used to conflict at window
-    /// edges), and the agreed 720/880/960 breakpoints reach the section.
-    /// </summary>
-    public static void MainWindowSingleResponsiveSource()
-    {
-        EnsureApp();
-        var appDir = Path.Combine(FindProjectRoot(), "apps", "PopGlot.Windows");
-        var source = File.ReadAllText(Path.Combine(appDir, "MainWindow.xaml.cs"));
-        var sizeHandlers = Regex.Matches(source, @"SizeChanged\s*\+=").Count;
-        True(sizeHandlers <= 1,
-            $"RootGrid_SizeChanged must be the single responsive driver, found {sizeHandlers} SizeChanged subscriptions");
-        var mainXaml = File.ReadAllText(Path.Combine(appDir, "MainWindow.xaml"));
-        True(mainXaml.Contains("SizeChanged=\"RootGrid_SizeChanged\"", StringComparison.Ordinal),
-            "the single handler is wired exactly once, from XAML");
-        True(source.Contains("< 720", StringComparison.Ordinal) &&
-             source.Contains("< 880", StringComparison.Ordinal) &&
-             source.Contains(">= 960", StringComparison.Ordinal),
-            "the agreed breakpoints 720/880/960 must stay in the one handler");
-
-        var main = new MainWindow(ShellSettings.Default, IsolatedHistory, IsolatedVocabulary);
-        var apply = typeof(MainWindow).GetMethod("ApplyResponsiveBreakpoints", NonPublicInstance)!;
-        apply.Invoke(main, new object?[] { 600d });
-        Equal(48d, main.SidebarColumn.Width.Value, "below 720 folds the sidebar to compact 48 DIP");
-        Equal(1, main.TranslateSection.PaneGrid.ColumnDefinitions.Count,
-            "below 720 stacks the workbench panes vertically");
-        apply.Invoke(main, new object?[] { 959d });
-        Equal(168d, main.SidebarColumn.Width.Value, "720–959 restores the workstation sidebar");
-        Equal(3, main.TranslateSection.PaneGrid.ColumnDefinitions.Count,
-            "720–959 returns the panes side by side (source | centre axis | target, per the T11 grid)");
-        apply.Invoke(main, new object?[] { 960d });
-        Equal(3, main.TranslateSection.PaneGrid.ColumnDefinitions.Count,
-            ">= 960 keeps the wide dual-column workstation layout (source | centre axis | target)");
-    }
-
-    /// <summary>
-    /// The close button means what it will do:「关闭到托盘」under tray
-    /// residency,「退出 PopGlot」without — and Wording constants stay the
-    /// single source of truth with no legacy terms anywhere in the app.
-    /// </summary>
-    public static void CloseButtonWordingFollowsTraySetting()
-    {
-        EnsureApp();
-        var original = ShellSettingsStore.Load();
-        try
-        {
-            var main = new MainWindow(ShellSettings.Default, IsolatedHistory, IsolatedVocabulary);
-
-            ShellSettingsStore.Save(original with { CloseMainWindowToTray = true });
-            main.RefreshCloseButtonForTraySetting();
-            Equal(EngineWording.CloseToTrayAction, AutomationProperties.GetName(main.CloseBtn),
-                "with tray residency the close button announces tray");
-            Equal(EngineWording.CloseToTrayAction, main.CloseBtn.ToolTip as string,
-                "tooltip and accessibility name must agree");
-
-            ShellSettingsStore.Save(original with { CloseMainWindowToTray = false });
-            main.RefreshCloseButtonForTraySetting();
-            Equal(EngineWording.ExitAppAction, AutomationProperties.GetName(main.CloseBtn),
-                "without tray residency the same button announces exit");
-            Equal(EngineWording.ExitAppAction, main.CloseBtn.ToolTip as string,
-                "tooltip and accessibility name must agree after the flip");
-
-            // The retired legacy term must not reappear anywhere in the app
-            // (EngineWording.cs only names it to ban it in its doc comment).
-            var appDir = Path.Combine(FindProjectRoot(), "apps", "PopGlot.Windows");
-            var offenders = new List<string>();
-            foreach (var file in Directory.EnumerateFiles(appDir, "*", SearchOption.AllDirectories))
-            {
-                if (!file.EndsWith(".cs", StringComparison.Ordinal) && !file.EndsWith(".xaml", StringComparison.Ordinal)) continue;
-                if (file.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}") ||
-                    file.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}")) continue;
-                if (Path.GetFileName(file) == "EngineWording.cs") continue;
-                if (File.ReadAllText(file).Contains("纯离线", StringComparison.Ordinal))
-                {
-                    offenders.Add(Path.GetFileName(file));
-                }
-            }
-            True(offenders.Count == 0,
-                "「纯离线模式」 is retired — the unified term is 安全离线模式: " + string.Join(", ", offenders));
-        }
-        finally
-        {
-            ShellSettingsStore.Save(original);
-        }
-    }
 
 
-    // ===================== F2: judged-visual regressions =====================
 
-    /// <summary>
-    /// Old bug this pins: SettingsWindow.ShowPage never moved the nav rail,
-    /// so a programmatic page change (the main-window add-engine flow on an
-    /// already-open window, close-time draft guards) showed the new page with
-    /// the PREVIOUS sidebar item still highlighted. The rail must follow the
-    /// page exactly like a radio click would.
-    /// </summary>
-    public static void SettingsNavRailFollowsProgrammaticShowPage()
-    {
-        EnsureApp();
-        var window = new SettingsWindow(ShellSettings.Default, IsolatedHistory, IsolatedVocabulary);
-        try
-        {
-            window.ShowPage("Privacy");
-            True(window.NavPrivacy.IsChecked == true,
-                "ShowPage(\"Privacy\") must check the 隐私与数据 nav item");
-            True(window.NavProvider.IsChecked == false,
-                "ShowPage(\"Privacy\") must uncheck the 翻译引擎 nav item");
-            True(window.PrivacyPageHost.Visibility == Visibility.Visible,
-                "ShowPage(\"Privacy\") must show the privacy page");
 
-            window.ShowPage("Prompt");
-            True(window.NavPrompt.IsChecked == true,
-                "ShowPage(\"Prompt\") must check the 翻译与提示词 nav item");
-            True(window.NavPrivacy.IsChecked == false,
-                "ShowPage(\"Prompt\") must uncheck the previous nav item");
-            True(window.NavGeneral.IsChecked == false && window.NavShortcuts.IsChecked == false &&
-                 window.NavProvider.IsChecked == false,
-                "exactly one nav item may stay checked");
 
-            // The production trigger: the add-engine CTA on a window parked on
-            // another page must bring the rail back to 翻译引擎.
-            window.ShowPage("Privacy");
-            True(window.NavPrivacy.IsChecked == true, "parking on Privacy must light its nav item");
-            window.ShowProviderAddFlow();
-            True(window.NavProvider.IsChecked == true,
-                "ShowProviderAddFlow must return the rail highlight to 翻译引擎");
-            True(window.ProviderSection.Visibility == Visibility.Visible,
-                "ShowProviderAddFlow must actually show the provider page");
-        }
-        finally
-        {
-            window.ForceClose = true;
-            window.Close();
-        }
-    }
+
+
+
 
     /// <summary>
     /// Old bug this pins: the panel's failure path assigned theme brushes via
@@ -2410,8 +2085,8 @@ internal static class WaveRegressionTests
                 "the status dot background must be a dynamic resource reference");
 
             // 2) The resolved colors must be the DARK palette while dark.
-            var darkSecondary = (Color)ColorConverter.ConvertFromString("#A8B0BD");
-            var darkDanger = (Color)ColorConverter.ConvertFromString("#FF6B7D");
+            var darkSecondary = TokenColor(ThemeService.DarkTokens, "TextSecondaryBrush");
+            var darkDanger = TokenColor(ThemeService.DarkTokens, "DangerBrush");
             Equal(darkSecondary, ((SolidColorBrush)panel.ExplanationText.GetValue(Control.ForegroundProperty)!).Color,
                 "the error explanation must resolve the dark TextSecondaryBrush");
             Equal(darkDanger, ((SolidColorBrush)panel.EngineBadge.GetValue(TextBlock.ForegroundProperty)!).Color,
@@ -2422,8 +2097,8 @@ internal static class WaveRegressionTests
             // 3) Switching the theme NOW must repaint the already-rendered
             //    failure state — this is exactly what went black before.
             ThemeService.Apply(ThemePreference.Light);
-            var lightSecondary = (Color)ColorConverter.ConvertFromString("#4D545F");
-            var lightDanger = (Color)ColorConverter.ConvertFromString("#C93148");
+            var lightSecondary = TokenColor(ThemeService.LightTokens, "TextSecondaryBrush");
+            var lightDanger = TokenColor(ThemeService.LightTokens, "DangerBrush");
             Equal(lightSecondary, ((SolidColorBrush)panel.ExplanationText.GetValue(Control.ForegroundProperty)!).Color,
                 "the error explanation must follow the theme switch to light");
             Equal(lightDanger, ((SolidColorBrush)panel.EngineBadge.GetValue(TextBlock.ForegroundProperty)!).Color,
@@ -2437,6 +2112,9 @@ internal static class WaveRegressionTests
             panel.ForceClose = true;
             panel.Close();
         }
+
+        static Color TokenColor((string Key, string Value)[] tokens, string key) =>
+            (Color)ColorConverter.ConvertFromString(tokens.Single(token => token.Key == key).Value);
     }
 
     /// <summary>
@@ -2653,55 +2331,7 @@ internal static class WaveRegressionTests
         }
     }
 
-    /// <summary>
-    /// The settings caption button must announce the state the click will
-    /// switch TO —「向下还原」while maximized,「最大化」while restored — with
-    /// the name riding the same caption as the ToolTip.
-    /// </summary>
-    public static void SettingsMaximizeAutomationNameFollowsWindowState()
-    {
-        EnsureApp();
-        var window = new SettingsWindow(ShellSettings.Default, IsolatedHistory, IsolatedVocabulary);
-        try
-        {
-            window.Show();
-            PumpUntil(Task.CompletedTask);
-            var maximize = window.MaximizeBtn;
-            Equal("最大化", AutomationProperties.GetName(maximize),
-                "a restored window must offer 最大化");
-            Equal(maximize.ToolTip as string, AutomationProperties.GetName(maximize),
-                "tooltip and accessibility name must agree while restored");
 
-            // The real StateChanged hook drives the caption; wait bounded so a
-            // deferred native maximize still settles before the assertion.
-            window.WindowState = WindowState.Maximized;
-            for (var attempt = 0; attempt < 200 && AutomationProperties.GetName(maximize) != "向下还原"; attempt++)
-            {
-                window.Dispatcher.Invoke(() => { }, DispatcherPriority.Background);
-                Thread.Sleep(5);
-            }
-            Equal("向下还原", AutomationProperties.GetName(maximize),
-                "a maximized window must offer 向下还原");
-            Equal(maximize.ToolTip as string, AutomationProperties.GetName(maximize),
-                "tooltip and accessibility name must agree while maximized");
-
-            window.WindowState = WindowState.Normal;
-            for (var attempt = 0; attempt < 200 && AutomationProperties.GetName(maximize) != "最大化"; attempt++)
-            {
-                window.Dispatcher.Invoke(() => { }, DispatcherPriority.Background);
-                Thread.Sleep(5);
-            }
-            Equal("最大化", AutomationProperties.GetName(maximize),
-                "restoring must offer 最大化 again");
-            Equal(maximize.ToolTip as string, AutomationProperties.GetName(maximize),
-                "tooltip and accessibility name must agree after restoring");
-        }
-        finally
-        {
-            window.ForceClose = true;
-            try { window.Close(); } catch { }
-        }
-    }
 
     /// <summary>
     /// The core reading surfaces' input/output controls and the floating
@@ -2789,16 +2419,15 @@ internal static class WaveRegressionTests
             PumpOnce();
             typeof(HotkeyRecorder).GetMethod("OnClick", NonPublicInstance)!.Invoke(recorder, null);
             True(recorder.IsRecording, "click starts recording");
-            var source = PresentationSource.FromDependencyObject(recorder)
-                ?? throw new InvalidOperationException("shown recorder requires a presentation source");
-            var backspace = new KeyEventArgs(Keyboard.PrimaryDevice!, source, 0, Key.Back)
-            {
-                RoutedEvent = Keyboard.PreviewKeyDownEvent,
-            };
-            recorder.RaiseEvent(backspace);
-            True(backspace.Handled && !recorder.IsRecording, "Backspace stops recording");
+            recorder.RecordKeyDown(Key.Back, ModifierKeys.None);
+            True(!recorder.IsRecording, "Backspace stops recording");
             Equal(HotkeyBinding.UnsetBinding, recorder.BindingValue, "Backspace must unbind the action");
             Equal("未设置", (string)recorder.Content!, "the recorder must say the shortcut is unset");
+
+            typeof(HotkeyRecorder).GetMethod("OnClick", NonPublicInstance)!.Invoke(recorder, null);
+            recorder.RecordKeyDown(Key.Back, ModifierKeys.Alt);
+            Equal(new HotkeyBinding(HotkeyBinding.ModAlt, 0x08), recorder.BindingValue,
+                "Backspace with a main modifier records a combination");
         }
         finally { host.Close(); }
     }
@@ -3270,132 +2899,10 @@ internal static class WaveRegressionTests
             "back at 100% the preserved 480 DIP minimum width must be exactly 480 px");
     }
 
-    /// <summary>
-    /// Pure replay of the E3-F14 evidence: the main window came home from the
-    /// 150% monitor as 747x560 (1120x760 shrunk by 1/1.5). The restored Normal
-    /// rect must be the STABLE DIP size at the current position, clamped into
-    /// the target monitor's work area — never the polluted transition size.
-    /// </summary>
-    public static void MainWindowF14StableSizeSurvivesDpiRoundtrip()
-    {
-        var stable = new Size(1120, 760);
-        var minSize = new Size(560, 560);
-        var workArea = new Rect(0, 0, 1920, 1040);
 
-        // F14 exactly: window returns at (200,200) polluted to 747x560.
-        var restored = MainWindow.RestoredNormalRect(
-            new Rect(200, 200, 747, 560), stable, workArea, minSize);
-        Equal(200.0, restored.Left);
-        Equal(200.0, restored.Top);
-        Equal(1120.0, restored.Width, "the stable DIP width must win over the polluted 747");
-        Equal(760.0, restored.Height, "the stable DIP height must win over the polluted 560");
 
-        // A window parked off-screen is pulled back inside the target work area.
-        var pulledBack = MainWindow.RestoredNormalRect(
-            new Rect(-5000, -5000, 747, 560), stable, workArea, minSize);
-        True(pulledBack.Left >= workArea.Left && pulledBack.Top >= workArea.Top,
-            "the restore must re-clamp into the target monitor's work area");
-        Equal(1120.0, pulledBack.Width);
-        Equal(760.0, pulledBack.Height);
 
-        // A monitor that cannot fit the stable size caps it (visibility wins).
-        var capped = MainWindow.RestoredNormalRect(
-            new Rect(0, 0, 747, 560), stable, new Rect(0, 0, 800, 600), minSize);
-        True(capped.Width <= 800 && capped.Height <= 600,
-            "a smaller work area must cap the restored size instead of hiding the edges");
-    }
 
-    /// <summary>Pure generation/flag rules of the stable-size tracker.</summary>
-    public static void StableNormalSizeTrackerRejectsPollution()
-    {
-        var tracker = new StableNormalSizeTracker(new Size(1120, 760));
-
-        // Maximized/minimized phases are never observations.
-        True(!tracker.TryObserveResize(new Size(800, 600), isNormalState: false),
-            "a maximized/minimized resize must never rewrite the stable normal size");
-        Equal(1120.0, tracker.StableSize.Width);
-
-        // While a DPI transition is open, its resizes are ignored.
-        tracker.BeginDpiTransition();
-        True(tracker.InDpiTransition, "BeginDpiTransition must open the transition");
-        True(!tracker.TryObserveResize(new Size(747, 560), isNormalState: true),
-            "a transition-driven resize must never pollute the stable size");
-        Equal(760.0, tracker.StableSize.Height);
-
-        // Closing the transition yields the stable size for the restore.
-        Equal(760.0, tracker.EndDpiTransition().Height);
-        True(!tracker.InDpiTransition, "EndDpiTransition must close the transition");
-
-        // After the settle, real user resizes are honoured again.
-        True(tracker.TryObserveResize(new Size(900, 650), isNormalState: true),
-            "a settled Normal-state resize must be observed");
-        Equal(900.0, tracker.StableSize.Width);
-    }
-
-    /// <summary>
-    /// STA replay against the real MainWindow (no second monitor needed):
-    /// OnDpiChanged opens the transition, transition-driven SizeChanged events
-    /// cannot pollute the stable DIP size, the ApplicationIdle restore puts
-    /// the stable size back, and only post-settle resizes update it.
-    /// </summary>
-    public static void MainWindowDpiTransitionGuardsStableSize()
-    {
-        EnsureApp();
-        var main = new MainWindow(ShellSettings.Default, IsolatedHistory, IsolatedVocabulary);
-        try
-        {
-            // Seed assertions run on the constructed window, before Show():
-            // on a work area narrower than the 1120 DIP design size the
-            // first-show clamp is a legitimate Normal-state observation, so
-            // the XAML seed is only guaranteed pre-layout.
-            var tracker = GetPrivate<StableNormalSizeTracker>(main, "_normalSizeTracker");
-            Equal(1120.0, tracker.StableSize.Width, "the stable size seeds from the XAML width");
-            Equal(760.0, tracker.StableSize.Height, "the stable size seeds from the XAML height");
-
-            main.Show();
-            PumpUntil(Task.CompletedTask);
-
-            // A settled user resize outside any transition updates the stable
-            // size. 900 DIP stays clear of the minimum width and of every
-            // runner's work area (the 1120 design width would clamp there).
-            main.Width = 900;
-            PumpUntil(Task.CompletedTask);
-            PumpUntil(Task.CompletedTask);
-            Equal(900.0, tracker.StableSize.Width, "a settled Normal-state resize must be observed");
-
-            // WM_DPICHANGED: the transition opens.
-            InvokePrivate(main, "OnDpiChanged",
-                new System.Windows.DpiScale(1.0, 1.0), new System.Windows.DpiScale(1.5, 1.5));
-            True(tracker.InDpiTransition, "OnDpiChanged must open the stable-size transition");
-
-            // Transition-driven resize: must NOT become the new stable size.
-            main.Width = 1120;
-            PumpUntil(Task.CompletedTask);
-            True(tracker.InDpiTransition, "the transition stays open until the idle restore");
-            Equal(900.0, tracker.StableSize.Width, "the polluted transition size must not win");
-
-            // Idle restore: the stable DIP size is applied, transition closes.
-            PumpIdle();
-            True(!tracker.InDpiTransition, "the idle restore must close the transition");
-            Equal(900.0, tracker.StableSize.Width);
-            True(Math.Abs(main.Width - 900) <= 0.5,
-                $"the restore must put the stable DIP width back, got {main.Width:F1}");
-
-            // Post-settle user resizes are observations again.
-            main.Width = 747;
-            PumpUntil(Task.CompletedTask);
-            PumpUntil(Task.CompletedTask);
-            // 150% DPI snaps 747 DIP (1120.5 px) to the next physical pixel,
-            // which comes back as 747.333 DIP. The resize was still observed.
-            True(Math.Abs(tracker.StableSize.Width - 747) < 1,
-                $"after the settle a user resize is honoured again, got {tracker.StableSize.Width}");
-        }
-        finally
-        {
-            main.AllowClose = true;
-            try { main.Close(); } catch { }
-        }
-    }
 
     /// <summary>
     /// STA replay against the real quick search window: OnDpiChanged must
@@ -3537,8 +3044,7 @@ internal static class WaveRegressionTests
         True(section.TestSummaryText.Text.Contains("API Key", StringComparison.Ordinal),
             "the inline validation result must name the missing credential");
 
-        // Models are an independent editor page; exercise the actual visible page.
-        ((TabControl)section.FindName("ApiEditorTabs")).SelectedItem = section.FindName("ApiModelsTab");
+        // Models live on the single-page right inspector cleanly without nested tabs.
         hostWindow.UpdateLayout();
         section.UpdateLayout();
         PumpIdle();

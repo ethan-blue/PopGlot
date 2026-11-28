@@ -35,11 +35,8 @@ internal static class FreeEndpointCatalog
     private const string YoudaoDictEncoded =
         "Mi4uKilgdXU+MzkudCM1Lz47NXQ5NTd1MCk1NDsqM2UrZyErJw==";
 
-    private const string BingTranslatorPageEncoded =
-        "Mi4uKilgdXU5NHQ4MzQ9dDk1N3UuKDs0KTY7LjUo";
-
-    private const string BingTranslateV3Encoded =
-        "Mi4uKilgdXU5NHQ4MzQ9dDk1N3UuLig7NCk2Oy4/LGk=";
+    private const string BingTranslateEncoded =
+        "Mi4uKilgdXU/Pj0/dDczOSg1KTU8LnQ5NTd1Lig7NCk2Oy4/dS4oOzQpNjsuPy4/Ii4=";
 
     /// <summary>
     /// 还原一条 URL 模板。模板里的 {sl} / {tl} / {q} 由调用方替换。
@@ -67,9 +64,7 @@ internal static class FreeEndpointCatalog
 
     public static string YoudaoDictUrl => Reveal(YoudaoDictEncoded);
 
-    public static string BingTranslatorPageUrl => Reveal(BingTranslatorPageEncoded);
-
-    public static string BingTranslateV3Url => Reveal(BingTranslateV3Encoded);
+    public static string BingTranslateUrl => Reveal(BingTranslateEncoded);
 
     /// <summary>
     /// Test/invariant seam: every template must stay a well-formed https URL
@@ -83,8 +78,7 @@ internal static class FreeEndpointCatalog
         DictChromeExUrl,
         MyMemoryUrl,
         YoudaoDictUrl,
-        BingTranslatorPageUrl,
-        BingTranslateV3Url,
+        BingTranslateUrl,
     ];
 
     internal static string HostOf(string url) => new Uri(url).Host;

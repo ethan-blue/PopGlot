@@ -1,5 +1,7 @@
+#Requires -Version 7.0
+# Run with PowerShell 7: pwsh -File scripts/verify-release-candidate.ps1 -Version <x.y.z>
 [CmdletBinding()]
-param([string]$Version = '0.1.44')
+param([string]$Version = '0.2.0')
 $ErrorActionPreference = 'Stop'
 if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw 'Expected a numeric release version.' }
 $root = Split-Path -Parent $PSScriptRoot

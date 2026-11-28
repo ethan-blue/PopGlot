@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>PopGlot</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'" />
+<link rel="stylesheet" href="compact.css" />
+<link rel="stylesheet" href="workbench.css" />
+<link rel="stylesheet" href="library-engines.css" />
+</head>
+<body>
+
+<!-- Geometric Monochrome SVG Sprite (UI Icons + 27 Brand Marks) -->
+<svg width="0" height="0" style="position:absolute;overflow:hidden" aria-hidden="true">
+  <defs>
+    <g id="ic-translate"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M4 6h10M9 4v2c0 4.5-2.5 8-5 9.5M6.5 10.5c1.2 1.8 3 3.2 5 4M13.5 19l3.2-8.5L20 19M14.5 16.5h4.5"/></g>
+    <g id="ic-float"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M4 5h16v10H10l-4 3.5V15H4z"/></g>
+    <g id="ic-search"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zm9.5 2.5-4.2-4.2"/></g>
+    <g id="ic-book"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M4 5.5A2.5 2.5 0 0 1 6.5 3H12v17H6.5A2.5 2.5 0 0 0 4 22zM20 5.5A2.5 2.5 0 0 0 17.5 3H12v17h5.5A2.5 2.5 0 0 1 20 22z"/></g>
+    <g id="ic-bolt"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M13 2 4.5 13.5H12L11 22l8.5-11.5H12z"/></g>
+    <g id="ic-compare"><rect x="3.5" y="4.5" width="7" height="15" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="13.5" y="4.5" width="7" height="15" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.8"/></g>
+    <g id="ic-swap"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M5 9h14m0 0-3-3m3 3-3 3M19 15H5m0 0 3-3m-3 3 3 3"/></g>
+    <g id="ic-sliders"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M4 7h9m4 0h3M13 5v4M4 17h3m4 0h9M9 15v4"/></g>
+    <g id="ic-enter"><path fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" d="M18 6v6a2 2 0 0 1-2 2H6m0 0 3.5-3.5M6 14l3.5 3.5"/></g>
+    <g id="ic-play"><path fill="currentColor" d="M8 5.5v13l10-6.5z"/></g>
+    <g id="ic-retry"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></g>
+    <g id="ic-spark"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="M12 3c.5 4.5 4.5 8.5 9 9-4.5.5-8.5 4.5-9 9-.5-4.5-4.5-8.5-9-9 4.5-.5 8.5-4.5 9-9z"/></g>
+    <g id="ic-pin"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M9 4h6l-1 5 2.5 2.5V13H7.5v-1.5L10 9zM12 13v7"/></g>
+    <g id="ic-ext"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M14 4h6v6M20 4l-9 9M10 6H5v13h13v-5"/></g>
+    <g id="ic-min"><path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" d="M6 12h12"/></g>
+    <g id="ic-max"><rect x="6.5" y="6.5" width="11" height="11" rx="1" fill="none" stroke="currentColor" stroke-width="1.5"/></g>
+    <g id="ic-restore"><rect x="6" y="8" width="9.5" height="9.5" rx="1" fill="none" stroke="currentColor" stroke-width="1.5"/><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" d="M8.5 8V6.5a1 1 0 0 1 1-1H17a1 1 0 0 1 1 1V14a1 1 0 0 1-1 1h-1.5"/></g>
+    <g id="ic-close"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M6 6l12 12M18 6 6 18"/></g>
+    <g id="ic-clear"><circle cx="12" cy="12" r="9" fill="currentColor" opacity="0.18"/><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="m9 9 6 6m0-6-6 6"/></g>
+    <g id="ic-copy"><rect x="8" y="8" width="11" height="12" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M5 15V5a1.5 1.5 0 0 1 1.5-1.5H15"/></g>
+    <g id="ic-check"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M5 12.5 9.5 17 19 7.5"/></g>
+    <g id="ic-spk"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M4 9.5h3.5L12 5.5v13l-4.5-4H4zM15.5 8.5a5 5 0 0 1 0 7M18 6a8.5 8.5 0 0 1 0 12"/></g>
+    <g id="ic-plus"><path fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" d="M12 5v14M5 12h14"/></g>
+    <g id="ic-upload"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M12 16V4m0 0-4 4m4-4 4 4M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2"/></g>
+    <g id="ic-download"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M12 4v12m0 0-4-4m4 4 4-4M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2"/></g>
+    <g id="ic-star"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="m12 3.5 2.5 5.3 5.8.7-4.3 4 1.1 5.8L12 16.5l-5.1 2.8 1.1-5.8-4.3-4 5.8-.7z"/></g>
+    <g id="ic-star-fill"><path fill="currentColor" d="m12 3.5 2.5 5.3 5.8.7-4.3 4 1.1 5.8L12 16.5l-5.1 2.8 1.1-5.8-4.3-4 5.8-.7z"/></g>
+    <g id="ic-gear"><path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm7.4-2.1a1.5 1.5 0 0 0 .3 1.7l.1.1a1.8 1.8 0 1 1-2.5 2.5l-.1-.1a1.5 1.5 0 0 0-1.7-.3 1.5 1.5 0 0 0-.9 1.4v.2a1.8 1.8 0 1 1-3.6 0v-.1a1.5 1.5 0 0 0-1-1.4 1.5 1.5 0 0 0-1.7.3l-.1.1a1.8 1.8 0 1 1-2.5-2.5l.1-.1a1.5 1.5 0 0 0 .3-1.7 1.5 1.5 0 0 0-1.4-.9h-.2a1.8 1.8 0 1 1 0-3.6h.1a1.5 1.5 0 0 0 1.4-1 1.5 1.5 0 0 0-.3-1.7l-.1-.1a1.8 1.8 0 1 1 2.5-2.5l.1.1a1.5 1.5 0 0 0 1.7.3h.1a1.5 1.5 0 0 0 .9-1.4v-.2a1.8 1.8 0 1 1 3.6 0v.1a1.5 1.5 0 0 0 .9 1.4 1.5 1.5 0 0 0 1.7-.3l.1-.1a1.8 1.8 0 1 1 2.5 2.5l-.1.1a1.5 1.5 0 0 0-.3 1.7v.1a1.5 1.5 0 0 0 1.4.9h.2a1.8 1.8 0 1 1 0 3.6h-.1a1.5 1.5 0 0 0-1.4.9z"/></g>
+    <g id="ic-sun"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.8"/><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M12 2.5v2M12 19.5v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2.5 12h2M19.5 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></g>
+    <g id="ic-moon"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="M19.5 14.5A7.5 7.5 0 0 1 9.5 4.5a7.5 7.5 0 1 0 10 10z"/></g>
+    <g id="ic-edit"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="m15.5 4.5 4 4L8 20H4v-4z"/></g>
+    <g id="ic-trash"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M4 7h16M9.5 4h5M7 7v12a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V7"/></g>
+    <g id="ic-kbd"><rect x="3" y="6" width="18" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M7 10h1m3 0h2m3 0h1M8 14h8"/></g>
+
+    <!-- Crisp Monochrome Brand Marks -->
+    <g id="br-openai"><path fill="currentColor" d="M12 2.4a4.5 4.5 0 0 1 3.9 2.2 4.5 4.5 0 0 1 4.5 4 4.5 4.5 0 0 1-1.2 5.3 4.5 4.5 0 0 1-3.9 5.2 4.5 4.5 0 0 1-5.5-1.1 4.5 4.5 0 0 1-5-4.1 4.5 4.5 0 0 1 1.3-5.3 4.5 4.5 0 0 1 5.9-6.2zm0 6.1L9 10.2v3.6l3 1.7 3-1.7v-3.6z"/></g>
+    <g id="br-claude"><path fill="currentColor" d="M12 2 13.5 8.6 19.2 4.8 15.4 10.5 22 12l-6.6 1.5 3.8 5.7-5.7-3.8L12 22l-1.5-6.6-5.7 3.8 3.8-5.7L2 12l6.6-1.5-3.8-5.7 5.7 3.8z"/></g>
+    <g id="br-deepseek"><path fill="currentColor" d="M2.6 14.2c1.6-1.1 2.5-3.1 2.1-5.2 2 .8 3.4 1.9 4.4 2.9 2-4.2 6.9-5.4 10.7-2.9 1.7 1.1 2.4 3.2 1.5 5.4-1.5 3.7-6.2 5.5-11 4.7-3.2-.6-5.9-2.4-7.7-4.9zm14.2-2.4a1.1 1.1 0 1 0 0 2.2 1.1 1.1 0 0 0 0-2.2z"/></g>
+    <g id="br-gemini"><path fill="currentColor" d="M12 2c.7 5.6 4.4 9.3 10 10-5.6.7-9.3 4.4-10 10-.7-5.6-4.4-9.3-10-10 5.6-.7 9.3-4.4 10-10z"/></g>
+    <g id="br-qwen"><path fill="currentColor" d="M12 2.5 20.5 7.4v9.2L12 21.5 3.5 16.6V7.4zM12 6l-5.4 3.1v5.8L12 18l5.4-3.1V9.1zm0 3a3 3 0 1 1 0 6 3 3 0 0 1 0-6z"/></g>
+    <g id="br-kimi"><path fill="currentColor" d="M14.8 3.2a8.8 8.8 0 1 0 6 14.2A7.2 7.2 0 0 1 14.8 3.2zm2.7 3.3 1 2.2 2.2 1-2.2 1-1 2.2-1-2.2-2.2-1 2.2-1z"/></g>
+    <g id="br-doubao"><path fill="currentColor" d="M12 3.5c4.8 0 8.5 3.5 8.5 8.2 0 4.9-3.7 8.8-8.5 8.8s-8.5-3.9-8.5-8.8C3.5 7 7.2 3.5 12 3.5zm-3 6.5a1.4 1.4 0 1 0 0 2.8 1.4 1.4 0 0 0 0-2.8zm6 0a1.4 1.4 0 1 0 0 2.8 1.4 1.4 0 0 0 0-2.8z"/></g>
+    <g id="br-deepl"><path fill="currentColor" d="M12 2.5 20 7v10l-8 4.5L4 17V7zm0 4L7.5 9.1 12 11.7l4.5-2.6zm0 6.9-4.5 2.6L12 18.6l4.5-2.6z"/></g>
+    <g id="br-bing"><path fill="currentColor" d="m7 3.5 3.6 2.3v5.4l6.9 3v4L10.6 21 7 18.8zm3.6 9.3v4.6l4.2-1.6z"/></g>
+    <g id="br-ollama"><path fill="currentColor" d="m7.5 3.5 2.5 4.5h4l2.5-4.5 1.5 6c1.2 1.3 1.5 3.3 1 5.5-.7 3.2-3.5 5.5-7 5.5s-6.3-2.3-7-5.5c-.5-2.2-.2-4.2 1-5.5z"/></g>
+    <g id="br-mistral"><path fill="currentColor" d="M4 5h4v4H4zm12 0h4v4h-4zM4 9h6v4H4zm10 0h6v4h-6zM8 13h8v3H8zM4 16h4v4H4zm12 0h4v4h-4z"/></g>
+    <g id="br-grok"><path fill="currentColor" d="M5 19 19 5h-3.2L5 15.8zm3.8 0L19 8.8V19h-2.5v-4.2L12.3 19z"/></g>
+    <g id="br-caiyun"><path fill="currentColor" d="M7.5 18.5h9.2a4.3 4.3 0 0 0 .6-8.5A6 6 0 0 0 6 11.2 3.8 3.8 0 0 0 7.5 18.5z"/></g>
+    <g id="br-google"><path fill="currentColor" d="M12.2 10.6h8.4c.2.7.3 1.5.3 2.3 0 4.9-3.4 8.1-8.7 8.1A9 9 0 1 1 12.2 3c2.5 0 4.6.9 6.2 2.4L15.9 7.8c-1-.9-2.2-1.4-3.7-1.4a5.6 5.6 0 1 0 0 11.2c2.9 0 4.7-1.4 5.2-3.7h-5.2z"/></g>
+    <g id="br-zhipu"><path fill="currentColor" d="M5 5h14v2.6L9.4 16.4H19V19H5v-2.6L14.6 7.6H5z"/></g>
+    <g id="br-siliconflow"><path fill="currentColor" d="M12 3 4 7.5v9L12 21l8-4.5v-9zm0 3.2 4.8 2.7L12 11.6 7.2 8.9zM6.5 11l4.3 2.4v4.7L6.5 15.7zm11 0v4.7l-4.3 2.4v-4.7z"/></g>
+    <g id="br-groq"><path fill="currentColor" d="M12 3a9 9 0 1 0 9 9h-3a6 6 0 1 1-6-6c2 0 3.7.9 4.8 2.4H13v2.8h7.8V3.4h-2.5v2.3A8.9 8.9 0 0 0 12 3z"/></g>
+    <g id="br-openrouter"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M4 12h6m4-5 5-2m-5 7h6m-5 5 5 2M10 12l4-5m-4 5 4 5"/></g>
+    <g id="br-lm-studio"><rect x="4" y="5" width="16" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M8 9v6h3m3-6v6m0-6 2.5 3L19 9v6"/></g>
+    <g id="br-litellm"><path fill="currentColor" d="M13 2 5 13h6l-1 9 8-11h-6z"/></g>
+    <g id="br-codex"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="m8 8-4 4 4 4m8-8 4 4-4 4M13.5 6l-3 12"/></g>
+    <g id="br-omp"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="12" cy="12" r="2.8" fill="currentColor"/></g>
+    <g id="br-youdao"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M5 7h14M12 7v11m-4-6h8"/></g>
+    <g id="br-mymemory"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M5 6h14v12H5zm3 4h8m-8 4h5"/></g>
+    <g id="br-yandex"><path fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" d="m7 4 5 8v8m5-16-5 8"/></g>
+    <g id="br-auto"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M12 3v3m0 12v3M3 12h3m12 0h3m-3.6-6.4-2.1 2.1m-6.6 6.6-2.1 2.1m0-10.8 2.1 2.1m6.6 6.6 2.1 2.1"/></g>
+    <g id="br-custom"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M9 7H6a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h3m6-10h3a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2h-3m-6-5h6"/></g>
+  </defs>
+</svg>
+
+<div class="wb-host" id="stageArea">
+  <div class="wb-shell">
+    <!-- Full-Height 44px Pure Icon Rail -->
+    <aside class="wb-rail" id="wbRail" aria-label="主窗功能轨">
+      <div class="rail-group">
+        <button class="rail-btn active" type="button" title="翻译 (1)" aria-label="翻译" aria-current="page" data-jump="workbench">
+          <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-translate"/></svg>
+        </button>
+        <button class="rail-btn" type="button" title="词库 (4)" aria-label="词库" data-jump="library">
+          <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-book"/></svg>
+        </button>
+      </div>
+      <div class="rail-group">
+        <button class="rail-btn" type="button" title="引擎 (5)" aria-label="引擎" data-jump="engines">
+          <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-bolt"/></svg>
+        </button>
+        <button class="rail-btn" type="button" title="怎么用 (F1)" aria-label="怎么用" data-jump="help">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 4 2c-.9.7-1.5 1-1.5 2.2m0 2.8h.01"/>
+          </svg>
+        </button>
+        <button class="rail-btn" id="themeToggleBtn" type="button" title="深色 / 浅色 (T)" aria-label="切换浅色/深色">
+          <svg width="16" height="16" viewBox="0 0 24 24" id="themeIcon" aria-hidden="true"><use href="#ic-sun"/></svg>
+        </button>
+        <button class="rail-btn" type="button" title="设置" aria-label="设置" data-jump="settings">
+          <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-gear"/></svg>
+        </button>
+      </div>
+    </aside>
+
+    <main class="wb-main-stage">
+      <!-- ==================== 1. WORKBENCH ==================== -->
+      <section class="surface-pane active" id="pane-workbench" aria-label="翻译工作台">
+        <div class="uni-topbar" data-drag-bar="true">
+          <div class="row" style="gap:3px">
+            <div class="c-select" id="wbSrcLangWrap">
+              <select id="wbSrcLang" hidden aria-label="源语言">
+                <option value="auto">自动</option>
+                <option value="en">英语</option>
+                <option value="zh-CN">简中</option>
+                <option value="ja">日语</option>
+              </select>
+            </div>
+            <button class="icon-btn icon-btn-sm" id="wbSwapLang" type="button" title="互换语言" aria-label="互换语言">
+              <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-swap"/></svg>
+            </button>
+            <div class="c-select" id="wbTgtLangWrap">
+              <select id="wbTgtLang" hidden aria-label="目标语言">
+                <option value="zh-CN">简中</option>
+                <option value="en">英语</option>
+                <option value="ja">日语</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="row" style="height:100%;gap:2px">
+            <button class="icon-btn icon-btn-sm" id="wbPopFloatBtn" type="button" title="转为浮窗 (2)" aria-label="转为浮窗">
+              <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-float"/></svg>
+            </button>
+            <div class="c-select" id="wbStyleWrap" data-align="right">
+              <select id="wbStyleSel" hidden aria-label="译文风格">
+                <option value="faithful">准确</option>
+                <option value="natural">自然</option>
+                <option value="formal">正式</option>
+              </select>
+            </div>
+            <div class="win-caption-group">
+              <button class="win-cap-btn" type="button" data-win-act="min" title="最小化" aria-label="最小化"><svg width="12" height="12" viewBox="0 0 24 24"><use href="#ic-min"/></svg></button>
+              <button class="win-cap-btn" type="button" data-win-act="max" title="最大化" aria-label="最大化"><svg width="12" height="12" viewBox="0 0 24 24"><use class="win-max-use" href="#ic-max"/></svg></button>
+              <button class="win-cap-btn close" type="button" data-win-act="close" title="关闭" aria-label="关闭"><svg width="13" height="13" viewBox="0 0 24 24"><use href="#ic-close"/></svg></button>
+            </div>
+          </div>
+        </div>
+
+        <div class="wb-scroll" id="wbScroll">
+          <!-- Top Source Input Card -->
+          <div class="src-box">
+            <textarea class="src-textarea" id="wbSrcInput" rows="3" placeholder="输入或粘贴文字…" aria-label="翻译原文输入"></textarea>
+            <div class="src-actions">
+              <div class="row" style="gap:2px">
+                <button class="icon-btn icon-btn-sm" id="wbSrcSpeakBtn" type="button" title="朗读原文" aria-label="朗读原文">
+                  <svg width="14" height="14" viewBox="0 0 24 24"><use href="#ic-spk"/></svg>
+                </button>
+                <button class="icon-btn icon-btn-sm" id="wbSrcCopyBtn" type="button" title="复制原文" aria-label="复制原文">
+                  <svg width="14" height="14" viewBox="0 0 24 24"><use href="#ic-copy"/></svg>
+                </button>
+                <button class="icon-btn icon-btn-sm" id="wbSrcClearBtn" type="button" title="清空" aria-label="清空原文">
+                  <svg width="14" height="14" viewBox="0 0 24 24"><use href="#ic-clear"/></svg>
+                </button>
+              </div>
+              <div class="row" style="gap:4px">
+                <button class="icon-btn icon-btn-sm wb-stop-btn" id="wbStopBtn" type="button" hidden title="停止翻译 (Esc)" aria-label="停止翻译">
+                  <svg width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></svg>
+                </button>
+                <button class="send-btn" id="wbRunBtn" type="button" title="翻译 (Ctrl+Enter)" aria-label="翻译">
+                  <svg width="14" height="14" viewBox="0 0 24 24"><use href="#ic-enter"/></svg>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Middle Engine Icon Toggle Bar (Click icons to turn 1..6 engines on/off!) -->
+          <div class="eng-bar">
+            <div class="row eng-strip-group">
+              <div class="row" id="engToggleStrip" style="gap:4px"></div>
+              <div class="eng-overflow-wrap" id="wbEngOverflowWrap" hidden>
+                <button class="eng-overflow-btn" id="wbEngOverflowBtn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="wbEngOverflowMenu" title="更多引擎" aria-label="更多引擎"></button>
+                <div class="c-menu eng-overflow-menu" id="wbEngOverflowMenu" role="menu" aria-label="更多引擎" hidden></div>
+              </div>
+            </div>
+            <div class="row eng-bar-actions" style="gap:4px;flex-shrink:0">
+              <span class="eng-count-badge mono" id="wbEngCountBadge" title="已启用引擎数量" aria-live="polite">1/6</span>
+              <button class="icon-btn icon-btn-sm" id="wbJumpEnginesBtn" type="button" title="添加新引擎服务" aria-label="添加新引擎服务">
+                <svg width="14" height="14" viewBox="0 0 24 24"><use href="#ic-plus"/></svg>
+              </button>
+            </div>
+          </div>
+          <div class="wb-alert-bar" id="wbInlineAlert" hidden role="status" aria-live="polite"></div>
+
+          <!-- Bottom Vertical Stacked Translation Cards -->
+          <div class="res-stack" id="wbContentArea"></div>
+        </div>
+      </section>
+
+      <!-- ==================== 2. LIBRARY ==================== -->
+      <section class="surface-pane" id="pane-library" aria-label="词库">
+        <div class="uni-topbar" data-drag-bar="true">
+          <div class="seg-group" role="tablist" aria-label="词库分类">
+            <button class="seg-btn" type="button" data-lib="history">历史 <span class="mono dim" id="cntHistory"></span></button>
+            <button class="seg-btn" type="button" data-lib="vocab">生词 <span class="mono dim" id="cntVocab"></span></button>
+            <button class="seg-btn active" type="button" data-lib="glossary">术语 <span class="mono dim" id="cntGlossary"></span></button>
+          </div>
+          <div class="row" style="height:100%;gap:4px">
+            <input class="input-compact lib-search-input" id="libFilterInput" type="text" placeholder="搜索…" aria-label="搜索词库" />
+            <button class="icon-btn icon-btn-sm" id="libImportBtn" type="button" title="导入 CSV" aria-label="导入 CSV">
+              <svg width="14" height="14" viewBox="0 0 24 24"><use href="#ic-upload"/></svg>
+            </button>
+            <button class="icon-btn icon-btn-sm" id="libExportBtn" type="button" title="导出" aria-label="导出">
+              <svg width="14" height="14" viewBox="0 0 24 24"><use href="#ic-download"/></svg>
+            </button>
+            <div class="win-caption-group">
+              <button class="win-cap-btn" type="button" data-win-act="min" title="最小化" aria-label="最小化"><svg width="12" height="12" viewBox="0 0 24 24"><use href="#ic-min"/></svg></button>
+              <button class="win-cap-btn" type="button" data-win-act="max" title="最大化" aria-label="最大化"><svg width="12" height="12" viewBox="0 0 24 24"><use class="win-max-use" href="#ic-max"/></svg></button>
+              <button class="win-cap-btn close" type="button" data-win-act="close" title="关闭" aria-label="关闭"><svg width="13" height="13" viewBox="0 0 24 24"><use href="#ic-close"/></svg></button>
+            </div>
+          </div>
+        </div>
+
+        <form class="glossary-add-bar" id="glossaryAddForm">
+          <input class="input-compact" id="glNewSrc" type="text" placeholder="原文词条" required aria-label="原文词条" />
+          <input class="input-compact" id="glNewTgt" type="text" placeholder="指定译法" required aria-label="指定译法" />
+          <div class="c-select" id="glNewScopeWrap">
+            <select class="select-compact" id="glNewScope" aria-label="生效方式">
+              <option value="全引擎">替换译法</option>
+              <option value="保留原文">保留原文</option>
+            </select>
+          </div>
+          <button class="send-btn" type="submit" title="添加术语" aria-label="添加术语">
+            <svg width="14" height="14" viewBox="0 0 24 24"><use href="#ic-plus"/></svg>
+          </button>
+        </form>
+
+        <div class="lib-list" id="libTableWrap"></div>
+      </section>
+
+      <!-- ==================== 3. ENGINES ==================== -->
+      <section class="surface-pane" id="pane-engines" aria-label="引擎">
+        <div class="uni-topbar" data-drag-bar="true">
+          <div class="seg-group" id="ehTopTabs" role="tablist" aria-label="引擎管理">
+            <button class="seg-btn active" type="button" data-eh-tab="active">服务</button>
+            <button class="seg-btn" type="button" data-eh-tab="comparison">多路对比</button>
+            <button class="seg-btn" type="button" data-eh-tab="gallery">+ 添加</button>
+          </div>
+          <div class="row" style="height:100%;gap:4px">
+            <button class="icon-btn icon-btn-sm" id="ehOfflineBtn" type="button" title="离线模式：关" aria-label="切换离线模式">
+              <svg width="14" height="14" viewBox="0 0 24 24"><use href="#ic-bolt"/></svg>
+            </button>
+            <div class="win-caption-group">
+              <button class="win-cap-btn" type="button" data-win-act="min" title="最小化" aria-label="最小化"><svg width="12" height="12" viewBox="0 0 24 24"><use href="#ic-min"/></svg></button>
+              <button class="win-cap-btn" type="button" data-win-act="max" title="最大化" aria-label="最大化"><svg width="12" height="12" viewBox="0 0 24 24"><use class="win-max-use" href="#ic-max"/></svg></button>
+              <button class="win-cap-btn close" type="button" data-win-act="close" title="关闭" aria-label="关闭"><svg width="13" height="13" viewBox="0 0 24 24"><use href="#ic-close"/></svg></button>
+            </div>
+          </div>
+        </div>
+
+        <div class="eh-upright-wrap">
+          <div class="eh-chip-strip" id="ehSidebar"></div>
+          <div class="eh-body" id="ehContent"></div>
+        </div>
+      </section>
+
+      <!-- ==================== 4. INLINE SETTINGS ==================== -->
+      <section class="surface-pane" id="pane-settings" aria-label="设置">
+        <div class="uni-topbar" data-drag-bar="true">
+          <div class="seg-group" id="setTopTabs" role="tablist" aria-label="设置分类">
+            <button class="seg-btn active" type="button" data-set-tab="general">通用</button>
+            <button class="seg-btn" type="button" data-set-tab="shortcuts">快捷键</button>
+            <button class="seg-btn" type="button" data-set-tab="prompts">风格</button>
+            <button class="seg-btn" type="button" data-set-tab="privacy">隐私</button>
+          </div>
+          <div class="row" style="height:100%">
+            <div class="win-caption-group">
+              <button class="win-cap-btn" type="button" data-win-act="min" title="最小化" aria-label="最小化"><svg width="12" height="12" viewBox="0 0 24 24"><use href="#ic-min"/></svg></button>
+              <button class="win-cap-btn" type="button" data-win-act="max" title="最大化" aria-label="最大化"><svg width="12" height="12" viewBox="0 0 24 24"><use class="win-max-use" href="#ic-max"/></svg></button>
+              <button class="win-cap-btn close" type="button" data-win-act="close" title="关闭" aria-label="关闭"><svg width="13" height="13" viewBox="0 0 24 24"><use href="#ic-close"/></svg></button>
+            </div>
+          </div>
+        </div>
+
+        <div class="eh-body" id="setBody"></div>
+      </section>
+      <section class="surface-pane" id="pane-help" aria-label="怎么用">
+        <div class="uni-topbar" data-drag-bar="true">
+          <span class="help-topbar-title">使用指南</span>
+          <div class="row" style="height:100%">
+            <div class="win-caption-group">
+              <button class="win-cap-btn" type="button" data-win-act="min" title="最小化" aria-label="最小化"><svg width="12" height="12" viewBox="0 0 24 24"><use href="#ic-min"/></svg></button>
+              <button class="win-cap-btn" type="button" data-win-act="max" title="最大化" aria-label="最大化"><svg width="12" height="12" viewBox="0 0 24 24"><use class="win-max-use" href="#ic-max"/></svg></button>
+              <button class="win-cap-btn close" type="button" data-win-act="close" title="关闭" aria-label="关闭"><svg width="13" height="13" viewBox="0 0 24 24"><use href="#ic-close"/></svg></button>
+            </div>
+          </div>
+        </div>
+
+        <div class="eh-body guide-body" id="helpBody">
+          <section class="set-card help-card">
+            <div class="help-card-head">
+              <h2>快速上手</h2>
+            </div>
+            <div class="help-flow-list">
+              <div class="help-flow-row">
+                <span class="help-flow-icon"><svg width="14" height="14" viewBox="0 0 24 24"><use href="#ic-translate"/></svg></span>
+                <div class="help-flow-text">
+                  <strong>多路对照</strong>
+                  <span class="dim">点引擎图标启停对比，拖拽译文卡片左侧可直排顺序</span>
+                </div>
+                <button class="btn btn-xs" type="button" data-guide-go="workbench">工作台</button>
+              </div>
+              <div class="help-flow-row">
+                <span class="help-flow-icon"><svg width="14" height="14" viewBox="0 0 24 24"><use href="#ic-float"/></svg></span>
+                <div class="help-flow-text">
+                  <strong>划词浮窗</strong>
+                  <span class="dim">选中文字按划词键即译，支持合并断行、编辑与写回</span>
+                </div>
+                <button class="btn btn-xs" type="button" data-guide-go="floating">浮窗</button>
+              </div>
+              <div class="help-flow-row">
+                <span class="help-flow-icon"><svg width="14" height="14" viewBox="0 0 24 24"><use href="#ic-compare"/></svg></span>
+                <div class="help-flow-text">
+                  <strong>截图翻译</strong>
+                  <span class="dim">拖框识图翻译，Shift 仅提字，Ctrl / F 锁固定区</span>
+                </div>
+                <button class="btn btn-xs" type="button" data-guide-go="screenshot">截图</button>
+              </div>
+              <div class="help-flow-row">
+                <span class="help-flow-icon"><svg width="14" height="14" viewBox="0 0 24 24"><use href="#ic-search"/></svg></span>
+                <div class="help-flow-text">
+                  <strong>查词与词库</strong>
+                  <span class="dim">极速查词 Ctrl+S 收藏生词，术语表自动高亮替换</span>
+                </div>
+                <button class="btn btn-xs" type="button" data-guide-go="quicksearch">查词</button>
+              </div>
+              <div class="help-flow-row">
+                <span class="help-flow-icon"><svg width="14" height="14" viewBox="0 0 24 24"><use href="#ic-bolt"/></svg></span>
+                <div class="help-flow-text">
+                  <strong>引擎与模型</strong>
+                  <span class="dim">内置免 Key 公共线路，可接入 API 或 Ollama 本地模型</span>
+                </div>
+                <button class="btn btn-xs" type="button" data-guide-go="engines" data-guide-view="gallery">添加</button>
+              </div>
+            </div>
+          </section>
+
+          <section class="set-card help-card">
+            <div class="help-card-head">
+              <h2>快捷键</h2>
+              <button class="le-footer-link" type="button" data-guide-go="settings" data-guide-view="shortcuts">自定义 ↗</button>
+            </div>
+            <div class="help-kbd-grid">
+              <div class="help-kbd-item"><span>唤起工作台</span><kbd id="guideShowKey" data-guide-key="showWindow">读取中…</kbd></div>
+              <div class="help-kbd-item"><span>划词翻译</span><kbd id="guideSelKey" data-guide-key="selection">读取中…</kbd></div>
+              <div class="help-kbd-item"><span>截图翻译</span><kbd id="guideShotKey" data-guide-key="screenshot">读取中…</kbd></div>
+              <div class="help-kbd-item"><span>固定区域</span><kbd id="guideFixedKey" data-guide-key="fixedRegion">读取中…</kbd></div>
+              <div class="help-kbd-item"><span>极速查词</span><kbd id="guideSearchKey" data-guide-key="quickSearch">读取中…</kbd></div>
+              <div class="help-kbd-item"><span>关闭浮窗</span><kbd id="guideCloseKey" data-guide-key="closePanel">读取中…</kbd></div>
+              <div class="help-kbd-item"><span>执行翻译</span><kbd id="guideTransKey" data-guide-key="translate">Ctrl+Enter</kbd></div>
+              <div class="help-kbd-item"><span>切换路数</span><kbd data-guide-max-routes>Alt+1–6</kbd></div>
+              <div class="help-kbd-item"><span>切换页面</span><kbd>1–5</kbd></div>
+              <div class="help-kbd-item"><span>主题 / 搜索</span><kbd>T / /</kbd></div>
+            </div>
+          </section>
+
+          <div class="guide-actions">
+            <button class="btn btn-xs" id="helpOfflineManualBtn" type="button" data-guide-go="openOfflineHelp">离线完整手册 ↗</button>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+</div>
+
+<div class="toast" id="toastEl" role="status" aria-live="polite"></div>
+
+<script src="workbench.js"></script>
+<script src="library-engines.js"></script>
+</body>
+</html>
