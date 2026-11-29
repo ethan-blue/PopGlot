@@ -67,22 +67,22 @@ Select text, press `Ctrl+Alt+W`, read the translation next to the cursor. Built 
 
 **翻译工作台**
 
-![深色工作台，上方是英文原文，下方是多路对照译文](docs/images/workbench-dark.png)
+![深色工作台，上方是英文原文，下方是多路对照译文](docs/images/v0.2.0/workbench-dark.png)
 
 <details>
 <summary>查看浅色工作台</summary>
 
-![浅色工作台](docs/images/workbench-light.png)
+![浅色工作台](docs/images/v0.2.0/workbench-light.png)
 
 </details>
 
 **划词浮窗**
 
-![划词浮窗中的英文原文和中文译文](docs/images/panel-dark.png)
+![划词浮窗中的英文原文和中文译文](docs/images/v0.2.0/selection-panel-dark.png)
 
 **引擎 → 多路对比**
 
-![多路对比设置，每条线路可单独设为自动或手动](docs/images/settings-dark.png)
+![多路对比设置，每条线路可单独设为自动或手动](docs/images/v0.2.0/engine-comparison-dark.png)
 
 截图取自 PopGlot 0.2.0，译文为演示数据。
 
