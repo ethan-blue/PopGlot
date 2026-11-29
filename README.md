@@ -35,7 +35,7 @@ Select text, press `Ctrl+Alt+W`, read the translation next to the cursor. Built 
 | 划词 | 任意程序里 `Ctrl+Alt+W`。原剪贴板按序列号恢复。 |
 | 截图 | `Ctrl+Alt+Space` 框选。默认本机 OCR，图片不出本机。 |
 | 固定区域 | `Ctrl+Shift+G` 一键截取已选固定区域并翻译（最多 8 个预设）。 |
-| 工作台 | `Ctrl+Alt+O`。左原文右译文，说明在译文下，「要点」是独立视图。 |
+| 工作台 | `Ctrl+Alt+O`。上方输入原文，下方查看译文，最多可对照 6 路。 |
 | 查词 | `Ctrl+Alt+Q`。支持边输边译、紧凑小窗与完整大窗切换。 |
 | 引擎 | OpenAI 兼容、OpenAI Responses、Anthropic、Gemini、Ollama、LM Studio，支持自定义地址/模型/请求头，与公共翻译、自定义传统 API 分页配置。 |
 | 免费线路 | 提供 Google、MyMemory、有道词典、手动 Yandex 和自动优选；Bing 为实验性，需先测速成功。另支持自建 JSON POST 翻译 API、LibreTranslate / DeepLX、DeepL 官方与彩云模板（后两者需自己的凭据）。 |
@@ -65,15 +65,26 @@ Select text, press `Ctrl+Alt+W`, read the translation next to the cursor. Built 
 
 ## 界面
 
-![划词浮窗](docs/images/panel-dark.png)
+**翻译工作台**
 
-| 深色工作台 | 浅色工作台 |
-| --- | --- |
-| ![深色工作台](docs/images/workbench-dark.png) | ![浅色工作台](docs/images/workbench-light.png) |
+![深色工作台，上方是英文原文，下方是多路对照译文](docs/images/workbench-dark.png)
 
-![翻译引擎](docs/images/settings-dark.png)
+<details>
+<summary>查看浅色工作台</summary>
 
-图中的 "Demo Text Service" 是测试数据，不是内置服务。
+![浅色工作台](docs/images/workbench-light.png)
+
+</details>
+
+**划词浮窗**
+
+![划词浮窗中的英文原文和中文译文](docs/images/panel-dark.png)
+
+**引擎 → 多路对比**
+
+![多路对比设置，每条线路可单独设为自动或手动](docs/images/settings-dark.png)
+
+截图取自 PopGlot 0.2.0，译文为演示数据。
 
 ## 上手
 
