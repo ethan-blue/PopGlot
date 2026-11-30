@@ -119,6 +119,7 @@ Select text, press `Ctrl+Alt+W`, read the translation next to the cursor. Built 
 
 ## 社区
 
+- QQ 交流群：117131900
 - 社区链接：[LINUX DO](https://linux.do/)
 
 ## 许可
