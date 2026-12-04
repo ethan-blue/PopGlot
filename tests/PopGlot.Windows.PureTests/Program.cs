@@ -138,6 +138,7 @@ internal static partial class Program
         Run("library undo round-trips through the WebView2 adapter (clear, delete, vocab, expiry)", () => LibraryAndEnginesAdapterTests.LibraryUndoRoundTripsThroughAdapter(root));
         Run("engine row status uses the short outcome label and reads offline as offline", () => LibraryAndEnginesAdapterTests.EngineRowStatusUsesShortOutcomeLabel(root));
         Run("connection test diagnostics: typed core kinds, offline/permission refusals, text fallbacks, labels and detail", ConnectionDiagnosticsTests.ClassifyUsesTypedKindsAndPolicyRefusals);
+        Run("screenshot tooling never captures the desktop screen", ScreenshotToolingNeverCapturesTheDesktop);
         await RunAsync("re-test failures replace recorded success, cancel does not, HTTP 200 empty records parse", () => LibraryAndEnginesAdapterTests.RetestFailuresReplaceRecordedSuccessAsync(root));
         Run("long history search records size and elapsed time", LongHistorySearchRecordsSizeAndElapsedTime);
         Run("first-show centres inside the cursor monitor, never unconditional primary", FirstShowCentresOnCursorMonitor);
@@ -2280,6 +2281,47 @@ internal static partial class Program
             throw new InvalidOperationException(
                 $"{message}: expected {expected}, got {actual}");
         }
+    }
+
+    /// <summary>
+    /// Test tooling may only render what PopGlot itself draws: WebView2
+    /// CapturePreviewAsync, WPF RenderTargetBitmap, or PrintWindow on one HWND. A
+    /// desktop grab would put whatever the user has on screen at the time — a
+    /// video, a document, their icons — into an evidence file that later gets
+    /// committed as a README screenshot. Keep every such API out of the test tree.
+    /// </summary>
+    private static void ScreenshotToolingNeverCapturesTheDesktop()
+    {
+        var root = FindProjectRoot();
+        var offenders = new List<string>();
+        foreach (var file in Directory.EnumerateFiles(Path.Combine(root, "tests"), "*.cs", SearchOption.AllDirectories))
+        {
+            if (file.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal) ||
+                file.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var lines = File.ReadAllLines(file);
+            for (var i = 0; i < lines.Length; i++)
+            {
+                var trimmed = lines[i].TrimStart();
+                if (trimmed.StartsWith("//", StringComparison.Ordinal)) continue; // comments may describe the API
+                var code = trimmed;
+                // Built at runtime so this guard does not flag its own source line.
+                var copyFromScreen = "CopyFrom" + "Screen(";
+                var bitBlt = @"\bBit" + @"Blt\s*\(";
+                if (code.Contains(copyFromScreen, StringComparison.Ordinal) ||
+                    System.Text.RegularExpressions.Regex.IsMatch(code, bitBlt))
+                {
+                    offenders.Add($"{Path.GetRelativePath(root, file)}:{i + 1}");
+                }
+            }
+        }
+
+        True(offenders.Count == 0,
+            "test tooling must never capture the desktop screen; use WebView2 CapturePreviewAsync, " +
+            "RenderTargetBitmap or PrintWindow instead: " + string.Join(", ", offenders));
     }
 
 internal static string FindProjectRoot()
