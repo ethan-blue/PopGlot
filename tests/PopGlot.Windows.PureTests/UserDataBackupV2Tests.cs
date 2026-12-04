@@ -27,11 +27,11 @@ internal static partial class Program
             var builtIn = new PromptTemplateDto("faithful", Name: "忠实", Instruction: "x", IsBuiltIn: true);
             var apis = new CustomTranslationApiStore("deeplx",
             [
-                new CustomTranslationApiOptions(Name: "DeepLX", Endpoint: "https://deeplx.example/translate", Id: "deeplx"),
+                new CustomTranslationApiOptions(Name: "DeepLX", Endpoint: "https://deeplx.example/translate", Id: "deeplx", RequestTemplate: """{"apiKey":"{apiKey}"}"""),
                 new CustomTranslationApiOptions(Name: "Libre", Endpoint: "http://127.0.0.1:5000/translate", Id: "libre", IsEnabled: false),
             ]);
 
-            var package = UserDataBackupService.CreateBackup(history, vocab, null, null, [customPrompt, builtIn], apis);
+            var package = UserDataBackupService.CreateBackup(history, vocab, ShellSettingsStore.Load() with { CustomProxyUrl = "http://user:backup-test-password@localhost:8080" }, null, [customPrompt, builtIn], apis);
 
             Equal(2, UserDataBackupService.CurrentSchemaVersion, "v2 is the current schema");
             True(UserDataBackupService.CurrentAppVersion != "0.1.10", "the stale hardcoded version must be gone");
@@ -47,12 +47,30 @@ internal static partial class Program
             var validation = UserDataBackupService.ValidateBackup(json);
             Equal(BackupValidationStatus.Valid, validation.Status, validation.Message);
             Equal(2, validation.Package!.SchemaVersion);
+            True(!json.Contains("backup-test-password"), "proxy password must not travel in a backup");
+            Equal(apis.Items[0].RequestTemplate, validation.Package.CustomTranslationApis!.Items[0].RequestTemplate);
             Equal(1, validation.Package.PromptTemplates?.Count);
             Equal(2, validation.Package.CustomTranslationApis?.Items.Count);
             var diff = UserDataBackupService.AnalyzeDifferences(validation.Package, history, vocab);
             True(diff.SummaryText.Contains("1 个自定义提示词模板", StringComparison.Ordinal), diff.SummaryText);
             True(diff.SummaryText.Contains("2 个自定义翻译 API", StringComparison.Ordinal), diff.SummaryText);
 
+            var previousRoot = StoragePaths.RootOverride;
+            try
+            {
+                StoragePaths.RootOverride = Path.Combine(tempDir, "source");
+                GlossaryStore.Upsert(new GlossaryEntry("latency", "延迟"));
+                var exported = UserDataBackupService.ExportPackage(history, vocab, () => ShellSettingsStore.Load(),
+                    () => new CoreProductConfig(), () => [], () => apis);
+                var imported = UserDataBackupService.ValidateBackup(UserDataBackupService.SerializeBackup(exported)).Package!;
+                StoragePaths.RootOverride = Path.Combine(tempDir, "destination");
+                UserDataBackupService.RestoreBackup(imported with { ProductConfig = null, PromptTemplates = null, CustomTranslationApis = null }, history, vocab);
+                Equal("延迟", GlossaryStore.Load().Single().TargetTerm);
+                File.WriteAllText(GlossaryStore.FilePath, "{broken");
+                CaptureThrows<JsonException>(() => GlossaryStore.Upsert(new GlossaryEntry("next", "下一项")));
+                Equal("{broken", File.ReadAllText(GlossaryStore.FilePath));
+            }
+            finally { StoragePaths.RootOverride = previousRoot; }
             // A v1 package (no v2 fields) still validates and restores as before.
             const string v1 = """
                 {"schema_version":1,"app_version":"0.1.10","created_at_utc":"2026-01-01T00:00:00Z","history":[],"vocabulary":[],"shell_settings":null,"product_config":null}

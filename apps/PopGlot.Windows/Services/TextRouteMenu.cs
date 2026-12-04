@@ -2,7 +2,6 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using PopGlot.Windows.Services.AiConnections;
-using PopGlot.Windows.Sections;
 using ContextMenu = System.Windows.Controls.ContextMenu;
 using MenuItem = System.Windows.Controls.MenuItem;
 
@@ -298,9 +297,11 @@ internal static class TextRouteMenu
             FreeEngineProvider.Auto,
             FreeEngineProvider.Google,
             FreeEngineProvider.Bing,
-            FreeEngineProvider.Youdao,
+
             FreeEngineProvider.MyMemory,
             FreeEngineProvider.Yandex,
+            FreeEngineProvider.Tencent,
+            FreeEngineProvider.Volcengine,
         };
         foreach (var provider in providers)
         {
@@ -517,13 +518,18 @@ internal static class TextRouteMenu
             : $"{title} · {CompactModelName(model)}\n{source}";
     }
 
+    internal static string? MenuHintFor(FreeEngineProvider provider) => FreeMenuHint(provider);
+
+    internal static string DetailFor(FreeEngineProvider provider) => FreeDetail(provider);
+
     private static string? FreeMenuHint(FreeEngineProvider provider) => provider switch
     {
-        FreeEngineProvider.Youdao => "词句最佳",
         FreeEngineProvider.Bing => "实验性 · 先测速",
         FreeEngineProvider.Auto => "单次择一",
         FreeEngineProvider.MyMemory => "≤500字节",
         FreeEngineProvider.Yandex => "免 Key · 手动选用",
+        FreeEngineProvider.Tencent => "实验性 · 手动选用",
+        FreeEngineProvider.Volcengine => "实验性 · 手动选用",
         FreeEngineProvider.Custom => "JSON POST",
         _ => null,
     };
@@ -531,10 +537,11 @@ internal static class TextRouteMenu
     private static string FreeDetail(FreeEngineProvider provider) => provider switch
     {
         FreeEngineProvider.Yandex => "免配置 · 仅文字；发送至 translate.yandex.net；需手动选择，不参与自动优选；不区分中文简繁，繁体目标不可用。",
+        FreeEngineProvider.Tencent => "实验性免费网页接口（非腾讯云官方 API / 混元模型）· 仅文字；发送至 transmart.qq.com；仅支持中/英/日/韩/俄，手动选用，不参与自动优选。",
+        FreeEngineProvider.Volcengine => "实验性免费网页接口（非火山方舟 / 豆包大模型）· 仅文字；发送至 translate.volcengine.com；需手动选择，不参与自动优选。",
         FreeEngineProvider.Custom => "自定义 JSON 翻译接口 · 仅文字\n仅发给你配置的地址，不参与自动优选。可在设置中修改请求模板与译文字段。",
-        FreeEngineProvider.Auto => "免配置 · 仅文字\n按健康度与输入形态择一路由（Google / Bing / 有道 / MyMemory）；每次只发给一条。",
+        FreeEngineProvider.Auto => "免配置 · 仅文字\n按健康度与输入形态择一路由（Google / Bing / MyMemory）；每次只发给一条。",
         FreeEngineProvider.Bing => "免配置 · 仅文字\n发送至 edge.microsoft.com；匿名接口可能拒绝访问，仅测速成功后参与自动优选。",
-        FreeEngineProvider.Youdao => "有道词典（词句最佳）· 免配置 · 仅文字\n发送至 dict.youdao.com（国内可直连，仅支持中英单词与短语）。",
         FreeEngineProvider.MyMemory => "免配置 · 仅文字\n发送至 api.mymemory.translated.net（单次 ≤500 字节）；需先授权。",
         _ => "免配置 · 仅文字\n发送至 translate.google.com / translate.googleapis.com / clients5.google.com；需先授权。",
     };

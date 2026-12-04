@@ -21,6 +21,7 @@ pub use benchmark::{
     load_benchmark_fixtures, resolve_benchmark_api_key, resolve_benchmark_api_key_with_lookup,
     run_live_benchmark, sanitize_error_string,
 };
+pub use generation_policy::{GenerationPolicyAssessment, assess_generation_policy};
 pub use prompt_store::{PromptConfig, PromptStore, PromptStoreError};
 pub use provider::{
     STREAM_PROMPT_VERSION, StreamPrompt, StreamPromptBuilder, StreamPromptError, TextTask,

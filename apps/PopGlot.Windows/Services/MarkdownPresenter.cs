@@ -871,7 +871,7 @@ internal static partial class MarkdownPresenter
         copyButton.Click += async (_, _) =>
         {
             copyButton.IsEnabled = false;
-            copyButton.Content = await PopGlot.Windows.Sections.Helpers.CopyToClipboardAsync(code)
+            copyButton.Content = await UiHelpers.CopyToClipboardAsync(code)
                 ? "已复制"
                 : "复制失败";
             await Task.Delay(1200);

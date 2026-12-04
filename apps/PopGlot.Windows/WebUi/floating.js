@@ -66,10 +66,12 @@
   }
 
   let lastReportedHeight = 0;
+  let popoverMinHeight = 0;
   let layoutRafId = 0;
   function reportLayoutHeight() {
     if (!UI.IS_WPF_HOST || !rootEl) return;
-    const h = Math.ceil(rootEl.getBoundingClientRect().height);
+    const contentH = Math.ceil(rootEl.getBoundingClientRect().height);
+    const h = Math.max(contentH, popoverMinHeight);
     if (h > 0 && h !== lastReportedHeight) {
       lastReportedHeight = h;
       UI.postToHost({ type: 'layoutHeight', height: h });
@@ -81,6 +83,110 @@
     layoutRafId = requestAnimationFrame(() => {
       layoutRafId = 0;
       reportLayoutHeight();
+    });
+  }
+
+  const popovers = UI.createPopoverManager({
+    maxSurfaceHeight: 520,
+    onHeightNeedChange: (needed) => {
+      popoverMinHeight = needed > 0 ? needed : 0;
+      reportLayoutHeight();
+    },
+    onOpenChange: (open) => {
+      UI.postToHost({ type: 'popoverState', open: Boolean(open) });
+    },
+  });
+
+  function openRoutePopover() {
+    if (routeBtn.disabled) return;
+    const routeMenu = currentSnapshot?.routeMenu;
+    if (!routeMenu) {
+      UI.postToHost({ type: 'openRouteMenu', rect: UI.elementRectPayload(routeBtn) });
+      return;
+    }
+    popovers.open({
+      kind: 'route',
+      anchorEl: routeBtn,
+      ariaLabel: '选择翻译引擎',
+      minWidth: 214,
+      maxWidth: 286,
+      buildContent: (menuEl, close) => {
+        UI.populateRoutePopover(menuEl, routeMenu, {
+          onSelectRoute: (item) => {
+            close(false);
+            if (!item.active || routeMenu.isComparisonActive) {
+              UI.postToHost({ type: 'selectRoute', kind: item.kind, id: item.id });
+            }
+          },
+          onToggleComparison: () => {
+            close(false);
+            UI.postToHost({ type: 'toggleComparison' });
+          },
+          onManageComparison: () => {
+            close(false);
+            UI.postToHost({ type: 'openSettings', page: 'Comparison' });
+          },
+          onManageEngines: () => {
+            close(false);
+            UI.postToHost({ type: 'openSettings', page: 'Provider' });
+          },
+        });
+      },
+    });
+  }
+
+  function openStylePopover() {
+    if (styleBtn.hidden || styleBtn.disabled) return;
+    const styleMenu = currentSnapshot?.styleMenu;
+    if (!styleMenu) {
+      UI.postToHost({ type: 'openStyleMenu', rect: UI.elementRectPayload(styleBtn) });
+      return;
+    }
+    popovers.open({
+      kind: 'style',
+      anchorEl: styleBtn,
+      ariaLabel: '选择译文风格',
+      minWidth: 168,
+      maxWidth: 248,
+      buildContent: (menuEl, close) => {
+        UI.populateStylePopover(menuEl, styleMenu, {
+          onSelectStyle: (item) => {
+            close(false);
+            if (!item.active) {
+              UI.postToHost({ type: 'selectStyle', templateId: item.id });
+            }
+          },
+          onManageStyles: () => {
+            close(false);
+            UI.postToHost({ type: 'openSettings', page: 'Prompt' });
+          },
+        });
+      },
+    });
+  }
+
+  function openLanguagePopover(isSource) {
+    const anchorEl = isSource ? srcLangBtn : tgtLangBtn;
+    const options = isSource ? currentSnapshot?.languageMenu?.sources : currentSnapshot?.languageMenu?.targets;
+    if (!Array.isArray(options) || options.length === 0) {
+      UI.postToHost({ type: isSource ? 'openSourceLangMenu' : 'openTargetLangMenu', rect: UI.elementRectPayload(anchorEl) });
+      return;
+    }
+    const currentTag = isSource ? currentSnapshot?.sourceLang?.tag : currentSnapshot?.targetLang?.tag;
+    popovers.open({
+      kind: isSource ? 'sourceLang' : 'targetLang',
+      anchorEl,
+      ariaLabel: isSource ? '选择源语言' : '选择目标语言',
+      minWidth: 136,
+      maxWidth: 190,
+      buildContent: (menuEl, close) => {
+        UI.populateLanguagePopover(menuEl, options, currentTag, {
+          onSelectLanguage: (opt) => {
+            close(false);
+            UI.postToHost({ type: isSource ? 'setSourceLang' : 'setTargetLang', tag: opt.tag });
+          },
+        });
+      },
     });
   }
 
@@ -175,18 +281,28 @@
 
     const f = snap.footer || {};
     const primaryCard = cards[0] || null;
-    const routeBrand = primaryCard?.brandKey || 'openai';
+    const isComparison = Boolean(snap.comparisonActive || snap.routeMenu?.isComparisonActive);
+    const routeBrand = isComparison ? '__compare__' : (primaryCard?.brandKey || 'openai');
     if (routeBtn.dataset.brandKey !== routeBrand) {
       routeBtn.dataset.brandKey = routeBrand;
-      routeBtn.replaceChildren(UI.svgIcon(UI.brandIconId(routeBrand), 13));
+      routeBtn.replaceChildren(
+        isComparison ? UI.svgIcon('ic-compare', 13.5) : UI.svgIcon(UI.brandIconId(routeBrand), 13)
+      );
     }
+    routeBtn.classList.toggle('active', isComparison);
     routeBtn.disabled = Boolean(f.routeBusy);
-    routeBtn.title = f.routeTooltip2 || `当前引擎：${f.routeLabel || '模型'}（点击切换）`;
+    routeBtn.title = f.routeTooltip2 || (isComparison ? '多引擎对比（点击切换）' : `当前引擎：${f.routeLabel || '模型'}（点击切换）`);
 
-    styleBtn.disabled = !f.styleEnabled;
-    styleBtn.title = f.styleTooltip || `译文风格：${f.styleLabel || '准确'}`;
+    const styleVisible = snap.styleMenu ? Boolean(snap.styleMenu.visible) : Boolean(f.styleEnabled);
+    const styleEnabled = snap.styleMenu ? Boolean(snap.styleMenu.enabled) : Boolean(f.styleEnabled);
+    styleBtn.hidden = !styleVisible;
+    styleBtn.disabled = !styleVisible || !styleEnabled;
+    styleBtn.title = snap.styleMenu?.tooltip || f.styleTooltip || `译文风格：${f.styleLabel || '准确'}`;
+    if (!styleVisible && popovers.isOpen('style')) {
+      popovers.close(false);
+    }
 
-    compareQuickBtn.hidden = Boolean(snap.comparisonActive) || !primaryCard?.showCompareButton;
+    compareQuickBtn.hidden = isComparison || !primaryCard?.showCompareButton;
 
     renderCards(snap);
     scheduleLayoutHeight();
@@ -389,7 +505,7 @@
     // Fast path for summary streaming inside an existing summary box
     if (state.summaryBody && card.summary?.visible && state.baseRenderKey === buildCardRenderKey(snap, { ...card, summary: { visible: false } }, displayTranslation)) {
       if (card.summary.text) {
-        if (card.summary.complete) {
+        if (card.summary.complete || !card.summary.running) {
           UI.renderRichContent(state.summaryBody, card.summary.text, true, null);
         } else {
           state.summaryBody.classList.remove('md-prose');
@@ -541,7 +657,10 @@
           }
           mainEl.appendChild(errBox);
         } else {
-          mainEl.appendChild(UI.el('div', 'fp-note-sub', card.explanation));
+          const noteEl = UI.el('div', 'fp-note-sub');
+          UI.renderRichContent(noteEl, card.explanation, true, card.glossaryHits);
+          noteEl.classList.add('fp-note-sub');
+          mainEl.appendChild(noteEl);
         }
       }
 
@@ -753,7 +872,8 @@
 
     const body = UI.el('div', 'fp-summary-body');
     if (summary.text) {
-      UI.renderRichContent(body, summary.text, Boolean(summary.complete), null);
+      UI.renderRichContent(body, summary.text, Boolean(summary.complete) || !summary.running, null);
+      body.classList.add('fp-summary-body');
     } else {
       body.textContent = '正在提炼要点…';
     }
@@ -762,11 +882,23 @@
   }
 
   pinBtn.addEventListener('click', () => UI.postToHost({ type: 'togglePin' }));
-  routeBtn.addEventListener('click', () => UI.postToHost({ type: 'openRouteMenu', rect: UI.elementRectPayload(routeBtn) }));
-  styleBtn.addEventListener('click', () => UI.postToHost({ type: 'openStyleMenu', rect: UI.elementRectPayload(styleBtn) }));
-  srcLangBtn.addEventListener('click', () => UI.postToHost({ type: 'openSourceLangMenu', rect: UI.elementRectPayload(srcLangBtn) }));
+  routeBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    openRoutePopover();
+  });
+  styleBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    openStylePopover();
+  });
+  srcLangBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    openLanguagePopover(true);
+  });
   swapLangBtn.addEventListener('click', () => UI.postToHost({ type: 'swapLang' }));
-  tgtLangBtn.addEventListener('click', () => UI.postToHost({ type: 'openTargetLangMenu', rect: UI.elementRectPayload(tgtLangBtn) }));
+  tgtLangBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    openLanguagePopover(false);
+  });
   compareQuickBtn.addEventListener('click', () => UI.postToHost({ type: 'compareQuick' }));
   openWbBtn.addEventListener('click', () => UI.postToHost({ type: 'openInMain' }));
   settingBtn.addEventListener('click', () => UI.postToHost({ type: 'openSettings', page: null }));
@@ -808,6 +940,11 @@
   document.addEventListener('keydown', (e) => {
     if (UI.isImeComposing(e)) return;
     if (e.key === 'Escape') {
+      if (popovers.isOpen()) {
+        e.preventDefault();
+        popovers.close(true);
+        return;
+      }
       const activeEditable = document.activeElement?.closest?.('.trans-editable') || e.target?.closest?.('.trans-editable');
       if (activeEditable) {
         activeEditable.blur();
@@ -842,9 +979,9 @@
       e.preventDefault();
       if (!e.repeat) {
         if (action === 'model') {
-          UI.postToHost({ type: 'hotkey', action, rect: UI.elementRectPayload(routeBtn) });
+          openRoutePopover();
         } else if (action === 'style') {
-          UI.postToHost({ type: 'hotkey', action, rect: UI.elementRectPayload(styleBtn) });
+          openStylePopover();
         } else if (action === 'translate') {
           UI.postToHost({ type: 'hotkey', action, text: srcTextarea.value });
         } else {
@@ -887,6 +1024,11 @@
         UI.showToast(msg.message);
       } else if (msg.type === 'focusSource') {
         srcTextarea.focus();
+      } else if (msg.type === 'openPopover') {
+        if (msg.kind === 'route') openRoutePopover();
+        else if (msg.kind === 'style') openStylePopover();
+      } else if (msg.type === 'closePopover') {
+        popovers.close(false);
       }
     });
     UI.postToHost({ type: 'ready' });

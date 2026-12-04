@@ -1,6 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
-using PopGlot.Windows.Sections;
+using PopGlot.Windows.Services;
 
 namespace PopGlot.Windows;
 
@@ -15,7 +15,7 @@ public partial class QuickSearchWindow
             return;
         }
         var key = TranslationPanelWindow.ResolveCurrentSingleBrandKey();
-        var visual = ServicesSection.ResolveBrandVisual(key);
+        var visual = BrandVisualCatalog.Resolve(key);
         HeaderEngineIcon.Data = TranslationPanelWindow.ResolveCompactBrandGeometry(key, visual.Icon);
         HeaderEngineButton.ToolTip = $"当前引擎：{RouteSelectorLabel?.Text ?? "模型"}（点击切换）";
     }

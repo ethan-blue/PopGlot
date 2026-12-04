@@ -377,6 +377,13 @@ internal sealed record ShellSettings(
     internal static double NormalizeQuickSearchExpandedHeight(double value) =>
         double.IsFinite(value) ? Math.Clamp(value, 360, 1000) : DefaultQuickSearchExpandedHeight;
 
+    internal static string DisplayProxyUrl(string? raw) =>
+        Uri.TryCreate(raw, UriKind.Absolute, out var uri)
+            ? new UriBuilder(uri) { UserName = "", Password = "" }.Uri.AbsoluteUri
+            : string.Empty;
+
+    internal static string? PreserveProxyCredentials(string? candidate, string? original) =>
+        candidate is not null && Uri.TryCreate(candidate, UriKind.Absolute, out var uri) && uri.UserInfo.Length == 0 && DisplayProxyUrl(original) == uri.AbsoluteUri ? original : candidate;
     internal static string? NormalizeCustomProxyUrl(string? value) =>
         string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
@@ -385,8 +392,25 @@ internal sealed record ShellSettings(
         string? activeId) =>
         FixedRegionResolver.Normalize(regions, activeId);
 
+    internal static readonly FreeEngineProvider[] AutoEligibleFreeProviders =
+    [
+        FreeEngineProvider.Google,
+        FreeEngineProvider.Bing,
+
+        FreeEngineProvider.MyMemory,
+    ];
+
+    internal bool HasAnyAutoFreeRouteEnabled() =>
+        FreeEngineConsent != FreeEngineConsent.Denied &&
+        AutoEligibleFreeProviders.Any(fp => !IsConcreteFreeRouteDisabled(fp));
+
     internal bool IsFreeRouteDisabled(FreeEngineProvider provider) =>
-        provider != FreeEngineProvider.Auto &&
+        provider == FreeEngineProvider.Auto
+            ? AutoEligibleFreeProviders.All(IsConcreteFreeRouteDisabled)
+            : IsConcreteFreeRouteDisabled(provider);
+
+    private bool IsConcreteFreeRouteDisabled(FreeEngineProvider provider) =>
+        provider == FreeEngineProvider.Youdao ||
         DisabledFreeRoutes is { Count: > 0 } list &&
         list.Any(item => string.Equals(item, provider.ToString(), StringComparison.OrdinalIgnoreCase));
 
@@ -938,7 +962,7 @@ internal static class ShellSettingsStore
                     : defaults.QuickSearchHotkey,
                 persisted.FreeEngineProvider is not null &&
                 Enum.TryParse<FreeEngineProvider>(persisted.FreeEngineProvider, ignoreCase: true, out var freeProvider)
-                    ? freeProvider
+                    ? (freeProvider == FreeEngineProvider.Youdao ? FreeEngineProvider.Auto : freeProvider)
                     : FreeEngineProvider.Google,
             // 0.1.25：旧文件没有该字段 → false，默认关闭诊断上传。
             persisted.IssueUploadConsent ?? false,
@@ -1372,6 +1396,8 @@ internal static class ProxyHttpClientFactory
     {
         "dict.youdao.com",
         "fanyi.youdao.com",
+        "transmart.qq.com",
+        "translate.volcengine.com",
         "open.bigmodel.cn",
         "api.deepseek.com",
         "api.siliconflow.cn",

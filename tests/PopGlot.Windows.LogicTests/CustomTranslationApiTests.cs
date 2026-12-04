@@ -6,7 +6,6 @@ using System.Text;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
-using PopGlot.Windows.Sections;
 using PopGlot.Windows.Services;
 
 namespace PopGlot.Windows.LogicTests;
@@ -195,64 +194,5 @@ internal static class CustomTranslationApiTests
         Assert(auth.ResolvedProvider == FreeEngineProvider.Bing && auth.WasAutoSelected, "recipient and Auto provenance must survive across segments");
         Assert(QuickSearchLivePolicy.EvaluateFreeRouteGuards("hello", FreeEngineProvider.Custom, 0).Allowed,
             "custom endpoints must not inherit public provider quotas");
-    }
-
-    public static void ServiceTabsAndApiEditorAreSeparateAndNarrowLayoutWorks()
-    {
-        Program.EnsureApplication();
-        var section = new ServicesSection();
-        var freeList = (ListBox)section.FindName("FreeRoutesList");
-        Assert(freeList.Items.Count == 6 && section.FindName("CustomApiSidebarContainer") is Border,
-            "unified sidebar must show all 6 free routes alongside custom JSON API");
-        typeof(ServicesSection).GetMethod("ShowCustomApiInspector", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
-            .Invoke(section, null);
-        section.Measure(new System.Windows.Size(760, 620)); section.Arrange(new Rect(0, 0, 760, 620)); section.UpdateLayout();
-        var customPanel = (FrameworkElement)section.FindName("CustomApiInspectorPanel");
-        Assert(customPanel.Visibility == Visibility.Visible, "selecting custom API in sidebar must open its right inspector");
-        var editor = (CustomTranslationApiEditor)section.FindName("CustomApiEditor");
-        Assert(editor.FindName("TestButton") is Button && editor.FindName("TemplateInput") is TextBox,
-            "custom page needs real editable template and test action");
-        Assert(section.FindName("AdvancedExpander") is Expander && section.FindName("ConfigFormPanel") is Panel,
-            "single-page AI inspector must keep core connection/models visible and advanced parameters collapsible");
-
-        // Verify CustomTranslationApiEditor honors live AllowLanEndpoints during Save and supports multiple custom API entries.
-        var oldLive = OutboundPolicy.LiveSettingsLoader;
-        var origStore = CustomTranslationApi.LoadStore();
-        try
-        {
-            OutboundPolicy.LiveSettingsLoader = () => CoreBridge.GetSettings() with { AllowLanEndpoints = true };
-            ((Button)section.FindName("AddCustomApiButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            ((TextBox)editor.FindName("NameInput")).Text = "LAN Editor Fixture";
-            ((TextBox)editor.FindName("EndpointInput")).Text = "http://192.168.10.25:8080/translate";
-            var saveBtn = section.FindName("CustomApiEditor") is CustomTranslationApiEditor ed
-                ? typeof(CustomTranslationApiEditor).GetMethod("Save", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
-                : null;
-            Assert(saveBtn is not null, "CustomTranslationApiEditor.Save exists");
-            saveBtn!.Invoke(editor, [false]);
-            var savedFirst = CustomTranslationApi.LoadAll().FirstOrDefault(x => x.Endpoint == "http://192.168.10.25:8080/translate");
-            Assert(savedFirst is not null, "CustomTranslationApiEditor must allow authorized LAN endpoints during save");
-
-            ((Button)section.FindName("AddCustomApiButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            ((TextBox)editor.FindName("NameInput")).Text = "Second DeepL Fixture";
-            ((TextBox)editor.FindName("EndpointInput")).Text = "https://api-free.deepl.com/v2/translate";
-            saveBtn.Invoke(editor, [false]);
-            var listBox = (ListBox)section.FindName("CustomApisListBox");
-            Assert(CustomTranslationApi.LoadAll().Any(x => x.Endpoint == "http://192.168.10.25:8080/translate") &&
-                   CustomTranslationApi.LoadAll().Any(x => x.Endpoint == "https://api-free.deepl.com/v2/translate") &&
-                   listBox.Items.Count >= 2,
-                "adding multiple custom translation APIs must preserve earlier entries and list all of them in sidebar");
-        }
-        finally
-        {
-            foreach (var item in CustomTranslationApi.LoadAll().Where(x => origStore.Items.All(o => o.Id != x.Id)).ToList())
-            {
-                try { CustomTranslationApi.DeleteEntry(item.Id); } catch { }
-            }
-            foreach (var item in origStore.Items)
-            {
-                try { CustomTranslationApi.SaveEntry(item, setActive: item.Id == origStore.ActiveId); } catch { }
-            }
-            OutboundPolicy.LiveSettingsLoader = oldLive;
-        }
     }
 }

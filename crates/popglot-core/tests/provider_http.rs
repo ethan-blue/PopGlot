@@ -1918,3 +1918,457 @@ async fn empty_api_key_on_local_runtime_omits_auth_headers() {
         "empty key must not emit blank Authorization header: {headers}"
     );
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn full_loopback_four_protocols_draft_save_reopen_test_translate_and_summary() {
+    use popglot_core::{AppCore, assess_generation_policy};
+    use popglot_domain::{GenerationCapabilityMode, ReasoningLevel};
+
+    struct Case<'a> {
+        kind: ProviderType,
+        model: &'a str,
+        level: ReasoningLevel,
+        cap_mode: GenerationCapabilityMode,
+        compat_model: &'a str,
+        output_tokens: u32,
+        json_resp: String,
+        sse_resp: &'a str,
+        expected_path_sub: &'a str,
+    }
+
+    let dir = std::env::temp_dir().join(format!(
+        "popglot-http-loop-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    std::fs::create_dir_all(&dir).expect("isolated core dir");
+
+    // 1. Legacy JSON without capability_mode/compatible_model_id loads cleanly.
+    let legacy_json = serde_json::json!({
+        "schema_version": 3,
+        "provider_type": "OpenAiCompatible",
+        "api_base_url": "https://api.example.com/v1",
+        "text_endpoint": "/chat/completions",
+        "vision_endpoint": "/chat/completions",
+        "text_model": "gpt-4o",
+        "vision_model": "",
+        "extra_headers": {},
+        "anthropic_version": "2023-06-01",
+        "supports_text": true,
+        "supports_vision": false,
+        "network_enabled": true,
+        "mode": "Auto",
+        "allow_image_upload_in_auto": false,
+        "safe_dev_mode": false,
+        "allow_insecure_tls": false,
+        "api_key_configured": true,
+        "source_language": "auto",
+        "target_language": "zh-CN",
+        "include_explanation": true,
+        "protect_code_tokens": true,
+        "reasoning_level": "high"
+    });
+    let legacy: ProviderSettings = serde_json::from_value(legacy_json).expect("legacy parse");
+    let legacy_assess = assess_generation_policy(&legacy, false);
+    assert!(!legacy_assess.is_valid);
+    assert!(legacy_assess.conflict_reason.is_some());
+
+    // 2. Four protocols matrix: draft -> save -> reopen -> test_connection -> translate & summarize.
+    let chat_sse = "data: {\"choices\":[{\"delta\":{\"content\":\"**Closed loop** 译文\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+    let resp_sse = "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"**Closed loop** 译文\"}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n";
+    let ant_sse = "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"**Closed loop** 译文\"}}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+    let gem_sse = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"**Closed loop** 译文\"}]},\"finishReason\":\"STOP\"}]}\n\n";
+
+    let chat_json = serde_json::json!({
+        "choices": [{
+            "message": { "content": r#"{"translated_text":"连接测试","transcription":"","explanation":"","protected_terms":[],"warnings":[]}"# },
+            "finish_reason": "stop"
+        }]
+    }).to_string();
+    let resp_json = serde_json::json!({
+        "status": "completed",
+        "output_text": r#"{"translated_text":"连接测试","transcription":"","explanation":"","protected_terms":[],"warnings":[]}"#
+    }).to_string();
+    let ant_json = serde_json::json!({
+        "stop_reason": "end_turn",
+        "content": [{ "type": "text", "text": r#"{"translated_text":"连接测试","transcription":"","explanation":"","protected_terms":[],"warnings":[]}"# }]
+    }).to_string();
+    let gem_json = serde_json::json!({
+        "candidates": [{
+            "finishReason": "STOP",
+            "content": { "parts": [{ "text": r#"{"translated_text":"连接测试","transcription":"","explanation":"","protected_terms":[],"warnings":[]}"# }] }
+        }]
+    }).to_string();
+
+    let server_chat = SseServer::start(vec![
+        (chat_json.clone().into_bytes(), Duration::ZERO),
+        (chat_sse.as_bytes().to_vec(), Duration::ZERO),
+        (chat_sse.as_bytes().to_vec(), Duration::ZERO),
+    ]);
+    // Use individual MockServer/SseServer per protocol for crisp request capture.
+    drop(server_chat);
+
+    let cases = [
+        Case {
+            kind: ProviderType::OpenAiCompatible,
+            model: "glm-4.7",
+            level: ReasoningLevel::High,
+            cap_mode: GenerationCapabilityMode::FollowModel,
+            compat_model: "",
+            output_tokens: 0,
+            json_resp: chat_json.clone(),
+            sse_resp: chat_sse,
+            expected_path_sub: "/chat/completions",
+        },
+        Case {
+            kind: ProviderType::OpenAiResponses,
+            model: "openai/gpt-5",
+            level: ReasoningLevel::Low,
+            cap_mode: GenerationCapabilityMode::FollowModel,
+            compat_model: "",
+            output_tokens: 0,
+            json_resp: resp_json.clone(),
+            sse_resp: resp_sse,
+            expected_path_sub: "/responses",
+        },
+        Case {
+            kind: ProviderType::AnthropicMessages,
+            model: "relay-claude-alias",
+            level: ReasoningLevel::High,
+            cap_mode: GenerationCapabilityMode::FollowModel,
+            compat_model: "claude-3-7-sonnet",
+            output_tokens: 12_000,
+            json_resp: ant_json.clone(),
+            sse_resp: ant_sse,
+            expected_path_sub: "/v1/messages",
+        },
+        Case {
+            kind: ProviderType::GeminiGenerateContent,
+            model: "gemini-3-pro",
+            level: ReasoningLevel::High,
+            cap_mode: GenerationCapabilityMode::FollowModel,
+            compat_model: "",
+            output_tokens: 0,
+            json_resp: gem_json.clone(),
+            sse_resp: gem_sse,
+            expected_path_sub: "/v1beta/models/gemini-3-pro:",
+        },
+    ];
+
+    for (idx, c) in cases.iter().enumerate() {
+        let non_stream = MockServer::start(vec![MockResponse::ok(c.json_resp.clone())]);
+        let draft = ProviderSettings {
+            provider_type: c.kind,
+            api_base_url: non_stream.base_url.clone(),
+            text_endpoint: c.kind.default_endpoint().to_owned(),
+            vision_endpoint: c.kind.default_endpoint().to_owned(),
+            text_model: c.model.to_owned(),
+            reasoning_level: c.level,
+            output_tokens: c.output_tokens,
+            capability_mode: c.cap_mode,
+            compatible_model_id: c.compat_model.to_owned(),
+            network_enabled: true,
+            supports_text: true,
+            ..ProviderSettings::default()
+        };
+
+        let assess = assess_generation_policy(&draft, false);
+        assert!(
+            assess.is_valid,
+            "case {idx} invalid: {:?}",
+            assess.conflict_reason
+        );
+
+        let draft_resp = AppCore::test_connection_draft(
+            &draft,
+            "test-secret-key",
+            None,
+            &CancellationToken::new(),
+        )
+        .await
+        .expect("draft test ok");
+        assert!(draft_resp.diagnostics.upstream_confirmed);
+        assert!(draft_resp.diagnostics.has_response_body);
+        assert_eq!(draft_resp.diagnostics.model_id, c.model);
+
+        let stream_tr_srv =
+            SseServer::start(vec![(c.sse_resp.as_bytes().to_vec(), Duration::ZERO)]);
+        let stream_sum_srv =
+            SseServer::start(vec![(c.sse_resp.as_bytes().to_vec(), Duration::ZERO)]);
+        let persisted = ProviderSettings {
+            api_base_url: stream_tr_srv.base_url.clone(),
+            ..draft.clone()
+        };
+        let sub_dir = dir.join(format!("core-{idx}"));
+        let mut core = AppCore::open(&sub_dir).expect("open core");
+        core.save_settings(persisted).expect("save settings");
+        let reopened = AppCore::open(&sub_dir).expect("reopen core");
+        assert_eq!(reopened.settings().compatible_model_id, c.compat_model);
+        assert_eq!(reopened.settings().output_tokens, c.output_tokens);
+
+        let trans = AppCore::execute_translate_text_stream_snapshot_with_preference(
+            reopened.settings(),
+            reopened.provider_client(),
+            "test-secret-key",
+            "Closed loop",
+            &LanguagePair::new("en", "zh-CN"),
+            &format!("loop-tr-{idx}"),
+            None,
+            None,
+            None,
+            &CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .expect("translate ok");
+        assert!(!trans.result.is_partial);
+        assert!(trans.diagnostics.upstream_confirmed);
+        assert!(trans.diagnostics.has_response_body);
+
+        let summary_settings = ProviderSettings {
+            api_base_url: stream_sum_srv.base_url.clone(),
+            ..reopened.settings().clone()
+        };
+        let summary = AppCore::execute_text_task_stream_snapshot(
+            &summary_settings,
+            reopened.provider_client(),
+            "test-secret-key",
+            "Closed loop",
+            &LanguagePair::new("en", "zh-CN"),
+            &format!("loop-sum-{idx}"),
+            popglot_core::TextTask::Summarize,
+            None,
+            None,
+            None,
+            &CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .expect("summary ok");
+        assert!(!summary.result.is_partial);
+        assert!(summary.diagnostics.upstream_confirmed);
+
+        let mut raw_reqs = stream_tr_srv.requests();
+        raw_reqs.extend(stream_sum_srv.requests());
+        assert_eq!(raw_reqs.len(), 2);
+        for req in raw_reqs {
+            let first_line = req.lines().next().unwrap_or("");
+            assert!(first_line.contains(c.expected_path_sub), "{first_line}");
+            let body: Value = serde_json::from_str(req.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+            if c.kind != ProviderType::GeminiGenerateContent {
+                assert_eq!(
+                    body["model"], c.model,
+                    "raw upstream model ID must remain untouched"
+                );
+            }
+            match c.kind {
+                ProviderType::OpenAiCompatible => assert_eq!(body["thinking"]["type"], "enabled"),
+                ProviderType::OpenAiResponses => assert_eq!(body["reasoning"]["effort"], "low"),
+                ProviderType::AnthropicMessages => {
+                    assert_eq!(body["thinking"]["budget_tokens"], 8192);
+                    assert_eq!(body["max_tokens"], 12_000);
+                }
+                ProviderType::GeminiGenerateContent => {
+                    assert_eq!(
+                        body["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+                        "high"
+                    );
+                }
+            }
+        }
+    }
+
+    // 3. Unknown alias omits thinking on Auto and fails cleanly on High without override.
+    let unknown_srv = SseServer::start(vec![(chat_sse.as_bytes().to_vec(), Duration::ZERO)]);
+    let unknown_auto = ProviderSettings {
+        api_base_url: unknown_srv.base_url.clone(),
+        text_model: "relay/unknown-custom-v9".to_owned(),
+        reasoning_level: ReasoningLevel::Auto,
+        network_enabled: true,
+        supports_text: true,
+        ..ProviderSettings::default()
+    };
+    let ok = client()
+        .execute_stream(
+            provider_for(ProviderType::OpenAiCompatible).as_ref(),
+            &unknown_auto,
+            "k",
+            "unk-auto",
+            &TranslationRequest::text("Closed loop", LanguagePair::new("en", "zh-CN")),
+            Some("PGMETA_four_0123"),
+            &CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .expect("unknown alias Auto succeeds");
+    assert_eq!(
+        ok.diagnostics.effective_reasoning.as_deref(),
+        Some("omitted/follow-service")
+    );
+    let req_body: Value =
+        serde_json::from_str(unknown_srv.requests()[0].split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert!(req_body.get("reasoning_effort").is_none());
+    assert!(req_body.get("thinking").is_none());
+
+    let unknown_high = ProviderSettings {
+        reasoning_level: ReasoningLevel::High,
+        ..unknown_auto
+    };
+    let err = client()
+        .execute_stream(
+            provider_for(ProviderType::OpenAiCompatible).as_ref(),
+            &unknown_high,
+            "k",
+            "unk-high",
+            &TranslationRequest::text("Closed loop", LanguagePair::new("en", "zh-CN")),
+            Some("PGMETA_four_0123"),
+            &CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .expect_err("unknown alias High rejects without override");
+    assert_eq!(err.kind, ProviderErrorKind::Configuration);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn closed_loop_matrix_reasoning_states_empty_truncated_and_latency() {
+    use popglot_domain::ReasoningLevel;
+    // Tests fixed text "Closed loop" across auto/low/high, normal/empty/truncated, and retry latency.
+    for (level, expected_effort) in [
+        (ReasoningLevel::Auto, None),
+        (ReasoningLevel::Low, Some("low")),
+        (ReasoningLevel::High, Some("high")),
+    ] {
+        let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"**Closed loop**\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+        let server = SseServer::start(vec![(sse.as_bytes().to_vec(), Duration::from_millis(25))]);
+        let settings = ProviderSettings {
+            provider_type: ProviderType::OpenAiCompatible,
+            api_base_url: server.base_url.clone(),
+            text_model: "gpt-5".to_owned(),
+            reasoning_level: level,
+            network_enabled: true,
+            supports_text: true,
+            ..ProviderSettings::default()
+        };
+        let resp = client()
+            .execute_stream(
+                provider_for(ProviderType::OpenAiCompatible).as_ref(),
+                &settings,
+                "k",
+                "cl-level",
+                &TranslationRequest::text("Closed loop", LanguagePair::new("en", "zh-CN")),
+                Some("PGMETA_closed_loop_012345"),
+                &CancellationToken::new(),
+                |_| {},
+            )
+            .await
+            .expect("closed loop completes");
+        assert!(!resp.result.is_partial);
+        assert!(resp.diagnostics.has_response_body);
+        assert!(resp.diagnostics.upstream_confirmed);
+        assert!(resp.diagnostics.first_wire_event_ms.is_some());
+        assert!(resp.diagnostics.first_delta_ms.is_some());
+        let body: Value =
+            serde_json::from_str(server.requests()[0].split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        assert_eq!(
+            body.get("reasoning_effort").and_then(Value::as_str),
+            expected_effort
+        );
+    }
+
+    // Truncated length
+    let trunc_sse = "data: {\"choices\":[{\"delta\":{\"content\":\"**Closed\"},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n";
+    let trunc_srv = SseServer::start(vec![(trunc_sse.as_bytes().to_vec(), Duration::ZERO)]);
+    let trunc_resp = client()
+        .execute_stream(
+            provider_for(ProviderType::OpenAiCompatible).as_ref(),
+            &sse_settings(ProviderType::OpenAiCompatible, &trunc_srv),
+            "k",
+            "cl-trunc",
+            &TranslationRequest::text("Closed loop", LanguagePair::new("en", "zh-CN")),
+            Some("PGMETA_closed_loop_trunc_012345"),
+            &CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .expect("truncated returns partial");
+    assert!(trunc_resp.result.is_partial);
+    assert_eq!(
+        trunc_resp.diagnostics.finish_reason.as_deref(),
+        Some("length")
+    );
+    assert!(!trunc_resp.diagnostics.upstream_confirmed);
+
+    // Empty 200 SSE response (no delta, no completion)
+    let empty_srv = SseServer::start(vec![(b"data: [DONE]\n\n".to_vec(), Duration::ZERO)]);
+    let empty_resp = client()
+        .execute_stream(
+            provider_for(ProviderType::OpenAiCompatible).as_ref(),
+            &sse_settings(ProviderType::OpenAiCompatible, &empty_srv),
+            "k",
+            "cl-empty",
+            &TranslationRequest::text("Closed loop", LanguagePair::new("en", "zh-CN")),
+            Some("PGMETA_closed_loop_empty_012345"),
+            &CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .expect("empty yields non-body result");
+    assert_eq!(empty_resp.result.translated_text, "");
+    assert!(!empty_resp.diagnostics.has_response_body);
+
+    // Retry + latency diagnostics
+    let ok_json = serde_json::json!({
+        "choices": [{
+            "message": { "content": r#"{"translated_text":"Closed loop","transcription":"","explanation":"","protected_terms":[],"warnings":[]}"# },
+            "finish_reason": "stop"
+        }]
+    }).to_string();
+    let retry_srv = MockServer::start(vec![
+        MockResponse {
+            status: 503,
+            body: r#"{"error":{"message":"busy"}}"#.to_owned(),
+            delay: Duration::ZERO,
+        },
+        MockResponse::ok(ok_json),
+    ]);
+    let retry_client = ProviderClient::new(TransportLimits {
+        connect_timeout: Duration::from_secs(1),
+        total_timeout: Duration::from_secs(3),
+        stream_idle_timeout: Duration::from_secs(2),
+        stream_total_timeout: Duration::from_secs(5),
+        max_response_bytes: 64 * 1024,
+        max_retries: 1,
+        retry_delay: Duration::from_millis(25),
+        accept_invalid_certs: false,
+    })
+    .expect("retry client");
+    let retry_resp = retry_client
+        .execute(
+            provider_for(ProviderType::OpenAiCompatible).as_ref(),
+            &ProviderSettings {
+                api_base_url: retry_srv.base_url.clone(),
+                text_model: "gpt-4o".to_owned(),
+                network_enabled: true,
+                supports_text: true,
+                ..ProviderSettings::default()
+            },
+            "k",
+            "cl-retry",
+            &TranslationRequest::text("Closed loop", LanguagePair::new("en", "zh-CN")),
+            &CancellationToken::new(),
+        )
+        .await
+        .expect("retry succeeds");
+    assert_eq!(retry_resp.diagnostics.attempts, 2);
+    assert!(retry_resp.diagnostics.retry_delay_ms >= 15);
+    assert_eq!(
+        retry_resp.diagnostics.finish_reason.as_deref(),
+        Some("stop")
+    );
+    assert!(retry_resp.diagnostics.upstream_confirmed);
+}

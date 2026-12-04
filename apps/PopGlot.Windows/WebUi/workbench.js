@@ -9,7 +9,7 @@
     'openai', 'claude', 'deepseek', 'gemini', 'qwen', 'kimi', 'doubao',
     'deepl', 'bing', 'ollama', 'mistral', 'grok', 'caiyun', 'google',
     'zhipu', 'siliconflow', 'groq', 'openrouter', 'lm-studio', 'litellm',
-    'codex', 'omp', 'youdao', 'mymemory', 'yandex', 'auto', 'custom',
+    'codex', 'omp', 'youdao', 'mymemory', 'yandex', 'tencent', 'volcengine', 'auto', 'custom',
   ]);
 
   const SHORT_LANG_LABELS = {
@@ -617,6 +617,25 @@
     return frag;
   }
 
+  function getSurfaceGlossaryHits(sourceText) {
+    const compiled = getCompiledGlossaryHighlight(sourceText);
+    if (!compiled) return null;
+    const hits = [];
+    for (const entry of compiled.targetMap.values()) {
+      hits.push({ source: entry.sourceTerm, target: entry.targetTerm });
+    }
+    return hits;
+  }
+
+  function renderSurfaceText(container, text, isMarkdown, sourceText) {
+    const surface = window.PopGlotTextSurfaces;
+    if (surface?.renderRichContent) {
+      surface.renderRichContent(container, text, Boolean(isMarkdown), getSurfaceGlossaryHits(sourceText));
+      return;
+    }
+    container.replaceChildren(buildHighlightedFragment(text, sourceText));
+  }
+
   /* ==================== THEME, WINDOW CHROME & NAVIGATION ==================== */
   function setTheme(theme, highContrast = false) {
     state.theme = theme === 'light' ? 'light' : 'dark';
@@ -818,23 +837,56 @@
     const pending = state.pending;
 
     if (pendingStreamLanes.size > 0) {
-      for (const [lane, msg] of pendingStreamLanes.entries()) {
+      for (const [lane, queue] of pendingStreamLanes.entries()) {
         if (!pending || pending.stale) continue;
-        if (typeof msg.RequestId === 'number' && msg.RequestId !== pending.requestId) continue;
-        if (state.cancelledRequestIds.has(msg.RequestId)) continue;
-        state.results[lane] = { ...msg.Result, Running: Boolean(msg.Running) };
-        lanesToRender.add(lane);
+        const messages = Array.isArray(queue) ? queue : [queue];
+        for (const msg of messages) {
+          if (typeof msg.RequestId === 'number' && msg.RequestId !== pending.requestId) continue;
+          if (state.cancelledRequestIds.has(msg.RequestId)) continue;
+          if (msg.IsSnapshot || msg.Result) {
+            state.results[lane] = { ...msg.Result, Running: Boolean(msg.Running) };
+            lanesToRender.add(lane);
+          } else if (typeof msg.Delta === 'string') {
+            let cur = state.results[lane];
+            if (!cur && msg.Meta) {
+              cur = { ...msg.Meta, Text: '', Error: null, Standby: false, Running: true };
+              state.results[lane] = cur;
+            }
+            const curText = cur?.Text || '';
+            if (cur && curText.length === msg.Offset) {
+              cur.Text = curText + msg.Delta;
+              cur.Running = Boolean(msg.Running);
+              lanesToRender.add(lane);
+            } else {
+              host?.postMessage({ type: 'resyncStream', lane, requestId: pending.requestId });
+              break;
+            }
+          }
+        }
       }
       pendingStreamLanes.clear();
     }
 
     if (pendingSummaryDeltas.size > 0) {
-      for (const [targetKey, msg] of pendingSummaryDeltas.entries()) {
+      for (const [targetKey, queue] of pendingSummaryDeltas.entries()) {
         const entry = state.summaries[targetKey];
-        if (!entry || entry.requestId !== msg.requestId) continue;
-        entry.text = msg.text || '';
-        const laneMatch = /^lane:(\d+)$/.exec(targetKey);
-        if (laneMatch) lanesToRender.add(Number(laneMatch[1]));
+        const messages = Array.isArray(queue) ? queue : [queue];
+        for (const msg of messages) {
+          if (!entry || entry.requestId !== msg.requestId) continue;
+          if (msg.isSnapshot || (typeof msg.text === 'string' && msg.delta === undefined)) {
+            entry.text = msg.text || '';
+          } else if (typeof msg.delta === 'string') {
+            const curText = entry.text || '';
+            if (curText.length === msg.offset) {
+              entry.text = curText + msg.delta;
+            } else {
+              host?.postMessage({ type: 'resyncSummary', targetKey, requestId: entry.requestId });
+              break;
+            }
+          }
+          const laneMatch = /^lane:(\d+)$/.exec(targetKey);
+          if (laneMatch) lanesToRender.add(Number(laneMatch[1]));
+        }
       }
       pendingSummaryDeltas.clear();
     }
@@ -855,9 +907,24 @@
     }
   }
 
+  function cancelActiveSummaries() {
+    for (const [targetKey, entry] of Object.entries(state.summaries)) {
+      if (!entry || !entry.loading || typeof entry.requestId !== 'number') continue;
+      host?.postMessage({
+        type: 'cancelSummary',
+        targetKey,
+        requestId: entry.requestId,
+      });
+      pendingSummaryDeltas.delete(targetKey);
+    }
+  }
+
   function cancelActiveTranslation(reason = 'stop') {
     clearPendingStreamUpdates();
     if (reason !== 'engine-change') state.translateAfterEngineCommit = false;
+    if (reason === 'stop' || reason === 'edit' || reason === 'clear') {
+      cancelActiveSummaries();
+    }
     const pending = state.pending;
     if (pending && !pending.stale) {
       pending.stale = true;
@@ -868,13 +935,21 @@
         requestId: pending.requestId,
         lane: pending.lane,
         clear: reason === 'clear',
+        cancelSummaries: reason === 'edit' || reason === 'clear' || reason === 'stop',
       });
     } else if (reason === 'clear') {
-      host?.postMessage({ type: 'cancelTranslation', clear: true });
+      host?.postMessage({ type: 'cancelTranslation', clear: true, cancelSummaries: true });
     }
 
     if (reason === 'stop') {
       state.isSubmitted = false;
+      for (const entry of Object.values(state.summaries)) {
+        if (entry && entry.loading) {
+          entry.loading = false;
+          entry.isPartial = Boolean(entry.text);
+          entry.error = entry.error || '已取消';
+        }
+      }
       if (Array.isArray(state.results) && state.results.length > 0) {
         state.results = state.results.map((r) => {
           if (!r || !r.Running) return r;
@@ -917,6 +992,7 @@
 
   function invalidateResults() {
     clearPendingStreamUpdates();
+    cancelActiveSummaries();
     if (state.pending) {
       state.pending.stale = true;
       state.cancelledRequestIds.add(state.pending.requestId);
@@ -1797,27 +1873,33 @@
       ? 'trans-hero trans-text lane-text'
       : 'trans-hero lane-text';
 
-    textBox.replaceChildren();
     if (running) {
       if (res?.Text) {
-        textBox.appendChild(buildHighlightedFragment(res.Text, state.wbSource));
-      } else {
-        textBox.appendChild(el('span', 'lane-placeholder', '翻译中…'));
+        if (textBox.firstElementChild?.classList.contains('lane-placeholder')) {
+          textBox.replaceChildren();
+        }
+        window.PopGlotTextSurfaces.updateStreamTextIncremental(textBox, res.Text);
+      } else if (!textBox.firstElementChild?.classList.contains('lane-placeholder') || textBox.childNodes.length !== 1) {
+        textBox.replaceChildren(el('span', 'lane-placeholder', '翻译中…'));
       }
-    } else if (isStandby) {
-      textBox.appendChild(el('span', 'lane-placeholder', '点击右侧 ▶ 翻译'));
-    } else if (hasText) {
-      textBox.appendChild(buildHighlightedFragment(res.Text, state.wbSource));
-      if (hasError) {
-        const partialNote = el('div', 'inline-note is-error', res.Error);
-        partialNote.style.marginTop = '6px';
-        textBox.appendChild(partialNote);
-      }
-    } else if (hasError) {
-      textBox.appendChild(el('div', 'inline-note is-error', res.Error));
     } else {
-      const translateHint = (formatHotkeySpec(state.hotkeys?.translate) || 'Ctrl+Enter').replace('Enter', '↵');
-      textBox.appendChild(el('span', 'lane-placeholder', state.wbSource.trim() ? `按 ${translateHint} 翻译` : '译文显示在此处'));
+      textBox.replaceChildren();
+      if (isStandby) {
+        textBox.appendChild(el('span', 'lane-placeholder', '点击右侧 ▶ 翻译'));
+      } else if (hasText) {
+        const renderMd = Boolean(res?.IsMarkdown) || (!res?.IsPartial && !hasError);
+        renderSurfaceText(textBox, res.Text, renderMd, state.wbSource);
+        if (hasError) {
+          const partialNote = el('div', 'inline-note is-error', res.Error);
+          partialNote.style.marginTop = '6px';
+          textBox.appendChild(partialNote);
+        }
+      } else if (hasError) {
+        textBox.appendChild(el('div', 'inline-note is-error', res.Error));
+      } else {
+        const translateHint = (formatHotkeySpec(state.hotkeys?.translate) || 'Ctrl+Enter').replace('Enter', '↵');
+        textBox.appendChild(el('span', 'lane-placeholder', state.wbSource.trim() ? `按 ${translateHint} 翻译` : '译文显示在此处'));
+      }
     }
 
     const sumKey = `lane:${index}`;
@@ -1855,21 +1937,49 @@
     const noteBox = card.querySelector('.lane-note');
     if (summaryState?.open && hasText) {
       noteBox.hidden = false;
-      noteBox.className = summaryState.error ? 'inline-note is-error lane-note' : 'inline-note lane-note';
-      if (summaryState.error) {
+      const isPartialSummary = Boolean(summaryState.isPartial && summaryState.text);
+      noteBox.className = summaryState.error
+        ? (isPartialSummary ? 'inline-note is-warning lane-note' : 'inline-note is-error lane-note')
+        : 'inline-note lane-note';
+      if (summaryState.text) {
+        if (summaryState.loading && !summaryState.error && !summaryState.isMarkdown) {
+          let streamBody = noteBox.firstElementChild;
+          if (!streamBody || !streamBody.classList.contains('summary-stream-body') || noteBox.childElementCount !== 1) {
+            noteBox.replaceChildren();
+            streamBody = el('div', 'summary-stream-body');
+            noteBox.appendChild(streamBody);
+          }
+          window.PopGlotTextSurfaces.updateStreamTextIncremental(streamBody, summaryState.text);
+        } else {
+          noteBox.replaceChildren();
+          const summaryBody = el('div');
+          const renderMd = Boolean(summaryState.isMarkdown) || !summaryState.loading;
+          renderSurfaceText(summaryBody, summaryState.text, renderMd, state.wbSource);
+          noteBox.appendChild(summaryBody);
+          if (summaryState.notes && !summaryState.error) {
+            const notesEl = el('div', 'inline-note-meta');
+            renderSurfaceText(notesEl, summaryState.notes, true, state.wbSource);
+            noteBox.appendChild(notesEl);
+          }
+          if (summaryState.error) {
+            noteBox.appendChild(el('div', isPartialSummary ? 'inline-note-meta is-warning' : 'inline-note-meta is-error', summaryState.error));
+          }
+        }
+      } else if (summaryState.error) {
+        noteBox.replaceChildren();
         noteBox.textContent = summaryState.error;
-      } else if (summaryState.text) {
-        noteBox.textContent = summaryState.notes
-          ? `${summaryState.text}\n${summaryState.notes}`
-          : summaryState.text;
       } else if (summaryState.loading) {
+        noteBox.replaceChildren();
         noteBox.textContent = '正在提炼要点…';
       }
     } else if (!running && !isStandby && res?.Explanation) {
+      noteBox.replaceChildren();
       noteBox.hidden = false;
       noteBox.className = 'inline-note lane-note';
-      noteBox.textContent = res.Explanation;
+      renderSurfaceText(noteBox, res.Explanation, true, state.wbSource);
+      noteBox.classList.add('inline-note', 'lane-note');
     } else {
+      noteBox.replaceChildren();
       noteBox.hidden = true;
     }
   }
@@ -2029,7 +2139,13 @@
       if (!pending || pending.stale) return;
       if (typeof data.RequestId === 'number' && data.RequestId !== pending.requestId) return;
       if (typeof data.RequestId === 'number' && state.cancelledRequestIds.has(data.RequestId)) return;
-      pendingStreamLanes.set(data.Lane, data);
+      if (data.IsSnapshot || data.Result) {
+        pendingStreamLanes.set(data.Lane, [data]);
+      } else {
+        const queue = pendingStreamLanes.get(data.Lane) || [];
+        queue.push(data);
+        pendingStreamLanes.set(data.Lane, queue);
+      }
       scheduleStreamFlush();
       return;
     }
@@ -2280,7 +2396,14 @@
       case 'summaryDelta': {
         const match = resolveSummaryTarget(data.targetKey, data.requestId);
         if (!match) return;
-        pendingSummaryDeltas.set(match.targetKey, { ...data, targetKey: match.targetKey });
+        const item = { ...data, targetKey: match.targetKey };
+        if (item.isSnapshot || (typeof item.text === 'string' && item.delta === undefined)) {
+          pendingSummaryDeltas.set(match.targetKey, [item]);
+        } else {
+          const queue = pendingSummaryDeltas.get(match.targetKey) || [];
+          queue.push(item);
+          pendingSummaryDeltas.set(match.targetKey, queue);
+        }
         scheduleStreamFlush();
         break;
       }
@@ -2291,8 +2414,13 @@
         pendingSummaryDeltas.delete(match.targetKey);
         const entry = match.entry;
         entry.loading = false;
-        entry.text = data.text || '';
+        const preservedText = (typeof data.text === 'string' && data.text.length > 0)
+          ? data.text
+          : (data.error && entry.text ? entry.text : '');
+        entry.text = preservedText;
         entry.notes = data.notes || '';
+        entry.isPartial = Boolean(data.isPartial) || Boolean(data.error && preservedText);
+        entry.isMarkdown = data.isMarkdown !== undefined ? Boolean(data.isMarkdown) : Boolean(preservedText);
         entry.error = data.error || null;
         const laneMatch = /^lane:(\d+)$/.exec(match.targetKey);
         updateResults(laneMatch ? Number(laneMatch[1]) : undefined);

@@ -54,6 +54,10 @@ internal sealed class CodexAppServerBackend : ICliBackend
     private static async Task<JsonElement> RequestAsync(JsonLineTransport transport, string method, object parameters, CancellationToken ct)
         => CliWire.Result(await transport.SendAsync(id => JsonSerializer.Serialize(new { id, method, @params = parameters }), line => CliWire.ResponseId(line), ct).ConfigureAwait(false));
 
+    private readonly Dictionary<string, IReadOnlyList<string>> _supportedEffortsByModel = new(StringComparer.OrdinalIgnoreCase);
+    private CliBackendRunDiagnostics? _lastDiagnostics;
+    public CliBackendRunDiagnostics? LastRunDiagnostics => _lastDiagnostics;
+
     public async Task<CliAccountStatus> CheckAccountAsync(CancellationToken ct)
     {
         var transport = await ConnectAsync(ct).ConfigureAwait(false);
@@ -69,6 +73,8 @@ internal sealed class CodexAppServerBackend : ICliBackend
     {
         var transport = await ConnectAsync(ct).ConfigureAwait(false);
         var models = new List<CliModel>();
+        var listEntries = new List<ManagedModelCapability>();
+        var collected = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
         string? cursor = null;
         do
         {
@@ -77,19 +83,110 @@ internal sealed class CodexAppServerBackend : ICliBackend
             {
                 if (model.TryGetProperty("hidden", out var hidden) && hidden.GetBoolean()) continue;
                 var id = model.GetProperty("model").GetString()!;
-                models.Add(new(id, model.TryGetProperty("displayName", out var name) ? name.GetString() ?? id : id,
-                    IsDefault: model.TryGetProperty("isDefault", out var defaultValue) && defaultValue.GetBoolean()));
+                var supported = ParseSupportedEfforts(model);
+                if (supported is not null)
+                {
+                    collected[id] = supported;
+                }
+                var defaultEffort = model.TryGetProperty("defaultReasoningEffort", out var defEl) && defEl.ValueKind == JsonValueKind.String
+                    ? defEl.GetString()
+                    : null;
+                var item = new CliModel(id, model.TryGetProperty("displayName", out var name) ? name.GetString() ?? id : id,
+                    IsDefault: model.TryGetProperty("isDefault", out var defaultValue) && defaultValue.GetBoolean(),
+                    SupportedEfforts: supported,
+                    DefaultEffort: defaultEffort);
+                models.Add(item);
+                listEntries.Add(ManagedModelCapability.FromCliModel(item));
             }
             cursor = result.TryGetProperty("nextCursor", out var next) && next.ValueKind == JsonValueKind.String ? next.GetString() : null;
             if (models.Count > 1000) throw new InvalidOperationException("工具返回的模型列表超过上限。");
         } while (cursor is not null);
+        lock (_supportedEffortsByModel)
+        {
+            _supportedEffortsByModel.Clear();
+            foreach (var pair in collected)
+            {
+                _supportedEffortsByModel[pair.Key] = pair.Value;
+            }
+        }
+        ManagedModelCapabilityCatalog.ReplaceScope(EngineExecutionKind.CodexAppServer, _connection.ExecutablePath, listEntries);
         return models;
+    }
+
+    private static IReadOnlyList<string>? ParseSupportedEfforts(JsonElement model)
+    {
+        if (!model.TryGetProperty("supportedReasoningEfforts", out var arr) || arr.ValueKind != JsonValueKind.Array)
+            return null;
+        var list = new List<string>();
+        foreach (var entry in arr.EnumerateArray())
+        {
+            var val = entry.ValueKind == JsonValueKind.String
+                ? entry.GetString()
+                : entry.ValueKind == JsonValueKind.Object && entry.TryGetProperty("reasoningEffort", out var re)
+                    ? re.GetString()
+                    : entry.ValueKind == JsonValueKind.Object && entry.TryGetProperty("effort", out var ef)
+                        ? ef.GetString()
+                        : null;
+            if (!string.IsNullOrWhiteSpace(val))
+                list.Add(val.Trim().ToLowerInvariant());
+        }
+        return list.Distinct(StringComparer.Ordinal).ToArray();
+    }
+
+    private IReadOnlyList<string>? TryLookupSupportedEfforts()
+    {
+        lock (_supportedEffortsByModel)
+        {
+            if (_supportedEffortsByModel.TryGetValue(_connection.ModelId, out var instanceSupported))
+            {
+                return instanceSupported;
+            }
+        }
+
+        return ManagedModelCapabilityCatalog.TryResolve(
+            EngineExecutionKind.CodexAppServer,
+            _connection)?.SupportedLevels;
+    }
+
+    private async Task<string?> ResolveTurnEffortAsync(CancellationToken ct)
+    {
+        var normalized = ServiceDraftCoordinator.NormalizeReasoningLevel(_reasoningLevel);
+        if (normalized == "auto") return null;
+
+        var supported = TryLookupSupportedEfforts();
+        if (supported is null)
+        {
+            await ListModelsAsync(ct).ConfigureAwait(false);
+            supported = TryLookupSupportedEfforts();
+        }
+
+        if (supported is null)
+        {
+            throw new InvalidOperationException(
+                $"Codex 模型 {_connection.ModelId} 未提供思考能力元数据（supportedReasoningEfforts），无法使用「{normalized}」；请改用自动。");
+        }
+
+        var supportedDisplay = supported.Count > 0 ? string.Join("/", supported) : "无";
+        if (normalized == "off")
+        {
+            if (supported.Contains("none", StringComparer.OrdinalIgnoreCase)) return "none";
+            throw new InvalidOperationException(
+                $"Codex 模型 {_connection.ModelId} 不支持关闭思考（none；支持：{supportedDisplay}）；请改用自动，不会静默降为 minimal。");
+        }
+
+        if (!supported.Contains(normalized, StringComparer.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(
+                $"Codex 模型 {_connection.ModelId} 不支持思考档位 {normalized}（支持：{supportedDisplay}）。");
+        }
+        return normalized;
     }
 
     public async Task RunAsync(string instructions, string payload, Action<string> delta, CancellationToken ct, Action? promptSubmitted = null)
     {
         var transport = await ConnectAsync(ct).ConfigureAwait(false);
         CliLauncher.RequirePolicy(EngineExecutionKind.CodexAppServer, _connection);
+        var effort = await ResolveTurnEffortAsync(ct).ConfigureAwait(false);
         using var events = transport.Subscribe();
         // Empty environments disables filesystem/shell/image access in this installed protocol.
         // New ephemeral thread per job prevents prior translations leaking into context.
@@ -103,20 +200,21 @@ internal sealed class CodexAppServerBackend : ICliBackend
         CliLauncher.RequirePolicy(EngineExecutionKind.CodexAppServer, _connection);
         _host.RecordPromptSubmission();
         promptSubmitted?.Invoke();
-        var effort = ServiceDraftCoordinator.NormalizeReasoningLevel(_reasoningLevel) switch
+        var effectiveReasoningLabel = effort is null ? "omitted/follow-service" : $"turn.effort={effort}";
+        _lastDiagnostics = new CliBackendRunDiagnostics(null, effectiveReasoningLabel, false, false);
+        var turnParams = new Dictionary<string, object?>
         {
-            "off" => "minimal",
-            "medium" => "medium",
-            "high" => "high",
-            _ => "low",
+            ["threadId"] = threadId,
+            ["input"] = new[] { new { type = "text", text = payload, text_elements = Array.Empty<object>() } },
         };
-        var turn = await RequestAsync(transport, "turn/start", new
+        if (effort is not null)
         {
-            threadId, input = new[] { new { type = "text", text = payload, text_elements = Array.Empty<object>() } },
-            effort,
-        }, ct).ConfigureAwait(false);
+            turnParams["effort"] = effort;
+        }
+        var turn = await RequestAsync(transport, "turn/start", turnParams, ct).ConfigureAwait(false);
         var turnId = turn.GetProperty("turn").GetProperty("id").GetString();
         var received = new HashSet<string>();
+        bool sawDelta = false;
         await foreach (var line in events.Reader.ReadAllAsync(ct).ConfigureAwait(false))
         {
             using var doc = JsonDocument.Parse(line);
@@ -126,18 +224,20 @@ internal sealed class CodexAppServerBackend : ICliBackend
             if (p.TryGetProperty("threadId", out var t) && t.GetString() != threadId) continue;
             if (p.TryGetProperty("turnId", out var v) && v.GetString() != turnId) continue;
             if (method.GetString() == "item/agentMessage/delta")
-            { received.Add(p.GetProperty("itemId").GetString()!); delta(p.GetProperty("delta").GetString() ?? ""); }
+            { received.Add(p.GetProperty("itemId").GetString()!); sawDelta = true; delta(p.GetProperty("delta").GetString() ?? ""); }
             if ((method.GetString() is "item/started" or "item/completed") && p.TryGetProperty("item", out var item))
             {
                 var type = item.GetProperty("type").GetString();
                 if (type is not ("agentMessage" or "userMessage" or "reasoning"))
                     throw new InvalidOperationException("工具尝试执行翻译以外的操作，已停止连接。");
                 if (method.GetString() == "item/completed" && type == "agentMessage" && received.Add(item.GetProperty("id").GetString()!))
-                    delta(item.GetProperty("text").GetString() ?? "");
+                { sawDelta = true; delta(item.GetProperty("text").GetString() ?? ""); }
             }
             if (method.GetString() == "turn/completed" && p.GetProperty("turn").GetProperty("id").GetString() == turnId)
             {
-                if (p.GetProperty("turn").GetProperty("status").GetString() != "completed")
+                var status = p.GetProperty("turn").GetProperty("status").GetString();
+                _lastDiagnostics = new CliBackendRunDiagnostics(status ?? "completed", effectiveReasoningLabel, status == "completed", sawDelta);
+                if (status != "completed")
                     throw new InvalidOperationException("Codex 未完成翻译。请检查账号额度、模型权限及网络后重试。");
                 return;
             }

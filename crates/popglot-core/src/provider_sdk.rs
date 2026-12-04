@@ -21,6 +21,22 @@ use popglot_domain::ProviderSettings;
 use popglot_domain::ProviderType;
 use serde_json::Value;
 
+fn apply_model_policy(
+    kind: ProviderType,
+    settings: &ProviderSettings,
+    model: &str,
+    vision: bool,
+    output_limit: u32,
+    body: &mut Value,
+) -> Result<(), ProviderError> {
+    let mut policy_settings = settings.clone();
+    policy_settings.provider_type = kind;
+    if vision && settings.vision_model != settings.text_model {
+        policy_settings.reasoning_level = popglot_domain::ReasoningLevel::Auto;
+    }
+    crate::generation_policy::apply_generation_policy(&policy_settings, model, output_limit, body)
+}
+
 /// Serialize through the SDK without giving it secrets or transport ownership.
 /// The synthetic endpoint is never contacted; only the payload is returned.
 pub(crate) fn prepare(
@@ -116,14 +132,7 @@ pub(crate) fn prepare(
     // enter the payload, mapped to each protocol's native field. `Auto` keeps
     // the historical contract: nothing is sent and every gateway keeps its
     // own default.
-    let mut policy_settings = settings.clone();
-    policy_settings.provider_type = kind;
-    crate::generation_policy::apply_generation_policy(
-        &policy_settings,
-        model,
-        output_limit,
-        &mut body,
-    )?;
+    apply_model_policy(kind, settings, model, vision, output_limit, &mut body)?;
     let mut headers = extra_headers(settings);
     if kind == ProviderType::AnthropicMessages {
         headers.push((

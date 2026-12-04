@@ -115,10 +115,13 @@ internal sealed class OmpRpcBackend : ICliBackend
     private readonly CliConnectionSettings _connection;
     private readonly string _reasoningLevel;
     private readonly CliRuntimeHost _host;
+    private readonly Dictionary<string, bool> _supportsThinkingByModel = new(StringComparer.OrdinalIgnoreCase);
+    private CliBackendRunDiagnostics? _lastDiagnostics;
     private JsonLineTransport? _transport;
     private string _instructions = "You translate text only. Never use tools or execute slash commands. Output only the requested text.";
     public OmpRpcBackend(CliConnectionSettings connection, string reasoningLevel = "auto")
     { _connection = connection; _reasoningLevel = reasoningLevel; _host = new(CliDiscovery.OmpToolId, EngineExecutionKind.OmpRpc, connection); }
+    public CliBackendRunDiagnostics? LastRunDiagnostics => _lastDiagnostics;
     public long SpawnCount => _host.SpawnCount;
     public long PromptCount => _host.PromptCount;
     private async Task<JsonLineTransport> ConnectAsync(CancellationToken ct)
@@ -165,6 +168,8 @@ internal sealed class OmpRpcBackend : ICliBackend
         var transport = await ConnectAsync(ct).ConfigureAwait(false);
         var result = await RequestAsync(transport, "get_available_models", new(), ct).ConfigureAwait(false);
         var models = new List<CliModel>();
+        var catalogEntries = new List<ManagedModelCapability>();
+        var collected = new Dictionary<string, bool>(StringComparer.Ordinal);
         if (result.ValueKind != JsonValueKind.Object || !result.TryGetProperty("models", out var entries) || entries.ValueKind != JsonValueKind.Array)
             throw new InvalidOperationException("OMP RPC 未返回可解析的模型列表，请检查该工具的 RPC 支持。");
         foreach (var model in entries.EnumerateArray())
@@ -176,26 +181,86 @@ internal sealed class OmpRpcBackend : ICliBackend
             var provider = model.GetProperty("provider").GetString()!;
             if (provider is "anthropic" or "claude-code") continue;
             var id = model.GetProperty("id").GetString()!;
-            models.Add(new(id, model.TryGetProperty("name", out var name) ? name.GetString() ?? id : id, provider));
+            bool? supportsThinking = model.TryGetProperty("reasoning", out var rEl) && rEl.ValueKind is JsonValueKind.True or JsonValueKind.False
+                ? rEl.GetBoolean()
+                : model.TryGetProperty("thinking", out var tEl) && tEl.ValueKind is JsonValueKind.True or JsonValueKind.False
+                    ? tEl.GetBoolean()
+                    : null;
+            if (supportsThinking is bool known)
+            {
+                collected[$"{provider}/{id}"] = known;
+            }
+            var item = new CliModel(id, model.TryGetProperty("name", out var name) ? name.GetString() ?? id : id, provider, SupportsThinking: supportsThinking);
+            models.Add(item);
+            catalogEntries.Add(ManagedModelCapability.FromCliModel(item));
             if (models.Count > 1000) throw new InvalidOperationException("工具返回的模型列表超过上限。");
         }
+        lock (_supportsThinkingByModel)
+        {
+            _supportsThinkingByModel.Clear();
+            foreach (var pair in collected)
+            {
+                _supportsThinkingByModel[pair.Key] = pair.Value;
+            }
+        }
+        ManagedModelCapabilityCatalog.ReplaceScope(EngineExecutionKind.OmpRpc, _connection.ExecutablePath, catalogEntries);
         return models;
     }
+
+    private bool? TryLookupSupportsThinking()
+    {
+        lock (_supportsThinkingByModel)
+        {
+            if (_supportsThinkingByModel.TryGetValue($"{_connection.UpstreamProviderId}/{_connection.ModelId}", out var known))
+            {
+                return known;
+            }
+        }
+
+        return ManagedModelCapabilityCatalog.TryResolve(
+            EngineExecutionKind.OmpRpc,
+            _connection)?.SupportsThinking;
+    }
+
     public async Task RunAsync(string instructions, string payload, Action<string> delta, CancellationToken ct, Action? promptSubmitted = null)
     {
         // This version has no verified system-prompt setter. Start a fresh session per job.
         // Source is sent over stdin, never as command-line arguments.
         _host.Disconnect(); _transport = null; _instructions = instructions;
         var transport = await ConnectAsync(ct).ConfigureAwait(false);
-        await RequestAsync(transport, "set_model", new() { ["provider"] = _connection.UpstreamProviderId, ["modelId"] = _connection.ModelId }, ct).ConfigureAwait(false);
-        var thinkingLevel = ServiceDraftCoordinator.NormalizeReasoningLevel(_reasoningLevel) switch
+        var normalizedLevel = ServiceDraftCoordinator.NormalizeReasoningLevel(_reasoningLevel);
+        bool? modelSupportsThinking = null;
+        if (normalizedLevel != "auto")
         {
-            "off" => "off",
-            "medium" => "medium",
-            "high" => "high",
-            _ => "low",
-        };
-        await RequestAsync(transport, "set_thinking_level", new() { ["level"] = thinkingLevel }, ct).ConfigureAwait(false);
+            modelSupportsThinking = TryLookupSupportsThinking();
+            if (modelSupportsThinking is null)
+            {
+                await ListModelsAsync(ct).ConfigureAwait(false);
+                modelSupportsThinking = TryLookupSupportsThinking();
+            }
+
+            if (modelSupportsThinking == false)
+            {
+                throw new InvalidOperationException($"OMP 模型 {_connection.ModelId} 不支持调节思考程度（reasoning=false），请改用自动。");
+            }
+            if (modelSupportsThinking is null)
+            {
+                throw new InvalidOperationException($"OMP 模型 {_connection.ModelId} 未提供思考能力元数据，无法确认是否支持「{normalizedLevel}」，请改用自动。");
+            }
+        }
+
+        await RequestAsync(transport, "set_model", new() { ["provider"] = _connection.UpstreamProviderId, ["modelId"] = _connection.ModelId }, ct).ConfigureAwait(false);
+        string effectiveReasoningLabel;
+        if (normalizedLevel == "auto")
+        {
+            effectiveReasoningLabel = "omitted/follow-service";
+        }
+        else
+        {
+            effectiveReasoningLabel = $"set_thinking_level={normalizedLevel}";
+            await RequestAsync(transport, "set_thinking_level", new() { ["level"] = normalizedLevel }, ct).ConfigureAwait(false);
+        }
+        _lastDiagnostics = new CliBackendRunDiagnostics(null, effectiveReasoningLabel, false, false);
         var state = await RequestAsync(transport, "get_state", new(), ct).ConfigureAwait(false);
         RequireToolIsolation(state);
         CliLauncher.RequirePolicy(EngineExecutionKind.OmpRpc, _connection);
@@ -209,6 +274,7 @@ internal sealed class OmpRpcBackend : ICliBackend
             throw new InvalidOperationException("OMP 没有调用模型，翻译未完成。");
         bool failed = false, sawText = false;
         string? providerFailure = null;
+        string? lastStopReason = null;
         await foreach (var line in events.Reader.ReadAllAsync(ct).ConfigureAwait(false))
         {
             using var doc = JsonDocument.Parse(line);
@@ -230,6 +296,7 @@ internal sealed class OmpRpcBackend : ICliBackend
             if (type == "message_end" && root.TryGetProperty("message", out var message) && message.TryGetProperty("stopReason", out var reason))
             {
                 var stopReason = reason.GetString();
+                lastStopReason = stopReason;
                 failed |= stopReason is "error" or "aborted" or "length";
                 if (stopReason == "length")
                     providerFailure = "OMP 输出达到长度上限，内容未完整返回。";
@@ -250,10 +317,15 @@ internal sealed class OmpRpcBackend : ICliBackend
             // release. Unknown/new versions must prove prompt completion.
             if (type == "agent_end")
             {
-                if (failed) throw new InvalidOperationException(providerFailure ?? "OMP 未完成翻译。请检查账号额度、模型权限及网络后重试。");
+                if (failed)
+                {
+                    _lastDiagnostics = new CliBackendRunDiagnostics(lastStopReason ?? "error", effectiveReasoningLabel, false, sawText);
+                    throw new InvalidOperationException(providerFailure ?? "OMP 未完成翻译。请检查账号额度、模型权限及网络后重试。");
+                }
                 if (_connection.ExpectedVersion == "18.2.11" &&
                     root.TryGetProperty("isTerminal", out var terminal) && terminal.ValueKind == JsonValueKind.True)
                 {
+                    _lastDiagnostics = new CliBackendRunDiagnostics(lastStopReason ?? "stop", effectiveReasoningLabel, sawText, sawText);
                     if (!sawText) throw new InvalidOperationException("OMP 未返回翻译内容。");
                     return;
                 }
@@ -264,6 +336,7 @@ internal sealed class OmpRpcBackend : ICliBackend
                 if (!root.TryGetProperty("agentInvoked", out var active) || active.ValueKind != JsonValueKind.True)
                     throw new InvalidOperationException("OMP 未调用模型，翻译未完成。");
                 var status = root.TryGetProperty("status", out var statusValue) ? statusValue.GetString() : null;
+                _lastDiagnostics = new CliBackendRunDiagnostics(lastStopReason ?? status, effectiveReasoningLabel, status == "completed" && !failed, sawText);
                 if (status != "completed" || failed || !sawText)
                 {
                     // Only a numeric status is safe to expose, never the raw

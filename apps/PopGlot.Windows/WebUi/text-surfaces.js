@@ -54,6 +54,8 @@ window.PopGlotTextSurfaces = (() => {
     ['br-youdao', '<path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M5 7h14M12 7v11m-4-6h8"/>'],
     ['br-mymemory', '<path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M5 6h14v12H5zm3 4h8m-8 4h5"/>'],
     ['br-yandex', '<path fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" d="m7 4 5 8v8m5-16-5 8"/>'],
+    ['br-tencent', '<path fill="currentColor" d="M5 5h14v3.2h-5.3v11.3h-3.4V8.2H5z"/>'],
+    ['br-volcengine', '<path fill="currentColor" d="M3.5 19 9.8 7.5 13 13.2 15.2 9.5 20.5 19zm8.5-15.5 1.5 3h-3z"/>'],
     ['br-auto', '<path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M12 3v3m0 12v3M3 12h3m12 0h3m-3.6-6.4-2.1 2.1m-6.6 6.6-2.1 2.1m0-10.8 2.1 2.1m6.6 6.6 2.1 2.1"/>'],
     ['br-custom', '<path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M9 7H6a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h3m6-10h3a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2h-3m-6-5h6"/>'],
   ];
@@ -62,7 +64,7 @@ window.PopGlotTextSurfaces = (() => {
     'openai', 'claude', 'deepseek', 'gemini', 'qwen', 'kimi', 'doubao',
     'deepl', 'bing', 'ollama', 'mistral', 'grok', 'caiyun', 'google',
     'zhipu', 'siliconflow', 'groq', 'openrouter', 'lm-studio', 'litellm',
-    'codex', 'omp', 'youdao', 'mymemory', 'yandex', 'auto', 'custom',
+    'codex', 'omp', 'youdao', 'mymemory', 'yandex', 'tencent', 'volcengine', 'auto', 'custom',
   ]);
 
   function injectSvgSprite() {
@@ -237,8 +239,13 @@ window.PopGlotTextSurfaces = (() => {
     }
   }
 
-  function appendInlineMarkdown(parent, line, glossaryHits) {
-    const tokenRegex = /(`[^`]+`|\*\*[^*]+\*\*|__[^_]+__|(?<!\*)\*[^*\s][^*]*\*(?!\*))/g;
+  function appendInlineMarkdown(parent, line, glossaryHits, depth = 0) {
+    if (!line) return;
+    if (depth > 4) {
+      appendHighlightedText(parent, line, glossaryHits);
+      return;
+    }
+    const tokenRegex = /(`[^`\n]+`|\[[^\]\n]+\]\(https?:\/\/[^)\s]+\)|\*\*\*(?!\s)(.+?)\*\*\*(?!\*)|___(?!\s)(.+?)___(?!_)|\*\*(?!\s)(.+?)\*\*(?!\*)|__(?!\s)(.+?)__(?!_)|(?<!\*)\*(?!\s)([^*\n]+?)\*(?!\*))/g;
     let offset = 0;
     for (const match of line.matchAll(tokenRegex)) {
       if (match.index > offset) {
@@ -247,13 +254,33 @@ window.PopGlotTextSurfaces = (() => {
       const tok = match[0];
       if (tok.startsWith('`') && tok.endsWith('`')) {
         parent.appendChild(el('code', null, tok.slice(1, -1)));
+      } else if (tok.startsWith('[') && tok.endsWith(')')) {
+        const splitAt = tok.indexOf('](');
+        const label = splitAt > 1 ? tok.slice(1, splitAt) : tok;
+        const href = splitAt > 1 ? tok.slice(splitAt + 2, -1) : '';
+        if (/^https?:\/\//i.test(href)) {
+          const link = document.createElement('a');
+          link.href = href;
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          appendInlineMarkdown(link, label, glossaryHits, depth + 1);
+          parent.appendChild(link);
+        } else {
+          appendHighlightedText(parent, tok, glossaryHits);
+        }
+      } else if ((tok.startsWith('***') && tok.endsWith('***')) || (tok.startsWith('___') && tok.endsWith('___'))) {
+        const strong = document.createElement('strong');
+        const em = document.createElement('em');
+        appendInlineMarkdown(em, tok.slice(3, -3), glossaryHits, depth + 1);
+        strong.appendChild(em);
+        parent.appendChild(strong);
       } else if ((tok.startsWith('**') && tok.endsWith('**')) || (tok.startsWith('__') && tok.endsWith('__'))) {
         const strong = document.createElement('strong');
-        appendHighlightedText(strong, tok.slice(2, -2), glossaryHits);
+        appendInlineMarkdown(strong, tok.slice(2, -2), glossaryHits, depth + 1);
         parent.appendChild(strong);
       } else if (tok.startsWith('*') && tok.endsWith('*')) {
         const em = document.createElement('em');
-        appendHighlightedText(em, tok.slice(1, -1), glossaryHits);
+        appendInlineMarkdown(em, tok.slice(1, -1), glossaryHits, depth + 1);
         parent.appendChild(em);
       }
       offset = match.index + tok.length;
@@ -261,6 +288,12 @@ window.PopGlotTextSurfaces = (() => {
     if (offset < line.length) {
       appendHighlightedText(parent, line.slice(offset), glossaryHits);
     }
+  }
+
+  function renderInlineMarkdown(container, text, glossaryHits) {
+    container.replaceChildren();
+    if (!text) return;
+    appendInlineMarkdown(container, String(text).replace(/\r\n?/g, '\n'), glossaryHits);
   }
 
   function renderRichContent(container, text, isMarkdown, glossaryHits) {
@@ -298,6 +331,27 @@ window.PopGlotTextSurfaces = (() => {
         code.textContent = codeLines.join('\n');
         pre.appendChild(code);
         container.appendChild(pre);
+        continue;
+      }
+
+      if (/^(?:---|\*\*\*|___)$/.test(trimmed)) {
+        container.appendChild(document.createElement('hr'));
+        i++;
+        continue;
+      }
+
+      if (/^>\s?/.test(trimmed)) {
+        const quote = document.createElement('blockquote');
+        const qLines = [];
+        while (i < lines.length && /^>\s?/.test(lines[i].trim())) {
+          qLines.push(lines[i].trim().replace(/^>\s?/, ''));
+          i++;
+        }
+        qLines.forEach((qLine, idx) => {
+          if (idx > 0) quote.appendChild(document.createElement('br'));
+          appendInlineMarkdown(quote, qLine, glossaryHits);
+        });
+        container.appendChild(quote);
         continue;
       }
 
@@ -339,7 +393,7 @@ window.PopGlotTextSurfaces = (() => {
       const paraLines = [];
       while (i < lines.length) {
         const cur = lines[i].trim();
-        if (!cur || cur.startsWith('```') || /^[-*•]\s+/.test(cur) || /^\d+[.)]\s+/.test(cur) || /^#{1,4}\s+/.test(cur)) {
+        if (!cur || cur.startsWith('```') || /^(?:---|\*\*\*|___)$/.test(cur) || /^>\s?/.test(cur) || /^[-*•]\s+/.test(cur) || /^\d+[.)]\s+/.test(cur) || /^#{1,4}\s+/.test(cur)) {
           break;
         }
         paraLines.push(lines[i]);
@@ -450,6 +504,401 @@ window.PopGlotTextSurfaces = (() => {
     return 'dot';
   }
 
+  /* ================= UNIFIED WEBUI POPOVER MENUS ================= */
+  function createPopoverManager({ maxSurfaceHeight = 520, onHeightNeedChange = null, onOpenChange = null } = {}) {
+    let active = null;
+
+    function getMaxSurfaceHeight() {
+      const v = typeof maxSurfaceHeight === 'function' ? maxSurfaceHeight() : maxSurfaceHeight;
+      return Number.isFinite(v) && v > 120 ? v : 520;
+    }
+
+    function getFocusableOptions(menuEl) {
+      return [...menuEl.querySelectorAll('.pg-pop-opt:not(:disabled)')];
+    }
+
+    function focusOption(menuEl, index) {
+      const opts = getFocusableOptions(menuEl);
+      if (!opts.length) return;
+      const clamped = ((index % opts.length) + opts.length) % opts.length;
+      opts[clamped].focus();
+      opts[clamped].scrollIntoView?.({ block: 'nearest' });
+    }
+
+    function close(restoreFocus = false) {
+      if (!active) return false;
+      const prev = active;
+      active = null;
+      prev.backdropEl.remove();
+      prev.menuEl.remove();
+      if (prev.anchorEl) {
+        prev.anchorEl.classList.remove('is-pop-open');
+        prev.anchorEl.setAttribute('aria-expanded', 'false');
+      }
+      if (typeof onHeightNeedChange === 'function') {
+        onHeightNeedChange(0);
+      }
+      if (typeof onOpenChange === 'function') {
+        onOpenChange(false, prev.kind);
+      }
+      if (restoreFocus && prev.anchorEl && typeof prev.anchorEl.focus === 'function') {
+        prev.anchorEl.focus();
+      }
+      return true;
+    }
+
+    function open({
+      kind,
+      anchorEl,
+      ariaLabel,
+      minWidth = 176,
+      maxWidth = 276,
+      alignRight = false,
+      buildContent,
+    }) {
+      if (!anchorEl || typeof buildContent !== 'function') return false;
+      if (active && active.kind === kind) {
+        close(true);
+        return false;
+      }
+      if (active) {
+        close(false);
+      }
+
+      const backdropEl = document.createElement('div');
+      backdropEl.className = 'pg-pop-backdrop';
+      backdropEl.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        close(false);
+      });
+
+      const menuEl = document.createElement('div');
+      menuEl.className = 'pg-pop-menu';
+      menuEl.dataset.popKind = kind;
+      menuEl.setAttribute('role', 'menu');
+      menuEl.setAttribute('aria-label', ariaLabel || kind);
+      menuEl.tabIndex = -1;
+      menuEl.style.minWidth = `${minWidth}px`;
+      menuEl.style.maxWidth = `${maxWidth}px`;
+      menuEl.style.visibility = 'hidden';
+
+      buildContent(menuEl, close);
+
+      menuEl.addEventListener('keydown', (e) => {
+        if (isImeComposing(e)) return;
+        const opts = getFocusableOptions(menuEl);
+        const curIdx = opts.indexOf(document.activeElement);
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          e.stopPropagation();
+          focusOption(menuEl, curIdx < 0 ? 0 : curIdx + 1);
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          e.stopPropagation();
+          focusOption(menuEl, curIdx < 0 ? opts.length - 1 : curIdx - 1);
+        } else if (e.key === 'Home') {
+          e.preventDefault();
+          e.stopPropagation();
+          focusOption(menuEl, 0);
+        } else if (e.key === 'End') {
+          e.preventDefault();
+          e.stopPropagation();
+          focusOption(menuEl, opts.length - 1);
+        } else if (e.key === 'Enter' || e.key === ' ') {
+          if (curIdx >= 0) {
+            e.preventDefault();
+            e.stopPropagation();
+            opts[curIdx].click();
+          }
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          close(true);
+        } else if (e.key === 'Tab') {
+          close(false);
+        }
+      });
+
+      document.body.append(backdropEl, menuEl);
+
+      const anchorRect = anchorEl.getBoundingClientRect();
+      const top = Math.max(6, Math.round(anchorRect.bottom + 4));
+      const maxH = Math.max(120, Math.min(340, Math.floor(getMaxSurfaceHeight() - top - 12)));
+      menuEl.style.maxHeight = `${maxH}px`;
+
+      const measuredW = Math.min(maxWidth, Math.max(minWidth, Math.ceil(menuEl.getBoundingClientRect().width)));
+      const viewportW = Math.max(document.documentElement.clientWidth || 0, window.innerWidth || 0);
+      let left = alignRight ? Math.round(anchorRect.right - measuredW) : Math.round(anchorRect.left);
+      left = Math.max(8, Math.min(left, Math.max(8, viewportW - measuredW - 8)));
+
+      menuEl.style.left = `${left}px`;
+      menuEl.style.top = `${top}px`;
+      menuEl.style.visibility = 'visible';
+
+      const desiredMenuH = Math.min(Math.ceil(menuEl.scrollHeight) + 2, maxH);
+      const neededHeight = Math.ceil(top + desiredMenuH + 10);
+
+      anchorEl.classList.add('is-pop-open');
+      anchorEl.setAttribute('aria-expanded', 'true');
+      active = { kind, anchorEl, backdropEl, menuEl };
+
+      if (typeof onHeightNeedChange === 'function') {
+        onHeightNeedChange(neededHeight);
+      }
+      if (typeof onOpenChange === 'function') {
+        onOpenChange(true, kind);
+      }
+
+      const opts = getFocusableOptions(menuEl);
+      if (opts.length) {
+        const selectedIdx = opts.findIndex((o) => o.classList.contains('selected'));
+        const target = opts[selectedIdx >= 0 ? selectedIdx : 0];
+        target.focus();
+        target.scrollIntoView?.({ block: 'nearest' });
+      } else {
+        menuEl.focus();
+      }
+      return true;
+    }
+
+    function isOpen(kind) {
+      if (!active) return false;
+      return kind ? active.kind === kind : true;
+    }
+
+    function currentKind() {
+      return active ? active.kind : null;
+    }
+
+    return { open, close, isOpen, currentKind };
+  }
+
+  function appendPopoverGroup(menuEl, text) {
+    menuEl.appendChild(el('div', 'pg-pop-group', text));
+  }
+
+  function appendPopoverSeparator(menuEl) {
+    const sep = el('div', 'pg-pop-sep');
+    sep.setAttribute('role', 'separator');
+    menuEl.appendChild(sep);
+  }
+
+  function createPopoverActionRow(iconId, label, onClick, close) {
+    const btn = el('button', 'c-opt pg-pop-opt pg-pop-action');
+    btn.type = 'button';
+    btn.tabIndex = -1;
+    btn.setAttribute('role', 'menuitem');
+    const main = el('span', 'pg-pop-main');
+    const iconWrap = el('span', 'b-badge b-badge-sm');
+    iconWrap.appendChild(svgIcon(iconId, 12));
+    main.append(iconWrap, el('span', 'pg-pop-name', label));
+    btn.appendChild(main);
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      close(false);
+      onClick();
+    });
+    return btn;
+  }
+
+  function populateRoutePopover(menuEl, routeMenu, {
+    onSelectRoute,
+    onToggleComparison = null,
+    onManageComparison = null,
+    onManageEngines,
+  }) {
+    const data = routeMenu || {};
+    const profiles = Array.isArray(data.profiles) ? data.profiles : [];
+    const freeRoutes = Array.isArray(data.freeRoutes) ? data.freeRoutes : [];
+    const customApis = Array.isArray(data.customApis) ? data.customApis : [];
+
+    const makeRouteItem = (item, metaText, isMonoMeta) => {
+      const btn = el('button', `c-opt pg-pop-opt${item.active ? ' selected' : ''}`);
+      btn.type = 'button';
+      btn.tabIndex = -1;
+      btn.setAttribute('role', 'menuitemradio');
+      btn.setAttribute('aria-checked', String(Boolean(item.active)));
+      btn.dataset.routeKey = item.key || '';
+      if (item.detail) btn.title = item.detail;
+
+      const main = el('span', 'pg-pop-main');
+      main.appendChild(createBrandBadge(item.brandKey || 'custom', '', true));
+
+      const textWrap = el('span', 'pg-pop-text');
+      textWrap.appendChild(el('span', 'pg-pop-name', item.shortName || item.id || ''));
+      if (metaText) {
+        textWrap.appendChild(el('span', isMonoMeta ? 'pg-pop-meta mono' : 'pg-pop-meta', metaText));
+      }
+      main.appendChild(textWrap);
+
+      const tail = el('span', 'pg-pop-tail');
+      if (item.inComparison) {
+        tail.appendChild(el('span', 'pg-pop-chip is-active', '对比'));
+      }
+      if (item.active) {
+        tail.appendChild(el('span', 'pg-pop-check', '✓'));
+      }
+
+      btn.append(main, tail);
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        onSelectRoute(item);
+      });
+      return btn;
+    };
+
+    if (profiles.length > 0) {
+      appendPopoverGroup(menuEl, '模型');
+      for (const p of profiles) {
+        menuEl.appendChild(makeRouteItem(p, p.modelTag || '', true));
+      }
+    }
+
+    if (freeRoutes.length > 0 || customApis.length > 0) {
+      if (profiles.length > 0) appendPopoverSeparator(menuEl);
+      appendPopoverGroup(menuEl, '公共');
+      for (const f of freeRoutes) {
+        menuEl.appendChild(makeRouteItem(f, f.hint || '', false));
+      }
+      for (const c of customApis) {
+        menuEl.appendChild(makeRouteItem(c, c.hint || '', true));
+      }
+    }
+
+    if (profiles.length === 0 && freeRoutes.length === 0 && customApis.length === 0) {
+      menuEl.appendChild(el('div', 'pg-pop-empty', '暂无可用翻译引擎'));
+    }
+
+    if (data.includeComparison && typeof onToggleComparison === 'function') {
+      appendPopoverSeparator(menuEl);
+      const minE = Number.isInteger(data.minComparisonEngines) ? data.minComparisonEngines : 2;
+      const maxE = Number.isInteger(data.maxComparisonEngines) ? data.maxComparisonEngines : 6;
+      const count = Number.isInteger(data.comparisonCount) ? data.comparisonCount : 0;
+      const activeComp = Boolean(data.isComparisonActive);
+      const canEnable = Boolean(data.canEnableComparison);
+
+      const compBtn = el('button', `c-opt pg-pop-opt${activeComp ? ' selected' : ''}`);
+      compBtn.type = 'button';
+      compBtn.tabIndex = -1;
+      compBtn.setAttribute('role', 'menuitemcheckbox');
+      compBtn.setAttribute('aria-checked', String(activeComp));
+      compBtn.dataset.popAction = 'toggleComparison';
+      compBtn.title = canEnable
+        ? '开启/关闭多引擎同时翻译与纵向卡片对比'
+        : `需在「引擎 → 多路对比」选择 ${minE}–${maxE} 个引擎后开启`;
+
+      const main = el('span', 'pg-pop-main');
+      const iconWrap = el('span', 'b-badge b-badge-sm');
+      iconWrap.appendChild(svgIcon('ic-compare', 12));
+      main.append(iconWrap, el('span', 'pg-pop-name', '多引擎对比'));
+
+      const tail = el('span', 'pg-pop-tail');
+      const chipText = canEnable ? `${count}/${maxE}` : `需 ${minE}–${maxE} 路`;
+      tail.appendChild(el('span', `pg-pop-chip mono${activeComp ? ' is-active' : ''}`, chipText));
+      if (activeComp) {
+        tail.appendChild(el('span', 'pg-pop-check', '✓'));
+      }
+      compBtn.append(main, tail);
+      compBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        onToggleComparison();
+      });
+      menuEl.appendChild(compBtn);
+    }
+
+    appendPopoverSeparator(menuEl);
+    if (data.includeComparison && typeof onManageComparison === 'function') {
+      menuEl.appendChild(createPopoverActionRow('ic-compare', '管理对比引擎', onManageComparison, () => {}));
+    }
+    if (typeof onManageEngines === 'function') {
+      menuEl.appendChild(createPopoverActionRow('ic-gear', '管理引擎', onManageEngines, () => {}));
+    }
+  }
+
+  function populateStylePopover(menuEl, styleMenu, { onSelectStyle, onManageStyles }) {
+    const data = styleMenu || {};
+    const builtIn = Array.isArray(data.builtIn) ? data.builtIn : [];
+    const custom = Array.isArray(data.custom) ? data.custom : [];
+
+    if (data.support === 'FreeEngine') {
+      menuEl.appendChild(el('div', 'pg-pop-empty', '公共翻译暂不支持文字风格'));
+      appendPopoverSeparator(menuEl);
+    }
+
+    const makeStyleItem = (item) => {
+      const btn = el('button', `c-opt pg-pop-opt${item.active ? ' selected' : ''}`);
+      btn.type = 'button';
+      btn.tabIndex = -1;
+      btn.setAttribute('role', 'menuitemradio');
+      btn.setAttribute('aria-checked', String(Boolean(item.active)));
+      btn.dataset.styleId = item.id || '';
+      if (item.description) btn.title = item.description;
+
+      const textWrap = el('span', 'pg-pop-text');
+      textWrap.appendChild(el('span', 'pg-pop-name', item.label || item.id || ''));
+      if (item.description) {
+        textWrap.appendChild(el('span', 'pg-pop-meta', item.description));
+      }
+      const tail = el('span', 'pg-pop-tail');
+      if (item.active) {
+        tail.appendChild(el('span', 'pg-pop-check', '✓'));
+      }
+      btn.append(textWrap, tail);
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        onSelectStyle(item);
+      });
+      return btn;
+    };
+
+    if (builtIn.length > 0) {
+      for (const s of builtIn) {
+        menuEl.appendChild(makeStyleItem(s));
+      }
+    }
+
+    if (custom.length > 0) {
+      if (builtIn.length > 0) appendPopoverSeparator(menuEl);
+      appendPopoverGroup(menuEl, '自定义');
+      for (const s of custom) {
+        menuEl.appendChild(makeStyleItem(s));
+      }
+    }
+
+    if (builtIn.length === 0 && custom.length === 0) {
+      menuEl.appendChild(el('div', 'pg-pop-empty', '暂无可用风格'));
+    }
+
+    if (typeof onManageStyles === 'function') {
+      appendPopoverSeparator(menuEl);
+      menuEl.appendChild(createPopoverActionRow('ic-sliders', '管理风格', onManageStyles, () => {}));
+    }
+  }
+
+  function populateLanguagePopover(menuEl, options, selectedTag, { onSelectLanguage }) {
+    const list = Array.isArray(options) ? options : [];
+    const norm = String(selectedTag || '').toLowerCase();
+    for (const opt of list) {
+      const isSelected = String(opt.tag || '').toLowerCase() === norm;
+      const btn = el('button', `c-opt pg-pop-opt${isSelected ? ' selected' : ''}`);
+      btn.type = 'button';
+      btn.tabIndex = -1;
+      btn.setAttribute('role', 'menuitemradio');
+      btn.setAttribute('aria-checked', String(isSelected));
+      btn.dataset.langTag = opt.tag || '';
+      btn.append(
+        el('span', 'pg-pop-name', opt.name || opt.short || opt.tag || ''),
+        el('span', 'pg-pop-check', isSelected ? '✓' : '')
+      );
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        onSelectLanguage(opt);
+      });
+      menuEl.appendChild(btn);
+    }
+  }
+
   return {
     IS_WPF_HOST,
     injectSvgSprite,
@@ -463,9 +912,14 @@ window.PopGlotTextSurfaces = (() => {
     wireDragBar,
     showToast,
     renderRichContent,
+    renderInlineMarkdown,
     updateStreamTextIncremental,
     isImeComposing,
     matchConfiguredHotkey,
     statusDotClass,
+    createPopoverManager,
+    populateRoutePopover,
+    populateStylePopover,
+    populateLanguagePopover,
   };
 })();

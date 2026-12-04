@@ -78,6 +78,7 @@ internal sealed class CliConnectionSettings
         ModelId = source.ModelId;
         UpstreamProviderId = source.UpstreamProviderId;
         Enabled = source.Enabled;
+        ModelCapability = source.ModelCapability is null ? null : new ManagedModelCapability(source.ModelCapability);
     }
 
     public CliConnectionSettings Clone() => new(this);
@@ -92,6 +93,12 @@ internal sealed class CliConnectionSettings
 
     /// <summary>OMP only: which upstream provider account this connection routes through.</summary>
     public string? UpstreamProviderId { get; set; }
+
+    /// <summary>
+    /// Cached capability metadata captured from the CLI model catalog for
+    /// ModelId (+ UpstreamProviderId). Never applied when ModelId changes.
+    /// </summary>
+    public ManagedModelCapability? ModelCapability { get; set; }
 
     /// <summary>
     /// A connection exists only after the user explicitly created it. A

@@ -9,6 +9,7 @@ use popglot_domain::prompt::{
     PromptTemplate,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -22,6 +23,9 @@ pub enum PromptStoreError {
 
     #[error("自定义模板数量已达上限 ({MAX_CUSTOM_TEMPLATES} 个)，无法继续添加")]
     QuotaExceeded,
+
+    #[error("模板列表包含重复 ID: {0}")]
+    DuplicateId(String),
 
     #[error("模板未找到: {0}")]
     NotFound(String),
@@ -337,6 +341,96 @@ impl PromptStore {
         self.persist(&next)?;
         self.config = next;
         Ok(())
+    }
+
+    /// Validates all candidate custom templates and atomically replaces the
+    /// custom template list in one write.
+    ///
+    /// Preserves each imported template's revision/timestamps/revisions (or
+    /// matching existing past revisions when content is unchanged) and keeps
+    /// the current active template ID unless it pointed to a custom template
+    /// removed by the replacement. On any validation or I/O error, the in-memory
+    /// configuration and disk file remain untouched.
+    ///
+    /// # Errors
+    ///
+    /// Returns error on built-in ID collision, duplicate IDs, quota overflow,
+    /// validation failure, or persistence failure.
+    pub fn replace_custom_templates(
+        &mut self,
+        templates: Vec<PromptTemplate>,
+    ) -> Result<Vec<PromptTemplate>, PromptStoreError> {
+        if templates.len() > MAX_CUSTOM_TEMPLATES {
+            return Err(PromptStoreError::QuotaExceeded);
+        }
+
+        let now = current_timestamp();
+        let mut seen = HashSet::with_capacity(templates.len());
+        let mut validated = Vec::with_capacity(templates.len());
+
+        for mut template in templates {
+            if is_builtin_id(&template.id) || template.is_built_in {
+                return Err(PromptStoreError::BuiltInProtected);
+            }
+            template.is_built_in = false;
+            template.validate()?;
+            if !seen.insert(template.id.clone()) {
+                return Err(PromptStoreError::DuplicateId(template.id));
+            }
+            if template.schema_version == 0 {
+                template.schema_version = PROMPT_SCHEMA_VERSION;
+            }
+
+            let existing = self
+                .config
+                .custom_templates
+                .iter()
+                .find(|item| item.id == template.id);
+            if template.revision == 0 {
+                template.revision = existing.map_or(1, |item| item.revision.max(1));
+            }
+            if template.created_at == 0 {
+                template.created_at = existing
+                    .map(|item| item.created_at)
+                    .filter(|&ts| ts > 0)
+                    .unwrap_or(now);
+            }
+            if template.updated_at == 0 {
+                template.updated_at = existing
+                    .map(|item| item.updated_at)
+                    .filter(|&ts| ts > 0)
+                    .unwrap_or(now);
+            }
+            if template.past_revisions.is_empty()
+                && let Some(existing) = existing
+                && existing.revision == template.revision
+                && existing.instruction == template.instruction
+                && existing.domain == template.domain
+                && existing.audience == template.audience
+            {
+                template.past_revisions.clone_from(&existing.past_revisions);
+            }
+            if template.past_revisions.len() > MAX_RETAINED_REVISIONS {
+                let excess = template.past_revisions.len() - MAX_RETAINED_REVISIONS;
+                template.past_revisions.drain(..excess);
+            }
+
+            validated.push(template);
+        }
+
+        let mut next = self.config.clone();
+        next.custom_templates = validated;
+        if let Some(active_id) = next.active_template_id.as_deref()
+            && !is_builtin_id(active_id)
+            && !next.custom_templates.iter().any(|t| t.id == active_id)
+        {
+            next.active_template_id = Some(BUILTIN_FAITHFUL_ID.to_owned());
+        }
+
+        self.persist(&next)?;
+        let previous = std::mem::replace(&mut self.config.custom_templates, next.custom_templates);
+        self.config.active_template_id = next.active_template_id;
+        Ok(previous)
     }
 
     /// Atomically persists the candidate configuration to disk.
@@ -771,5 +865,62 @@ mod tests {
         let _ = fs::remove_dir_all(legacy_dir);
         let _ = fs::remove_dir_all(ancient_dir);
         let _ = fs::remove_dir_all(future_dir);
+    }
+
+    #[test]
+    fn replace_custom_templates_is_atomic_and_preserves_state_on_invalid_input() {
+        let dir = scratch_directory("atomic-replace");
+        let mut store = PromptStore::open(&dir).expect("open store");
+
+        let mut initial = custom_template("style-keep");
+        initial.name = "保留风格".to_owned();
+        store.save_custom_template(initial).expect("save initial");
+        store
+            .set_active_template_id(Some("style-keep"))
+            .expect("activate initial");
+        let disk_before = fs::read(dir.join(PROMPT_FILE_NAME)).expect("read disk before");
+
+        // Reject duplicate IDs without mutating in-memory store, active ID, or disk file.
+        let mut dup_a = custom_template("dup-id");
+        dup_a.name = "第一".to_owned();
+        let mut dup_b = custom_template("dup-id");
+        dup_b.name = "第二".to_owned();
+        assert!(matches!(
+            store.replace_custom_templates(vec![dup_a, dup_b]),
+            Err(PromptStoreError::DuplicateId(id)) if id == "dup-id"
+        ));
+        assert_eq!(store.active_template_id(), Some("style-keep"));
+        assert_eq!(
+            fs::read(dir.join(PROMPT_FILE_NAME)).expect("read disk after duplicate"),
+            disk_before
+        );
+
+        // Reject built-in IDs without dropping previously stored templates.
+        let mut built_in_override = custom_template(BUILTIN_FAITHFUL_ID);
+        built_in_override.name = "覆盖内置".to_owned();
+        assert!(matches!(
+            store.replace_custom_templates(vec![custom_template("valid-new"), built_in_override]),
+            Err(PromptStoreError::BuiltInProtected)
+        ));
+        assert_eq!(store.active_template_id(), Some("style-keep"));
+        assert!(store.get_template("valid-new").is_none());
+        assert_eq!(
+            fs::read(dir.join(PROMPT_FILE_NAME)).expect("read disk after builtin error"),
+            disk_before
+        );
+
+        // Valid batch replaces atomically and falls back active ID if removed.
+        let mut next_a = custom_template("replaced-a");
+        next_a.name = "新风格 A".to_owned();
+        let previous = store
+            .replace_custom_templates(vec![next_a])
+            .expect("atomic replace succeeds");
+        assert_eq!(previous.len(), 1);
+        assert_eq!(previous[0].id, "style-keep");
+        assert!(store.get_template("style-keep").is_none());
+        assert!(store.get_template("replaced-a").is_some());
+        assert_eq!(store.active_template().id, BUILTIN_FAITHFUL_ID);
+
+        let _ = fs::remove_dir_all(dir);
     }
 }

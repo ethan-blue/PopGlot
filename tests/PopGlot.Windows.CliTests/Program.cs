@@ -47,6 +47,8 @@ internal static partial class Program
             Check("application construction leaves stores untouched before startup isolation", AppConstructionDoesNotReadStores);
             Check("Codex protocol + FFI stream", () => StreamFake(EngineExecutionKind.CodexAppServer));
             Check("OMP protocol + FFI stream", () => StreamFake(EngineExecutionKind.OmpRpc));
+            Check("Codex/OMP auto reasoning omits effort and set_thinking_level", AutoReasoningOmitsControls);
+            Check("Codex/OMP unified capability metadata (none, low-only, omp reasoning=false, unknown, model switch, auto)", UnifiedCapabilityMetadataEndToEnd);
             Check("OMP translation respects the explanation setting", ExplanationSetting);
             Check("OMP prompt terminal is correlated and cannot succeed at agent_end", OmpPromptTerminals);
             Check("settings field updates merge inside the queue and notify saved language", SettingsFieldUpdates);
@@ -75,6 +77,9 @@ internal static partial class Program
             Check("direct offline and disconnect fence HTTP requests", DirectTests.OfflineAndDisconnect);
             Check("serialized refresh rotation and logout isolation", DirectTests.RefreshAndLogout);
             Check("OMP API-key import consent and provider/OAuth isolation", DirectTests.ImportBoundaries);
+            Check("review 02: CoreBridge.ReplacePromptTemplatesAsync rollback preserves templates and active id", ReviewItem02AtomicPromptRestoreAsync);
+            Check("review 03/06: end-to-end legacy credential migration isolation and disabled Auto refusal", ReviewItem03And06CoreProfileIsolationAsync);
+            Check("review 14/17: Workbench summary lifecycle and incremental delta protocol", ReviewItem14And17WorkbenchSummaryAndIncrementalJsAsync);
             DirectTests.Restore();
             if (args.Contains("--live-import")) Check("installed OMP selected API key -> native HTTP translation", DirectTests.LiveImportedNative);
             if (args.Contains("--live"))
@@ -84,11 +89,20 @@ internal static partial class Program
             }
             if (args.Contains("--live-omp")) Check("installed OMP providers/models/translation", () => Live("omp"));
             if (args.Contains("--probe-omp")) Check("installed OMP RPC with stale saved version, without inference", ProbeOmp);
+            if (args.Contains("--ui-shots"))
+            {
+                // Evidence only: renders the new WebView2 popovers and the legacy WPF menus side by side.
+                var shotsDir = args.Length > Array.IndexOf(args, "--ui-shots") + 1
+                    ? args[Array.IndexOf(args, "--ui-shots") + 1]
+                    : Path.Combine(root, "ui-shots");
+                UiComparisonShots.Run(root, shotsDir);
+                Console.WriteLine($"RESULT UI comparison shots written to {shotsDir}");
+                return 0;
+            }
             if (args.Contains("--ui"))
             {
-                Check("WPF connection screen and buttons", () => { UiScenario.Run(root); return Task.CompletedTask; });
-                Check("WPF engine hub, discovery, proxy settings, and free routes", () => { ServicesAndProxyUiTests.Run(root); return Task.CompletedTask; });
-                Check("WPF multi-engine comparison tabs and Settings UI", () => { TranslationComparisonUiTests.Run(root); return Task.CompletedTask; });
+                Check("WPF floating multi-engine comparison tabs and sentence alignment", () => { TranslationComparisonUiTests.Run(root); return Task.CompletedTask; });
+                Check("WebView2 floating & quicksearch unified route/style/language popovers", () => { CompactPopoverUiTests.Run(root); return Task.CompletedTask; });
             }
         }
         finally { DirectTests.Restore(); Environment.SetEnvironmentVariable("POPGLOT_FAKE_PROTOCOL", null); Environment.SetEnvironmentVariable("POPGLOT_FAKE_SCENARIO", null); }
@@ -128,6 +142,118 @@ internal static partial class Program
         Assert(response.CliDiagnostics?.RequestPreparationMs is not null && response.CliDiagnostics.FirstProtocolDeltaMs >= response.CliDiagnostics.RequestPreparationMs,
             "CLI timing must separate preparation from the first protocol text delta");
         Assert(stream.Buffer.GetAccumulatedText() == "你好，世界", "stream matches result");
+    }
+    private static async Task AutoReasoningOmitsControls()
+    {
+        foreach (var kind in new[] { EngineExecutionKind.CodexAppServer, EngineExecutionKind.OmpRpc })
+        {
+            Environment.SetEnvironmentVariable("POPGLOT_FAKE_SCENARIO", "verify_auto_omits");
+            var profile = FakeProfile(kind);
+            profile.ReasoningLevel = "auto";
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            var response = await CliTranslationExecutor.Stream(profile, "Closed loop", "en", "zh", null, timeout.Token).Completion;
+            Assert(response.Result.TranslatedText == "你好，世界", $"auto omission response ok for {kind}");
+            Assert(response.CliDiagnostics?.EffectiveReasoning == "omitted/follow-service",
+                $"expected omitted/follow-service diagnostics for {kind}, got {response.CliDiagnostics?.EffectiveReasoning}");
+            Assert(response.CliDiagnostics?.UpstreamConfirmed == true, $"expected upstreamConfirmed for {kind}");
+        }
+    }
+    private static async Task UnifiedCapabilityMetadataEndToEnd()
+    {
+        ManagedModelCapabilityCatalog.ClearForTests();
+        Environment.SetEnvironmentVariable("POPGLOT_FAKE_SCENARIO", "capability_matrix");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        try
+        {
+            // 1. Codex discovery & runtime enforcement
+            var codexCustom = FakeProfile(EngineExecutionKind.CodexAppServer);
+            codexCustom.CliConnection!.ModelId = "custom-codex-none";
+            codexCustom.TextModel = "custom-codex-none";
+            using (var discovery = CliTranslationExecutor.CreateBackend(EngineExecutionKind.CodexAppServer, codexCustom.CliConnection!))
+            {
+                var models = await discovery.ListModelsAsync(timeout.Token);
+                Assert(models.Any(m => m.Id == "custom-codex-none" && m.SupportedEfforts is not null && m.SupportedEfforts.Contains("none")),
+                    "custom-codex-none must advertise none");
+                Assert(models.Any(m => m.Id == "gpt-5.1" && m.SupportedEfforts is { Count: 1 } && m.SupportedEfforts[0] == "low"),
+                    "gpt-5.1 fixture must advertise only low");
+            }
+
+            // Custom model reporting none runs with effort=none
+            codexCustom.ReasoningLevel = "off";
+            var capCustom = GenerationCapabilityCoordinator.AssessManaged(codexCustom);
+            Assert(capCustom.IsValid && capCustom.SupportedLevels.SequenceEqual(["auto", "off", "low"]), "UI assessment reflects [auto, off, low]");
+            var customOffRes = await CliTranslationExecutor.Stream(codexCustom, "Hello", "en", "zh", null, timeout.Token).Completion;
+            Assert(customOffRes.CliDiagnostics?.EffectiveReasoning == "turn.effort=none",
+                $"expected turn.effort=none, got {customOffRes.CliDiagnostics?.EffectiveReasoning}");
+
+            // gpt-5.1 reporting ONLY [low] refuses off/medium/high (no name inference override!), accepts low & auto
+            var codexLowOnly = FakeProfile(EngineExecutionKind.CodexAppServer);
+            codexLowOnly.CliConnection!.ModelId = "gpt-5.1";
+            codexLowOnly.TextModel = "gpt-5.1";
+            codexLowOnly.ReasoningLevel = "off";
+            Assert(!GenerationCapabilityCoordinator.AssessManaged(codexLowOnly).IsValid, "gpt-5.1 low-only UI assessment rejects off");
+            bool rejectedOff = false;
+            try { await CliTranslationExecutor.Stream(codexLowOnly, "Hello", "en", "zh", null, timeout.Token).Completion; }
+            catch (InvalidOperationException) { rejectedOff = true; }
+            Assert(rejectedOff, "gpt-5.1 low-only must refuse off at execution time");
+
+            codexLowOnly.ReasoningLevel = "low";
+            var lowRes = await CliTranslationExecutor.Stream(codexLowOnly, "Hello", "en", "zh", null, timeout.Token).Completion;
+            Assert(lowRes.CliDiagnostics?.EffectiveReasoning == "turn.effort=low", "gpt-5.1 accepts supported low");
+
+            // Unknown Codex model (no supportedReasoningEfforts metadata): auto works, non-auto refuses
+            var codexUnknown = FakeProfile(EngineExecutionKind.CodexAppServer);
+            codexUnknown.CliConnection!.ModelId = "codex-unknown";
+            codexUnknown.TextModel = "codex-unknown";
+            codexUnknown.ReasoningLevel = "low";
+            Assert(!GenerationCapabilityCoordinator.AssessManaged(codexUnknown).IsValid, "unknown Codex model rejects non-auto in assessment");
+            bool rejectedUnknownCodex = false;
+            try { await CliTranslationExecutor.Stream(codexUnknown, "Hello", "en", "zh", null, timeout.Token).Completion; }
+            catch (InvalidOperationException) { rejectedUnknownCodex = true; }
+            Assert(rejectedUnknownCodex, "unknown Codex model must refuse explicit effort");
+
+            codexUnknown.ReasoningLevel = "auto";
+            var unknownAutoRes = await CliTranslationExecutor.Stream(codexUnknown, "Hello", "en", "zh", null, timeout.Token).Completion;
+            Assert(unknownAutoRes.CliDiagnostics?.EffectiveReasoning == "omitted/follow-service", "unknown Codex auto omits effort");
+
+            // 2. OMP discovery & runtime enforcement (reasoning=false & unknown model)
+            var ompFixed = FakeProfile(EngineExecutionKind.OmpRpc);
+            ompFixed.CliConnection!.ModelId = "omp-no-think";
+            ompFixed.TextModel = "omp-no-think";
+            using (var ompDiscovery = CliTranslationExecutor.CreateBackend(EngineExecutionKind.OmpRpc, ompFixed.CliConnection!))
+            {
+                var models = await ompDiscovery.ListModelsAsync(timeout.Token);
+                Assert(models.Any(m => m.Id == "omp-no-think" && m.SupportsThinking == false), "omp-no-think reasoning=false parsed");
+            }
+
+            foreach (var badOmpLevel in new[] { "off", "low" })
+            {
+                ompFixed.ReasoningLevel = badOmpLevel;
+                Assert(!GenerationCapabilityCoordinator.AssessManaged(ompFixed).IsValid, $"OMP reasoning=false rejects {badOmpLevel}");
+                bool rejectedOmp = false;
+                try { await CliTranslationExecutor.Stream(ompFixed, "Hello", "en", "zh", null, timeout.Token).Completion; }
+                catch (InvalidOperationException) { rejectedOmp = true; }
+                Assert(rejectedOmp, $"OMP reasoning=false must refuse {badOmpLevel}");
+            }
+
+            ompFixed.ReasoningLevel = "auto";
+            var ompAutoRes = await CliTranslationExecutor.Stream(ompFixed, "Hello", "en", "zh", null, timeout.Token).Completion;
+            Assert(ompAutoRes.CliDiagnostics?.EffectiveReasoning == "omitted/follow-service", "OMP reasoning=false auto omits set_thinking_level");
+
+            var ompUnknown = FakeProfile(EngineExecutionKind.OmpRpc);
+            ompUnknown.CliConnection!.ModelId = "omp-unknown";
+            ompUnknown.TextModel = "omp-unknown";
+            ompUnknown.ReasoningLevel = "low";
+            bool rejectedUnknownOmp = false;
+            try { await CliTranslationExecutor.Stream(ompUnknown, "Hello", "en", "zh", null, timeout.Token).Completion; }
+            catch (InvalidOperationException) { rejectedUnknownOmp = true; }
+            Assert(rejectedUnknownOmp, "unknown OMP model must refuse non-auto");
+        }
+        finally
+        {
+            ManagedModelCapabilityCatalog.ClearForTests();
+            Environment.SetEnvironmentVariable("POPGLOT_FAKE_SCENARIO", null);
+        }
     }
     private static async Task ExplanationSetting()
     {
@@ -442,12 +568,44 @@ internal static partial class Program
                 case "initialize": Reply(new { userAgent = "fixture" }); break;
                 case "config/read": Reply(new { config = new { mcp_servers = new { } } }); break;
                 case "account/read": Reply(new { account = new { type = "chatgpt" }, requiresOpenaiAuth = true }); break;
-                case "model/list": Reply(new { data = new[] { new { model = "fixture", displayName = "fixture", isDefault = true } } }); break;
+                case "model/list":
+                    if (scenario == "capability_matrix")
+                    {
+                        Reply(new
+                        {
+                            data = new object[]
+                            {
+                                new { model = "custom-codex-none", displayName = "Custom None", isDefault = true, supportedReasoningEfforts = new[] { "none", "low" } },
+                                new { model = "gpt-5.1", displayName = "GPT-5.1 Low Only", isDefault = false, supportedReasoningEfforts = new[] { "low" } },
+                                new { model = "codex-unknown", displayName = "Unknown Metadata", isDefault = false },
+                            }
+                        });
+                    }
+                    else
+                    {
+                        Reply(new { data = new[] { new { model = "fixture", displayName = "fixture", isDefault = true } } });
+                    }
+                    break;
                 case "get_available_models":
-                    Reply(new { models = scenario == "login_input"
-                        ? new[] { new { id = "authenticated-model", name = "Authenticated model", provider = "google-antigravity" },
-                            new { id = "unlogged-model", name = "Unlogged model", provider = "signed-out" } }
-                        : new[] { new { id = "fixture", name = "fixture", provider = "fixture-provider" } } });
+                    if (scenario == "capability_matrix")
+                    {
+                        Reply(new
+                        {
+                            models = new object[]
+                            {
+                                new { id = "omp-no-think", name = "No Think", provider = "fixture-provider", reasoning = false },
+                                new { id = "omp-think-yes", name = "Think Yes", provider = "fixture-provider", reasoning = true },
+                                new { id = "omp-unknown", name = "Unknown", provider = "fixture-provider" },
+                            }
+                        });
+                    }
+                    else
+                    {
+                        Reply(new { models = scenario == "login_input"
+                            ? new[] { new { id = "authenticated-model", name = "Authenticated model", provider = "google-antigravity" },
+                                new { id = "unlogged-model", name = "Unlogged model", provider = "signed-out" } }
+                            : new[] { new { id = "fixture", name = "fixture", provider = "fixture-provider" } } });
+                    }
                     break;
                 case "get_login_providers": Reply(new { providers = new[] {
                     new { id = "google-antigravity", name = "Google Antigravity", available = true, authenticated = true },
@@ -471,12 +629,31 @@ internal static partial class Program
                     else Reply(new { providerId = "google-antigravity" });
                     break;
                 case "get_state": Reply(scenario == "incompatible_state" ? new { unsupported = true } : (object)new { dumpTools = scenario == "tools" ? new[] { new { name = "bash" } } : Array.Empty<object>() }); break;
-                case "set_model": case "set_thinking_level": Reply(null); break;
+                case "set_model": Reply(null); break;
+                case "set_thinking_level":
+                    if (scenario is "verify_auto_omits" or "capability_matrix")
+                        throw new InvalidOperationException("auto or reasoning=false must not call set_thinking_level in this scenario");
+                    Reply(null);
+                    break;
                 case "thread/start":
                     instructions = root.GetProperty("params").GetProperty("baseInstructions").GetString()!;
                     Assert(root.GetProperty("params").GetProperty("environments").GetArrayLength() == 0, "no environment");
                     Reply(new { thread = new { id = "thread" } }); break;
                 case "turn/start": case "prompt":
+                    if (scenario == "verify_auto_omits" && !omp &&
+                        root.TryGetProperty("params", out var turnParams) &&
+                        turnParams.TryGetProperty("effort", out _))
+                    {
+                        throw new InvalidOperationException("auto reasoning must omit turn/start.effort");
+                    }
+                    if (scenario == "capability_matrix" && !omp &&
+                        root.TryGetProperty("params", out var capTurnParams) &&
+                        capTurnParams.TryGetProperty("effort", out var capEffEl))
+                    {
+                        var sentEffort = capEffEl.GetString();
+                        if (sentEffort is not ("none" or "low"))
+                            throw new InvalidOperationException($"unexpected turn.effort={sentEffort}");
+                    }
                     if (scenario == "crash") return 3;
                     Reply(omp ? null : new { turn = new { id = "turn" } });
                     if (scenario == "http_error")

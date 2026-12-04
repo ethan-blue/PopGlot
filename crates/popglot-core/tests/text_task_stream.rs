@@ -416,3 +416,225 @@ fn translation_jobs_still_detect_dropped_protected_identifiers() {
             .any(|warning| warning.contains("foo_bar"))
     );
 }
+
+fn settings_for_url(base_url: &str) -> ProviderSettings {
+    let endpoint = ProviderType::OpenAiCompatible.default_endpoint().to_owned();
+    ProviderSettings {
+        provider_type: ProviderType::OpenAiCompatible,
+        api_base_url: base_url.to_owned(),
+        text_endpoint: endpoint.clone(),
+        vision_endpoint: endpoint,
+        text_model: "gateway-model".to_owned(),
+        vision_model: "gateway-model".to_owned(),
+        supports_text: true,
+        supports_vision: true,
+        network_enabled: true,
+        safe_dev_mode: false,
+        ..ProviderSettings::default()
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+#[tokio::test]
+async fn short_input_closed_loop_summary_distinguishes_complete_truncated_empty_and_timings() {
+    #[derive(Clone, Copy)]
+    enum Scenario {
+        CompleteWithEmptyFinishReasonChunk,
+        TruncatedLength,
+        CompletedEmptyBody,
+    }
+
+    async fn run_case(scenario: Scenario) -> popglot_core::provider::TranslationResponse {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let base_url = format!("http://{}", listener.local_addr().expect("addr"));
+        let worker = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let request = read_request(&mut stream);
+            let delimiter = extract_delimiter(&request);
+            let header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nConnection: close\r\n\r\n";
+            stream.write_all(header.as_bytes()).expect("write headers");
+            thread::sleep(Duration::from_millis(12));
+            let trailer = format!(
+                "\n{delimiter}\n{{\"detected_source_lang\":\"en\",\"transcription\":\"\",\"explanation\":\"\",\"warnings\":[]}}"
+            );
+            let frames: Vec<String> = match scenario {
+                Scenario::CompleteWithEmptyFinishReasonChunk => vec![
+                    format!(
+                        "data: {{\"choices\":[{{\"delta\":{{\"content\":{}}},\"finish_reason\":\"\"}}]}}\n\n",
+                        serde_json::to_string("**闭环（Closed loop）**指").unwrap()
+                    ),
+                    format!(
+                        "data: {{\"choices\":[{{\"delta\":{{\"content\":{}}},\"finish_reason\":\"stop\"}}]}}\n\n",
+                        serde_json::to_string(&format!("输出反馈回输入以持续修正。{trailer}")).unwrap()
+                    ),
+                    "data: [DONE]\n\n".to_owned(),
+                ],
+                Scenario::TruncatedLength => vec![
+                    format!(
+                        "data: {{\"choices\":[{{\"delta\":{{\"content\":{}}}}}]}}\n\n",
+                        serde_json::to_string("**闭环**：输出反馈").unwrap()
+                    ),
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"\"},\"finish_reason\":\"length\"}]}\n\n".to_owned(),
+                ],
+                Scenario::CompletedEmptyBody => vec![
+                    format!(
+                        "data: {{\"choices\":[{{\"delta\":{{\"content\":{}}},\"finish_reason\":\"stop\"}}]}}\n\n",
+                        serde_json::to_string(&trailer).unwrap()
+                    ),
+                    "data: [DONE]\n\n".to_owned(),
+                ],
+            };
+            for frame in frames {
+                stream.write_all(frame.as_bytes()).expect("write frame");
+                stream.flush().expect("flush");
+            }
+        });
+
+        let settings = settings_for_url(&base_url);
+        let client = ProviderClient::new(TransportLimits {
+            connect_timeout: Duration::from_secs(2),
+            total_timeout: Duration::from_secs(5),
+            stream_idle_timeout: Duration::from_secs(5),
+            stream_total_timeout: Duration::from_secs(10),
+            max_response_bytes: 1024 * 1024,
+            max_retries: 0,
+            retry_delay: Duration::from_millis(5),
+            accept_invalid_certs: false,
+        })
+        .expect("client");
+        let cancel = CancellationToken::new();
+        let mut deltas = Vec::new();
+        let response = AppCore::execute_text_task_stream_snapshot(
+            &settings,
+            &client,
+            "k",
+            "Closed loop",
+            &LanguagePair::new("en", "zh-CN"),
+            "closed-loop-summary",
+            TextTask::Summarize,
+            None,
+            None,
+            None,
+            &cancel,
+            |d| deltas.push(d.to_owned()),
+        )
+        .await
+        .expect("stream response");
+        worker.join().expect("worker join");
+        response
+    }
+
+    let ok = run_case(Scenario::CompleteWithEmptyFinishReasonChunk).await;
+    assert!(!ok.result.is_partial);
+    assert_eq!(
+        ok.result.translated_text,
+        "**闭环（Closed loop）**指输出反馈回输入以持续修正。"
+    );
+    assert!(ok.diagnostics.elapsed_ms >= ok.diagnostics.response_headers_ms);
+    assert!(ok.diagnostics.first_wire_event_ms.is_some());
+    assert!(ok.diagnostics.first_delta_ms.is_some());
+
+    let truncated = run_case(Scenario::TruncatedLength).await;
+    assert!(
+        truncated.result.is_partial,
+        "real length truncation must remain partial"
+    );
+    assert_eq!(truncated.result.translated_text, "**闭环**：输出反馈");
+    assert!(
+        truncated
+            .result
+            .warnings
+            .iter()
+            .any(|w| w.contains("长度上限"))
+    );
+
+    let empty = run_case(Scenario::CompletedEmptyBody).await;
+    assert!(
+        !empty.result.is_partial,
+        "completed empty body must not impersonate truncation"
+    );
+    assert_eq!(empty.result.translated_text.trim(), "");
+}
+
+#[tokio::test]
+async fn stalled_response_headers_time_out_within_idle_budget_and_retry_reports_phase_breakdown() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let base_url = format!("http://{}", listener.local_addr().expect("addr"));
+    let worker = thread::spawn(move || {
+        // Attempt 1: accept TCP, read request, then hold open silently on its own
+        // thread so Attempt 2 is accepted without waiting for Attempt 1's linger.
+        let (mut stalled, _) = listener.accept().expect("accept 1");
+        let hold = thread::spawn(move || {
+            let _ = read_request(&mut stalled);
+            thread::sleep(Duration::from_millis(250));
+            drop(stalled);
+        });
+
+        // Attempt 2: respond quickly with headers + chunked SSE + trailer.
+        let (mut ok_stream, _) = listener.accept().expect("accept 2");
+        let req = read_request(&mut ok_stream);
+        let delimiter = extract_delimiter(&req);
+        let header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nConnection: close\r\n\r\n";
+        ok_stream.write_all(header.as_bytes()).expect("headers");
+        ok_stream.flush().expect("flush headers");
+        thread::sleep(Duration::from_millis(20));
+        let frame = format!(
+            "data: {{\"choices\":[{{\"delta\":{{\"content\":{}}},\"finish_reason\":\"stop\"}}]}}\n\n",
+            serde_json::to_string(&format!(
+                "**闭环**摘要。\n{delimiter}\n{{\"detected_source_lang\":\"en\",\"transcription\":\"\",\"explanation\":\"\",\"warnings\":[]}}"
+            ))
+            .unwrap()
+        );
+        ok_stream.write_all(frame.as_bytes()).expect("frame");
+        ok_stream.write_all(b"data: [DONE]\n\n").expect("done");
+        ok_stream.flush().expect("flush");
+        hold.join().expect("stalled connection join");
+    });
+
+    let settings = settings_for_url(&base_url);
+    let client = ProviderClient::new(TransportLimits {
+        connect_timeout: Duration::from_secs(2),
+        total_timeout: Duration::from_secs(5),
+        stream_idle_timeout: Duration::from_millis(120),
+        stream_total_timeout: Duration::from_secs(10),
+        max_response_bytes: 1024 * 1024,
+        max_retries: 1,
+        retry_delay: Duration::from_millis(15),
+        accept_invalid_certs: false,
+    })
+    .expect("client");
+    let started = Instant::now();
+    let cancel = CancellationToken::new();
+    let response = AppCore::execute_text_task_stream_snapshot(
+        &settings,
+        &client,
+        "k",
+        "Closed loop",
+        &LanguagePair::new("en", "zh-CN"),
+        "headers-timeout-retry",
+        TextTask::Summarize,
+        None,
+        None,
+        None,
+        &cancel,
+        |_| {},
+    )
+    .await
+    .expect("retry recovers stalled headers");
+    worker.join().expect("worker join");
+
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "must recover before stream_total_timeout"
+    );
+    assert_eq!(response.diagnostics.attempts, 2);
+    assert!(response.diagnostics.retry_delay_ms >= 10);
+    assert!(response.diagnostics.response_headers_ms >= 120);
+    assert!(
+        response.diagnostics.first_wire_event_ms.unwrap_or(0)
+            >= response.diagnostics.response_headers_ms
+    );
+    assert!(response.diagnostics.first_delta_ms.is_some());
+    assert!(response.diagnostics.elapsed_ms >= response.diagnostics.response_headers_ms);
+    assert_eq!(response.result.translated_text, "**闭环**摘要。");
+}

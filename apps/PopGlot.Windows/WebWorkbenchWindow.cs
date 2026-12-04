@@ -9,7 +9,6 @@ using System.Windows.Shell;
 using System.Windows.Threading;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
-using PopGlot.Windows.Sections;
 using PopGlot.Windows.Services;
 using PopGlot.Windows.Services.AiConnections;
 using MediaColor = System.Windows.Media.Color;
@@ -32,13 +31,13 @@ internal sealed partial class WebWorkbenchWindow : Window
     private readonly Action _shellSettingsChangedHandler;
     private readonly Dictionary<string, CancellationTokenSource> _summaryCts = new(StringComparer.Ordinal);
     private readonly Dictionary<string, long> _activeSummaryRequestIds = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, StreamDispatchCoalescer<string>> _activeSummaryCoalescers = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, IncrementalStreamCoalescer> _activeSummaryCoalescers = new(StringComparer.Ordinal);
     private readonly Dictionary<int, CancellationTokenSource> _laneCts = new();
     private readonly Dictionary<int, long> _activeLaneRequestIds = new();
-    private readonly Dictionary<int, StreamDispatchCoalescer<object>> _activeLaneCoalescers = new();
+    private readonly Dictionary<int, IncrementalStreamCoalescer> _activeLaneCoalescers = new();
 
     private CancellationTokenSource? _batchCts;
-    private StreamDispatchCoalescer<object>? _activeBatchCoalescer;
+    private IncrementalStreamCoalescer? _activeBatchCoalescer;
     private long _activeBatchRequestId;
     private long _latestEngineCommitSeq;
     private ComparisonBatchResult? _lastBatch;
@@ -195,10 +194,20 @@ internal sealed partial class WebWorkbenchWindow : Window
 
         StateChanged += (_, _) => UpdateWindowStateChrome();
         Deactivated += (_, _) => SetHotkeysSuspendedCallback?.Invoke(false);
+        PreviewKeyDown += (_, e) =>
+        {
+            var action = InterfaceKeys.Resolve(InterfaceKeys.Normalize(e), System.Windows.Input.Keyboard.Modifiers);
+            if (!_view.IsKeyboardFocusWithin && action is InterfaceAction.Workbench or InterfaceAction.Library)
+            {
+                e.Handled = true;
+                ShowSurface(action == InterfaceAction.Library ? "library" : "workbench");
+            }
+        };
         Activated += (_, _) =>
         {
             if (_webReady && !_lifetime.IsCancellationRequested)
             {
+                if (!_view.IsKeyboardFocusWithin) _view.Focus();
                 _ = PushStateSyncAsync(retranslate: false, force: false);
             }
         };
@@ -425,7 +434,8 @@ internal sealed partial class WebWorkbenchWindow : Window
                     SupportsSummary: route?.SupportsSummary ?? false,
                     ProfileId: route?.Profile?.Id,
                     IsPartial: isPartial,
-                    IsCancelled: isCancelled);
+                    IsCancelled: isCancelled,
+                    IsMarkdown: item.Stage == ComparisonSlotStage.Completed && !string.IsNullOrWhiteSpace(text));
 
                 var slotCompleted = item.Stage == ComparisonSlotStage.Completed && !string.IsNullOrWhiteSpace(text);
                 anyCompleted |= slotCompleted;
@@ -475,7 +485,7 @@ internal sealed partial class WebWorkbenchWindow : Window
             var profileId = current.Profile?.Id;
             var supportsSummary = _coordinator.EvaluateSummaryCapability(profileId).State == RouteCapabilityState.Available;
             var trimmedSource = (handoff.Source ?? string.Empty).Trim();
-            var pairs = TranslateSection.TryBuildSafeSentencePairs(trimmedSource, handoff.CarriedTranslation, out var aligned, out _, out _)
+            var pairs = SentenceAlignment.TryBuildSafeSentencePairs(trimmedSource, handoff.CarriedTranslation, out var aligned, out _, out _)
                 ? aligned.Select(pair => new SentencePair(pair.Source, pair.Target)).ToArray()
                 : null;
 
@@ -489,7 +499,8 @@ internal sealed partial class WebWorkbenchWindow : Window
                     Pairs: pairs,
                     BrandKey: brandKey,
                     SupportsSummary: supportsSummary,
-                    ProfileId: profileId),
+                    ProfileId: profileId,
+                    IsMarkdown: true),
             ];
             effectiveRoutes = 1;
             effectiveTranslate = false;
@@ -1037,11 +1048,33 @@ internal sealed partial class WebWorkbenchWindow : Window
                 break;
             }
 
+            case "cancelSummary":
+            {
+                var targetKey = request.TryGetProperty("targetKey", out var tkProp) && tkProp.ValueKind == JsonValueKind.String
+                    ? tkProp.GetString()
+                    : null;
+                long? cancelReqId = request.TryGetProperty("requestId", out var reqIdProp) &&
+                                    reqIdProp.ValueKind == JsonValueKind.Number &&
+                                    reqIdProp.TryGetInt64(out var parsedReqId)
+                    ? parsedReqId
+                    : null;
+                if (string.IsNullOrWhiteSpace(targetKey))
+                {
+                    CancelAllSummaries(cancelReqId);
+                }
+                else
+                {
+                    CancelSummaryWork(targetKey, cancelReqId);
+                }
+                break;
+            }
+
             case "cancelTranslation":
             {
                 long cancelReqId = 0;
                 int cancelLane = 0;
                 var clear = request.TryGetProperty("clear", out var clrProp) && clrProp.ValueKind == JsonValueKind.True;
+                var cancelSummaries = request.TryGetProperty("cancelSummaries", out var csProp) && csProp.ValueKind == JsonValueKind.True;
                 var hasReqId = request.TryGetProperty("requestId", out var reqIdProp) &&
                                reqIdProp.ValueKind == JsonValueKind.Number &&
                                reqIdProp.TryGetInt64(out cancelReqId);
@@ -1057,10 +1090,12 @@ internal sealed partial class WebWorkbenchWindow : Window
                 else if (hasLane)
                 {
                     CancelLaneWork(cancelLane, hasReqId ? cancelReqId : null);
+                    if (cancelSummaries) CancelSummaryWork($"lane:{cancelLane}", null);
                 }
                 else
                 {
                     CancelBatchWork(hasReqId ? cancelReqId : null);
+                    if (cancelSummaries) CancelAllSummaries(null);
                 }
                 break;
             }
@@ -1068,6 +1103,53 @@ internal sealed partial class WebWorkbenchWindow : Window
             case "setWorkbenchEngines":
                 await HandleSetWorkbenchEnginesAsync(request);
                 break;
+
+            case "resyncStream":
+            {
+                var lane = request.TryGetProperty("lane", out var laneProp) &&
+                           laneProp.ValueKind == JsonValueKind.Number &&
+                           laneProp.TryGetInt32(out var parsedLane)
+                    ? parsedLane
+                    : 0;
+                var reqId = request.TryGetProperty("requestId", out var reqProp) &&
+                            reqProp.ValueKind == JsonValueKind.Number &&
+                            reqProp.TryGetInt64(out var parsedReqId)
+                    ? parsedReqId
+                    : 0L;
+                if (lane == 0 && _activeBatchCoalescer is { } batchCoalescer &&
+                    (reqId == 0 || _activeBatchRequestId == reqId))
+                {
+                    batchCoalescer.RequestResync();
+                }
+                else if (_activeLaneCoalescers.TryGetValue(lane, out var laneCoalescer) &&
+                         (!_activeLaneRequestIds.TryGetValue(lane, out var activeLaneReqId) ||
+                          reqId == 0 ||
+                          activeLaneReqId == reqId))
+                {
+                    laneCoalescer.RequestResync();
+                }
+                break;
+            }
+
+            case "resyncSummary":
+            {
+                var targetKey = request.TryGetProperty("targetKey", out var tkProp) && tkProp.ValueKind == JsonValueKind.String
+                    ? tkProp.GetString()
+                    : null;
+                long? reqId = request.TryGetProperty("requestId", out var reqProp) &&
+                              reqProp.ValueKind == JsonValueKind.Number &&
+                              reqProp.TryGetInt64(out var parsedReqId)
+                    ? parsedReqId
+                    : null;
+                if (!string.IsNullOrWhiteSpace(targetKey) &&
+                    _activeSummaryCoalescers.TryGetValue(targetKey, out var sumCoalescer) &&
+                    _activeSummaryRequestIds.TryGetValue(targetKey, out var activeId) &&
+                    (reqId is null || activeId == reqId.Value))
+                {
+                    sumCoalescer.RequestResync();
+                }
+                break;
+            }
         }
     }
 
@@ -1325,20 +1407,21 @@ internal sealed partial class WebWorkbenchWindow : Window
         _summaryCts[targetKey] = cts;
         _activeSummaryRequestIds[targetKey] = requestId;
         var token = cts.Token;
-        var coalescer = new StreamDispatchCoalescer<string>(
-            Dispatcher,
-            accumulated =>
+        var coalescer = new IncrementalStreamCoalescer(
+            DispatchOnUiThread,
+            payload =>
             {
                 if (!token.IsCancellationRequested &&
                     _activeSummaryRequestIds.TryGetValue(targetKey, out var activeId) &&
                     activeId == requestId)
                 {
-                    Send(new { type = "summaryDelta", targetKey, requestId, text = accumulated }, token);
+                    Send(payload, token);
                 }
             },
             token);
         _activeSummaryCoalescers[targetKey] = coalescer;
 
+        var streamBuffer = new System.Text.StringBuilder();
         try
         {
             var capability = _coordinator.EvaluateSummaryCapability(profileId);
@@ -1363,14 +1446,46 @@ internal sealed partial class WebWorkbenchWindow : Window
             var response = await _coordinator.RunSummaryTaskAsync(
                 snapshot,
                 token,
-                onDelta: accumulated =>
+                explicitProfileId: profileId,
+                onDeltaIncremental: (delta, startOffset, _) =>
                 {
-                    if (!token.IsCancellationRequested)
+                    if (token.IsCancellationRequested) return;
+                    if (startOffset == streamBuffer.Length)
                     {
-                        coalescer.Enqueue(accumulated);
+                        streamBuffer.Append(delta);
                     }
-                },
-                explicitProfileId: profileId);
+                    else
+                    {
+                        streamBuffer.Clear();
+                        streamBuffer.Append(delta);
+                    }
+
+                    coalescer.EnqueueDelta(
+                        delta,
+                        startOffset,
+                        () => streamBuffer.ToString(),
+                        (chunk, offset, totalLen, seq, _) => new
+                        {
+                            type = "summaryDelta",
+                            targetKey,
+                            requestId,
+                            delta = chunk,
+                            offset,
+                            totalLength = totalLen,
+                            seq,
+                        },
+                        (_, seq, fullText, totalLen) => new
+                        {
+                            type = "summaryDelta",
+                            targetKey,
+                            requestId,
+                            text = fullText,
+                            offset = 0L,
+                            totalLength = totalLen,
+                            isSnapshot = true,
+                            seq,
+                        });
+                });
 
             coalescer.Complete();
             if (token.IsCancellationRequested ||
@@ -1380,28 +1495,48 @@ internal sealed partial class WebWorkbenchWindow : Window
                 return;
             }
 
-            var note = string.Join(
-                "\n",
-                new[] { response.Result.Explanation }
-                    .Concat(response.Result.Warnings)
-                    .Where(line => !string.IsNullOrWhiteSpace(line))
-                    .Select(line => line.Trim()));
+            var summaryText = response.Result.TranslatedText ?? string.Empty;
+            var note = SummaryLifecycleCoordinator.FormatSummaryNotes(response.Result);
+            var incomplete = response.Result.IsPartial || string.IsNullOrWhiteSpace(summaryText);
 
             Send(new
             {
                 type = "summaryResult",
                 targetKey,
                 requestId,
-                text = response.Result.TranslatedText ?? string.Empty,
+                text = summaryText,
                 notes = note,
-                error = response.Result.IsPartial || string.IsNullOrWhiteSpace(response.Result.TranslatedText)
-                    ? "要点未完整返回，请重试。"
+                isPartial = response.Result.IsPartial,
+                isMarkdown = !string.IsNullOrWhiteSpace(summaryText),
+                error = incomplete
+                    ? SummaryLifecycleCoordinator.BuildIncompleteSummaryMessage(response.Result)
                     : (string?)null,
             }, token);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            coalescer.Complete();
         }
         catch (OperationCanceledException)
         {
             coalescer.Complete();
+            if (_activeSummaryRequestIds.TryGetValue(targetKey, out var currentId) &&
+                currentId == requestId)
+            {
+                var partialText = streamBuffer.Length > 0 ? streamBuffer.ToString() : string.Empty;
+                var hasPartial = !string.IsNullOrWhiteSpace(partialText);
+                Send(new
+                {
+                    type = "summaryResult",
+                    targetKey,
+                    requestId,
+                    text = partialText,
+                    notes = string.Empty,
+                    isPartial = hasPartial,
+                    isMarkdown = hasPartial,
+                    error = "配置已变更，要点生成已取消。",
+                }, token);
+            }
         }
         catch (Exception ex)
         {
@@ -1410,13 +1545,17 @@ internal sealed partial class WebWorkbenchWindow : Window
                 _activeSummaryRequestIds.TryGetValue(targetKey, out var currentId) &&
                 currentId == requestId)
             {
+                var partialText = streamBuffer.Length > 0 ? streamBuffer.ToString() : string.Empty;
+                var hasPartial = !string.IsNullOrWhiteSpace(partialText);
                 Send(new
                 {
                     type = "summaryResult",
                     targetKey,
                     requestId,
-                    text = string.Empty,
+                    text = partialText,
                     notes = string.Empty,
+                    isPartial = hasPartial,
+                    isMarkdown = hasPartial,
                     error = ex.Message,
                 }, token);
             }
@@ -1428,6 +1567,15 @@ internal sealed partial class WebWorkbenchWindow : Window
             {
                 _activeSummaryCoalescers.Remove(targetKey);
             }
+            if (_activeSummaryRequestIds.TryGetValue(targetKey, out var curId) && curId == requestId)
+            {
+                _activeSummaryRequestIds.Remove(targetKey);
+            }
+            if (_summaryCts.TryGetValue(targetKey, out var curCts) && ReferenceEquals(curCts, cts))
+            {
+                _summaryCts.Remove(targetKey);
+            }
+            cts.Dispose();
         }
     }
 
@@ -1527,8 +1675,8 @@ internal sealed partial class WebWorkbenchWindow : Window
             _activeLaneRequestIds[lane] = clientRequestId;
             var laneToken = laneCts.Token;
             var epoch = Interlocked.Increment(ref _epoch);
-            var laneCoalescer = new StreamDispatchCoalescer<object>(
-                Dispatcher,
+            var laneCoalescer = new IncrementalStreamCoalescer(
+                DispatchOnUiThread,
                 payload =>
                 {
                     if (!laneToken.IsCancellationRequested &&
@@ -1547,20 +1695,7 @@ internal sealed partial class WebWorkbenchWindow : Window
                 var progress = new Progress<ComparisonSlotUpdate>(update =>
                 {
                     if (laneToken.IsCancellationRequested) return;
-                    var text = update.Stage == ComparisonSlotStage.Streaming
-                        ? update.StreamUpdate?.AccumulatedText ?? string.Empty
-                        : update.TerminalSession?.TranslatedText ?? string.Empty;
-                    var result = ToComparisonResult(route, update.TerminalSession, text, update.Stage == ComparisonSlotStage.Standby);
-                    var running = update.Stage is ComparisonSlotStage.Waiting or ComparisonSlotStage.Streaming;
-                    var payload = new { Lane = lane, Result = result, Running = running, RequestId = clientRequestId };
-                    if (update.Stage == ComparisonSlotStage.Streaming)
-                    {
-                        laneCoalescer.Enqueue(payload);
-                    }
-                    else
-                    {
-                        laneCoalescer.FlushImmediate(payload);
-                    }
+                    EnqueueComparisonSlotUpdate(laneCoalescer, route, lane, update, clientRequestId);
                 });
 
                 var peerConcreteFreeProviders = route.FreeProvider == FreeEngineProvider.Auto
@@ -1621,8 +1756,8 @@ internal sealed partial class WebWorkbenchWindow : Window
                 var brandKey = ResolveCurrentSingleBrandKey(current.Profile);
                 var profileId = current.Profile?.Id;
                 var supportsSummary = _coordinator.EvaluateSummaryCapability(profileId).State == RouteCapabilityState.Available;
-                var singleCoalescer = new StreamDispatchCoalescer<object>(
-                    Dispatcher,
+                var singleCoalescer = new IncrementalStreamCoalescer(
+                    DispatchOnUiThread,
                     payload =>
                     {
                         if (!token.IsCancellationRequested &&
@@ -1634,6 +1769,14 @@ internal sealed partial class WebWorkbenchWindow : Window
                     token);
                 _activeBatchCoalescer = singleCoalescer;
 
+                var singleMeta = new UiResult(
+                    current.Label,
+                    string.Empty,
+                    null,
+                    Detail: current.Detail,
+                    BrandKey: brandKey,
+                    SupportsSummary: supportsSummary,
+                    ProfileId: profileId);
                 var progress = new Progress<TranslationStreamUpdate>(update =>
                 {
                     if (token.IsCancellationRequested) return;
@@ -1642,23 +1785,47 @@ internal sealed partial class WebWorkbenchWindow : Window
                         return;
                     }
 
-                    var streamResult = new UiResult(
-                        current.Label,
-                        update.Kind == TranslationStreamUpdateKind.Reset ? string.Empty : update.AccumulatedText,
-                        null,
-                        Detail: current.Detail,
-                        BrandKey: brandKey,
-                        SupportsSummary: supportsSummary,
-                        ProfileId: profileId);
-                    var payload = new { Lane = 0, Result = streamResult, Running = true, RequestId = clientRequestId };
                     if (update.Kind == TranslationStreamUpdateKind.Reset)
                     {
-                        singleCoalescer.FlushImmediate(payload);
+                        singleCoalescer.FlushImmediateSnapshot(
+                            string.Empty,
+                            true,
+                            (running, seq, fullText, _) => new
+                            {
+                                Lane = 0,
+                                Result = singleMeta with { Text = fullText },
+                                Running = running,
+                                RequestId = clientRequestId,
+                                IsSnapshot = true,
+                                Seq = seq,
+                            });
+                        return;
                     }
-                    else
-                    {
-                        singleCoalescer.Enqueue(payload);
-                    }
+
+                    singleCoalescer.EnqueueDelta(
+                        update.Delta,
+                        update.DeltaStartOffset,
+                        () => update.AccumulatedText,
+                        (chunk, offset, totalLen, seq, includeMeta) => new
+                        {
+                            Lane = 0,
+                            Delta = chunk,
+                            Offset = offset,
+                            TotalLength = totalLen,
+                            Seq = seq,
+                            Running = true,
+                            RequestId = clientRequestId,
+                            Meta = includeMeta ? singleMeta : null,
+                        },
+                        (running, seq, fullText, _) => new
+                        {
+                            Lane = 0,
+                            Result = singleMeta with { Text = fullText },
+                            Running = running,
+                            RequestId = clientRequestId,
+                            IsSnapshot = true,
+                            Seq = seq,
+                        });
                 });
 
                 var result = await _coordinator.TranslateTextAsync(
@@ -1672,7 +1839,7 @@ internal sealed partial class WebWorkbenchWindow : Window
                     return;
                 }
 
-                var pairs = TranslateSection.TryBuildSafeSentencePairs(source, result.TranslatedText, out var aligned, out _, out _)
+                var pairs = SentenceAlignment.TryBuildSafeSentencePairs(source, result.TranslatedText, out var aligned, out _, out _)
                     ? aligned.Select(pair => new SentencePair(pair.Source, pair.Target)).ToArray()
                     : null;
 
@@ -1705,8 +1872,8 @@ internal sealed partial class WebWorkbenchWindow : Window
                 for (var idx = 0; idx < routes.Count; idx++)
                 {
                     slotIndexToLane[routes[idx].Index] = idx;
-                    var laneCoalescer = new StreamDispatchCoalescer<object>(
-                        Dispatcher,
+                    var laneCoalescer = new IncrementalStreamCoalescer(
+                        DispatchOnUiThread,
                         payload =>
                         {
                             if (!token.IsCancellationRequested &&
@@ -1723,23 +1890,9 @@ internal sealed partial class WebWorkbenchWindow : Window
                 {
                     if (token.IsCancellationRequested) return;
                     if (!slotIndexToLane.TryGetValue(update.SlotIndex, out var laneIndex)) return;
-                    var route = routes[laneIndex];
-                    var streamText = update.Stage == ComparisonSlotStage.Streaming
-                        ? update.StreamUpdate?.AccumulatedText ?? string.Empty
-                        : update.TerminalSession?.TranslatedText ?? string.Empty;
-                    var result = ToComparisonResult(route, update.TerminalSession, streamText, update.Stage == ComparisonSlotStage.Standby);
-                    var running = update.Stage is ComparisonSlotStage.Waiting or ComparisonSlotStage.Streaming;
-                    var payload = new { Lane = laneIndex, Result = result, Running = running, RequestId = clientRequestId };
                     if (_activeLaneCoalescers.TryGetValue(laneIndex, out var laneCoalescer))
                     {
-                        if (update.Stage == ComparisonSlotStage.Streaming)
-                        {
-                            laneCoalescer.Enqueue(payload);
-                        }
-                        else
-                        {
-                            laneCoalescer.FlushImmediate(payload);
-                        }
+                        EnqueueComparisonSlotUpdate(laneCoalescer, routes[laneIndex], laneIndex, update, clientRequestId);
                     }
                 });
 
@@ -1853,22 +2006,41 @@ internal sealed partial class WebWorkbenchWindow : Window
         _laneCts.Clear();
     }
 
-    private void CancelAllInFlight()
+    internal void CancelSummaryWork(string targetKey, long? requestId = null)
     {
-        CancelTranslationWork();
-        _activeSummaryRequestIds.Clear();
-        foreach (var coalescer in _activeSummaryCoalescers.Values)
+        if (!_activeSummaryRequestIds.TryGetValue(targetKey, out var activeId))
+        {
+            return;
+        }
+        if (requestId is not null && activeId != requestId.Value)
+        {
+            return;
+        }
+        _activeSummaryRequestIds.Remove(targetKey);
+        if (_activeSummaryCoalescers.Remove(targetKey, out var coalescer))
         {
             coalescer.Complete();
         }
-        _activeSummaryCoalescers.Clear();
-        foreach (var cts in _summaryCts.Values)
+        if (_summaryCts.Remove(targetKey, out var cts))
         {
             try { cts.Cancel(); }
             catch (ObjectDisposedException) { }
             cts.Dispose();
         }
-        _summaryCts.Clear();
+    }
+
+    internal void CancelAllSummaries(long? requestId = null)
+    {
+        foreach (var targetKey in _activeSummaryRequestIds.Keys.ToArray())
+        {
+            CancelSummaryWork(targetKey, requestId);
+        }
+    }
+
+    private void CancelAllInFlight()
+    {
+        CancelTranslationWork();
+        CancelAllSummaries();
     }
 
     private static void RecordMaxLong(ref long location, long value)
@@ -1913,6 +2085,7 @@ internal sealed partial class WebWorkbenchWindow : Window
         }, _lifetime.Token);
         if (_lifetime.IsCancellationRequested) return;
         _webReady = true;
+        if (IsActive && !_view.IsKeyboardFocusWithin) _view.Focus();
         _lastSyncedStamp = stamp with { Offline = statePayload.OfflineMode };
         var sources = LanguageCatalog.Sources.Select(s => new { tag = s.Tag, displayName = s.DisplayName }).ToArray();
         var targets = LanguageCatalog.Targets.Select(t => new { tag = t.Tag, displayName = t.DisplayName }).ToArray();
@@ -2150,12 +2323,14 @@ internal sealed partial class WebWorkbenchWindow : Window
                              FreeEngineProvider.Auto,
                              FreeEngineProvider.Google,
                              FreeEngineProvider.Bing,
-                             FreeEngineProvider.Youdao,
+
                              FreeEngineProvider.MyMemory,
                              FreeEngineProvider.Yandex,
+                             FreeEngineProvider.Tencent,
+                             FreeEngineProvider.Volcengine,
                          })
                 {
-                    if (fp != FreeEngineProvider.Auto && shell.IsFreeRouteDisabled(fp))
+                    if (shell.IsFreeRouteDisabled(fp))
                     {
                         continue;
                     }
@@ -2309,14 +2484,34 @@ internal sealed partial class WebWorkbenchWindow : Window
         };
     }
 
-    private static UiResult ToResult(string label, TranslationSession? session) =>
-        new(
+    private static UiResult ToResult(string label, TranslationSession? session)
+    {
+        var errorOrHint = session?.Error?.Message;
+        if (string.IsNullOrWhiteSpace(errorOrHint))
+        {
+            if (session?.Stage == TranslationSessionStage.Cancelled)
+            {
+                errorOrHint = "已取消";
+            }
+            else if (session?.Stage == TranslationSessionStage.Partial)
+            {
+                var hasText = !string.IsNullOrWhiteSpace(session.TranslatedText);
+                var status = TranslationStatusText.Resolve(session.Stage, hasText, null, session.Warnings);
+                errorOrHint = TranslationStatusText.FailureReason(session.Warnings)
+                    ?? status.BannerText
+                    ?? (session.Warnings.Count > 0 ? string.Join(" ", session.Warnings) : "输出截断，内容不完整");
+            }
+        }
+
+        return new(
             label,
             session?.TranslatedText ?? string.Empty,
-            session?.Error?.Message ?? (session?.Stage == TranslationSessionStage.Cancelled ? "已取消" : null),
+            errorOrHint,
             ElapsedMs: (long)(session?.Timing.TotalElapsedMs ?? 0),
             IsPartial: session?.Stage == TranslationSessionStage.Partial,
-            IsCancelled: session?.Stage == TranslationSessionStage.Cancelled);
+            IsCancelled: session?.Stage == TranslationSessionStage.Cancelled,
+            IsMarkdown: session?.Stage == TranslationSessionStage.Completed && !string.IsNullOrWhiteSpace(session.TranslatedText));
+    }
 
     private static string ResolveCurrentSingleBrandKey(ProviderProfile? profile)
     {
@@ -2430,147 +2625,92 @@ internal sealed partial class WebWorkbenchWindow : Window
         }
     }
 
-    private sealed class StreamDispatchCoalescer<T> : IDisposable
+    private void DispatchOnUiThread(Action action)
     {
-        private readonly Dispatcher _dispatcher;
-        private readonly Action<T> _dispatch;
-        private readonly double _intervalMs;
-        private readonly object _gate = new();
-        private readonly CancellationTokenSource _cts;
-        private readonly CancellationToken _token;
-        private T? _pending;
-        private bool _hasPending;
-        private bool _flushScheduled;
-        private bool _disposed;
-        private long _lastDispatchTicks;
-
-        public StreamDispatchCoalescer(
-            Dispatcher dispatcher,
-            Action<T> dispatch,
-            CancellationToken cancellationToken,
-            double intervalMs = 55)
+        if (_lifetime.IsCancellationRequested) return;
+        if (Dispatcher.CheckAccess())
         {
-            _dispatcher = dispatcher;
-            _dispatch = dispatch;
-            _intervalMs = intervalMs;
-            _cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            _token = _cts.Token;
+            action();
+            return;
         }
+        _ = Dispatcher.BeginInvoke(action);
+    }
 
-        public void Enqueue(T value)
+    private static void EnqueueComparisonSlotUpdate(
+        IncrementalStreamCoalescer laneCoalescer,
+        ComparisonRouteSnapshot route,
+        int laneIndex,
+        ComparisonSlotUpdate update,
+        long clientRequestId)
+    {
+        var running = update.Stage is ComparisonSlotStage.Waiting or ComparisonSlotStage.Streaming;
+        if (update.Stage == ComparisonSlotStage.Streaming && update.StreamUpdate is { } streamUpdate)
         {
-            var dispatchNow = false;
-            var scheduleFlush = false;
-            long delayMs = 0;
-
-            lock (_gate)
+            if (streamUpdate.Kind == TranslationStreamUpdateKind.Reset)
             {
-                if (_disposed || _cts.IsCancellationRequested)
-                {
-                    return;
-                }
-                var now = System.Diagnostics.Stopwatch.GetTimestamp();
-                var elapsedMs = _lastDispatchTicks == 0
-                    ? _intervalMs
-                    : System.Diagnostics.Stopwatch.GetElapsedTime(_lastDispatchTicks, now).TotalMilliseconds;
-
-                if (!_flushScheduled && elapsedMs >= _intervalMs)
-                {
-                    _lastDispatchTicks = now;
-                    _pending = default;
-                    _hasPending = false;
-                    dispatchNow = true;
-                }
-                else
-                {
-                    _pending = value;
-                    _hasPending = true;
-                    if (!_flushScheduled)
+                laneCoalescer.FlushImmediateSnapshot(
+                    string.Empty,
+                    running,
+                    (isRunning, seq, fullText, _) => new
                     {
-                        _flushScheduled = true;
-                        scheduleFlush = true;
-                        delayMs = Math.Max(10, (long)Math.Ceiling(_intervalMs - Math.Max(0, elapsedMs)));
-                    }
-                }
-            }
-
-            if (dispatchNow)
-            {
-                DispatchIfActive(value);
+                        Lane = laneIndex,
+                        Result = ToComparisonResult(route, update.TerminalSession, fullText, false),
+                        Running = isRunning,
+                        RequestId = clientRequestId,
+                        IsSnapshot = true,
+                        Seq = seq,
+                    });
                 return;
             }
 
-            if (scheduleFlush)
+            if (streamUpdate.Kind == TranslationStreamUpdateKind.Delta)
             {
-                var token = _token;
-                _ = Task.Delay((int)delayMs, token).ContinueWith(_ =>
-                {
-                    T? toSend = default;
-                    var shouldSend = false;
-                    lock (_gate)
+                var laneMeta = ToComparisonResult(route, update.TerminalSession, string.Empty, false);
+                laneCoalescer.EnqueueDelta(
+                    streamUpdate.Delta,
+                    streamUpdate.DeltaStartOffset,
+                    () => streamUpdate.AccumulatedText,
+                    (chunk, offset, totalLen, seq, includeMeta) => new
                     {
-                        _flushScheduled = false;
-                        if (!_disposed && !token.IsCancellationRequested && _hasPending)
-                        {
-                            toSend = _pending;
-                            _pending = default;
-                            _hasPending = false;
-                            _lastDispatchTicks = System.Diagnostics.Stopwatch.GetTimestamp();
-                            shouldSend = true;
-                        }
-                    }
-                    if (shouldSend && toSend is not null)
+                        Lane = laneIndex,
+                        Delta = chunk,
+                        Offset = offset,
+                        TotalLength = totalLen,
+                        Seq = seq,
+                        Running = true,
+                        RequestId = clientRequestId,
+                        Meta = includeMeta ? laneMeta : null,
+                    },
+                    (isRunning, seq, fullText, _) => new
                     {
-                        DispatchIfActive(toSend);
-                    }
-                }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-            }
-        }
-
-        public void FlushImmediate(T value)
-        {
-            lock (_gate)
-            {
-                if (_disposed || _cts.IsCancellationRequested)
-                {
-                    return;
-                }
-                _pending = default;
-                _hasPending = false;
-                _lastDispatchTicks = System.Diagnostics.Stopwatch.GetTimestamp();
-            }
-            DispatchIfActive(value);
-        }
-
-        private void DispatchIfActive(T value)
-        {
-            if (_cts.IsCancellationRequested) return;
-            if (_dispatcher.CheckAccess())
-            {
-                if (!_cts.IsCancellationRequested) _dispatch(value);
+                        Lane = laneIndex,
+                        Result = ToComparisonResult(route, update.TerminalSession, fullText, false),
+                        Running = isRunning,
+                        RequestId = clientRequestId,
+                        IsSnapshot = true,
+                        Seq = seq,
+                    });
                 return;
             }
-            _ = _dispatcher.BeginInvoke(() =>
+        }
+
+        var snapshotResult = ToComparisonResult(
+            route,
+            update.TerminalSession,
+            update.TerminalSession?.TranslatedText ?? string.Empty,
+            update.Stage == ComparisonSlotStage.Standby);
+        laneCoalescer.FlushImmediateSnapshot(
+            snapshotResult.Text,
+            running,
+            (isRunning, seq, fullText, _) => new
             {
-                if (!_cts.IsCancellationRequested) _dispatch(value);
+                Lane = laneIndex,
+                Result = snapshotResult with { Text = fullText },
+                Running = isRunning,
+                RequestId = clientRequestId,
+                IsSnapshot = true,
+                Seq = seq,
             });
-        }
-
-        public void Complete()
-        {
-            lock (_gate)
-            {
-                if (_disposed) return;
-                _disposed = true;
-                _hasPending = false;
-                _pending = default;
-                _flushScheduled = false;
-                try { _cts.Cancel(); } catch (ObjectDisposedException) { }
-                _cts.Dispose();
-            }
-        }
-
-        public void Dispose() => Complete();
     }
 
     private sealed record StateSnapshot(
@@ -2598,5 +2738,6 @@ internal sealed partial class WebWorkbenchWindow : Window
         bool SupportsSummary = false,
         string? ProfileId = null,
         bool IsPartial = false,
-        bool IsCancelled = false);
+        bool IsCancelled = false,
+        bool IsMarkdown = false);
 }

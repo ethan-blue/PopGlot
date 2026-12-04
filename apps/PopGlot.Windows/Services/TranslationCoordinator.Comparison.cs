@@ -8,6 +8,7 @@ internal sealed partial class TranslationCoordinator
         new(ComparisonSettings.MaxEngines, ComparisonSettings.MaxEngines);
 
     internal static int AvailableComparisonSlotsForTest => ComparisonTransportGate.CurrentCount;
+    internal TimeSpan ComparisonQueueTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
     internal IReadOnlyList<ComparisonRouteSnapshot> ResolveComparisonRoutes(
         ComparisonSettings? explicitSettings = null)
@@ -714,8 +715,17 @@ internal sealed partial class TranslationCoordinator
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
-            await ComparisonTransportGate.WaitAsync(cancellationToken).ConfigureAwait(false);
-            acquired = true;
+            acquired = await ComparisonTransportGate.WaitAsync(ComparisonQueueTimeout, cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!acquired)
+            {
+                session.Stage = TranslationSessionStage.Failed;
+                session.Error = new TranslationError(TranslationErrorKind.Timeout,
+                    "等待翻译引擎空闲超时，请重试。");
+                CloseInteractionTrace(session);
+                ReportTerminal(progress, epoch, route, attemptId, ComparisonSlotStage.Failed, session);
+                return session;
+            }
 
             var settings = _executor.GetSettings();
             var startTicks = Stopwatch.GetTimestamp();

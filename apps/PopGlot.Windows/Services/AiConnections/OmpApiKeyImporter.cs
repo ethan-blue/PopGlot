@@ -48,7 +48,8 @@ internal static class OmpApiKeyImporter
             throw new InvalidOperationException("未找到可导入的普通 API Key。OAuth 登录和远程凭据代理不能通过此入口导入。");
         var id = "omp-api-" + Guid.NewGuid().ToString("N");
         var profile = new ProviderProfile { Id = id, Name = $"{provider} · {model} · API 直连", ApiBaseUrl = mapping.BaseUrl,
-            TextEndpoint = "/chat/completions", TextModel = model, SupportsVision = false, VisionModel = "", CredentialRevision = 1, CredentialTarget = "PopGlot/provider/" + id };
+            TextEndpoint = "/chat/completions", TextModel = model, SupportsVision = false, VisionModel = "", CredentialRevision = 1,
+            CredentialTarget = "PopGlot/provider/" + id, CredentialOrigin = CredentialOriginBinding.NormalizeOrEmpty(mapping.BaseUrl) };
         ct.ThrowIfCancellationRequested(); CredentialStore.SaveApiKey(key, profile.CredentialTarget);
         try { ct.ThrowIfCancellationRequested(); ProfileManager.SaveCliProfile(profile, null, true); }
         catch (ProfileActivationException) { throw; }

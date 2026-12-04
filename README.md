@@ -4,123 +4,140 @@
 ![version](docs/badges/version.svg)
 ![license](docs/badges/license.svg)
 
-Windows 桌面划词翻译。选中文字，按 `Ctrl+Alt+W`，译文出现在光标旁。面向读英文技术内容的程序员：报错、注释、命令、文档。
+Windows 划词翻译工具。选中文字，按 `Ctrl+Alt+W`，译文显示在光标旁边。主要给读英文技术内容的程序员用：报错信息、代码注释、命令行帮助、文档。
 
-Select text, press `Ctrl+Alt+W`, read the translation next to the cursor. Built for programmers reading English technical content on Windows.
+Select text, press `Ctrl+Alt+W`, and the translation appears next to the cursor. Built for programmers who read English technical content on Windows.
 
 ## 下载
 
-两个包都自带 .NET 10 运行时，装完即用。Windows 10 / 11 x64。
+两个包都自带 .NET 10 运行时，Windows 10 / 11 x64 可直接运行。
 
-[![下载安装包](docs/badges/download-setup.svg)](https://github.com/ethan-blue/PopGlot/releases/download/v0.2.0/PopGlot-v0.2.0-win-x64-setup.exe)
-[![下载便携包](docs/badges/download-portable.svg)](https://github.com/ethan-blue/PopGlot/releases/download/v0.2.0/PopGlot-v0.2.0-win-x64.zip)
+[![下载安装包](docs/badges/download-setup.svg)](https://github.com/ethan-blue/PopGlot/releases/download/v0.2.1/PopGlot-v0.2.1-win-x64-setup.exe)
+[![下载便携包](docs/badges/download-portable.svg)](https://github.com/ethan-blue/PopGlot/releases/download/v0.2.1/PopGlot-v0.2.1-win-x64.zip)
 
 | 形态 | 文件 | 说明 |
 | --- | --- | --- |
-| 安装包 | `PopGlot-v0.2.0-win-x64-setup.exe`（约 57 MB） | 向导安装、开始菜单、卸载入口。升级直接跑新安装包，原地覆盖。 |
-| 便携 zip | `PopGlot-v0.2.0-win-x64.zip`（约 84 MB） | 解压运行 `PopGlot.exe`，不写注册表。 |
+| 安装包 | `PopGlot-v0.2.1-win-x64-setup.exe` | 安装向导、开始菜单和卸载入口。升级时直接运行新安装包，会原地覆盖旧版本。 |
+| 便携 zip | `PopGlot-v0.2.1-win-x64.zip` | 解压后运行 `PopGlot.exe`，不写注册表。 |
 
-安装包未签名，首次运行会有 SmartScreen 提示：点「更多信息」→「仍要运行」。校验文件完整性：
+安装包没有数字签名，首次运行会出现 SmartScreen 提示，点「更多信息」→「仍要运行」。文件大小和 SHA256 以发布页为准，可以用下面的命令核对：
 
 ```powershell
-(Get-FileHash .\PopGlot-v0.2.0-win-x64-setup.exe -Algorithm SHA256).Hash.ToLower()
+(Get-FileHash .\PopGlot-v0.2.1-win-x64-setup.exe -Algorithm SHA256).Hash.ToLower()
 ```
 
-和发布页同名附件的 `.sha256` 比对。全部版本见 [Releases](https://github.com/ethan-blue/PopGlot/releases)。
+结果和发布页同名的 `.sha256` 文件比对。历史版本见 [Releases](https://github.com/ethan-blue/PopGlot/releases)。
 
 ## 功能
 
 | | |
 | --- | --- |
-| 划词 | 任意程序里 `Ctrl+Alt+W`。原剪贴板按序列号恢复。 |
-| 截图 | `Ctrl+Alt+Space` 框选。默认本机 OCR，图片不出本机。 |
-| 固定区域 | `Ctrl+Shift+G` 一键截取已选固定区域并翻译（最多 8 个预设）。 |
-| 工作台 | `Ctrl+Alt+O`。上方输入原文，下方查看译文，最多可对照 6 路。 |
-| 查词 | `Ctrl+Alt+Q`。支持边输边译、紧凑小窗与完整大窗切换。 |
-| 引擎 | OpenAI 兼容、OpenAI Responses、Anthropic、Gemini、Ollama、LM Studio，支持自定义地址/模型/请求头，与公共翻译、自定义传统 API 分页配置。 |
-| 免费线路 | 提供 Google、MyMemory、有道词典、手动 Yandex 和自动优选；Bing 为实验性，需先测速成功。另支持自建 JSON POST 翻译 API、LibreTranslate / DeepLX、DeepL 官方与彩云模板（后两者需自己的凭据）。 |
-| 代理 | 支持跟随系统代理、直连、自定义 HTTP/SOCKS5，本地地址始终直连，支持国内线路直连加速。 |
-| 主题 | 跟随系统 / 浅色 / 深色。 |
+| 划词翻译 | 任意程序里选中文字后按 `Ctrl+Alt+W`。通过模拟复制读取选区，读完会恢复原剪贴板内容。 |
+| 截图翻译 | `Ctrl+Alt+Space` 框选屏幕。默认用 Windows 自带 OCR 在本机识别，图片不出本机。 |
+| 固定区域截图 | `Ctrl+Shift+G` 直接截取之前框好的固定区域（最多 8 个预设），适合字幕、固定提示框。 |
+| 工作台 | `Ctrl+Alt+O`。上方输入原文，下方看译文，可以同时对照最多 6 个引擎。 |
+| 极速查词 | `Ctrl+Alt+Q`。边输边译，紧凑小窗和完整窗口之间切换。 |
+| 引擎 | OpenAI 兼容、OpenAI Responses、Anthropic、Gemini 协议；Ollama、LM Studio 等本机模型；支持自定义地址、模型、请求头。 |
+| 公共翻译 | Google、MyMemory、Bing（需先测速）、Yandex，以及实验性的腾讯翻译、火山翻译。免 Key，默认开启，可以「自动优选」。 |
+| 自定义翻译 API | 自建 JSON POST 接口。提供 LibreTranslate / DeepLX 模板，以及需要自己凭据的 DeepL 官方、彩云模板。 |
+| 术语表 | CSV 导入导出，译文里自动高亮替换。 |
+| 代理 | 跟随系统、直连、自定义 HTTP/SOCKS5。本机地址永远直连，国内线路可以设置直连加速。 |
+| 主题 | 跟随系统、浅色、深色。 |
 | 离线 | 「安全离线模式」拦截所有外发请求，本机模型地址不受影响。 |
 
-快捷键都可以在「设置 → 快捷键」里重录，冲突时回退到保存前的组合。`Esc` 第一次取消请求，再按关闭浮窗。
+快捷键都能在「设置 → 快捷键」里改，冲突时保留改动前的组合。请求进行中按 `Esc` 取消，再按一次关闭浮窗。
 
-## 截图识别说明
+## 截图识别
 
-本机 OCR 用 Windows 自带的识别引擎，质量取决于系统装了哪些语言包：
+本机 OCR 用的是 Windows 自带引擎，效果取决于系统装了哪些语言包：
 
-- 中文 Windows 默认只带中文包，英文小字号截图识别会偏弱。版本 0.1.36 起会对小字号截图自动放大预处理，空结果自动重试。
-- 识别质量不行时，到「Windows 设置 → 时间和语言 → 语言和区域」给目标语言装「光学字符识别」可选功能。
-- 要更好的效果，配置视觉模型并允许截图上传（默认关闭）。
+- 中文版 Windows 默认只有中文包，英文小字号识别会差一些。从 0.1.36 起，小字号截图会先放大再识别，空结果会自动重试一次。
+- 识别不好时，到「Windows 设置 → 时间和语言 → 语言和区域」，给目标语言加装「光学字符识别」可选功能。
+- 想要更好的效果，配置一个视觉模型，并在「设置 → 隐私与数据」里允许上传截图（默认关闭）。
 
 ## 数据与隐私
 
 | 数据 | 位置 |
 | --- | --- |
-| 配置、历史 | `%LOCALAPPDATA%\PopGlot`，不上传 |
-| API Key | Windows 凭据管理器（`PopGlot/provider/<引擎id>`） |
-| 日志 | 不记原文、截图、密钥 |
+| 配置、历史记录 | `%LOCALAPPDATA%\PopGlot`，不上传 |
+| API Key | Windows 凭据管理器（`PopGlot/provider/<引擎 id>`） |
+| 日志 | 不记录原文、截图和密钥 |
 
-细节见 [docs/help/privacy-and-security.md](docs/help/privacy-and-security.md)。
+公共翻译只会把当前这段文字发给你选中的那一条线路，不会自动转发给别家。细节见 [隐私与数据](docs/help/privacy-and-security.md)。
 
 ## 界面
 
-**翻译工作台**
+工作台，深色主题，三路对照：
 
-![深色工作台，上方是英文原文，下方是多路对照译文](docs/images/v0.2.0/workbench-dark.png)
+![工作台，上方英文原文，下方三路对照译文](docs/images/v0.2.1/workbench-dark.png)
 
 <details>
-<summary>查看浅色工作台</summary>
+<summary>浅色工作台</summary>
 
-![浅色工作台](docs/images/v0.2.0/workbench-light.png)
+![工作台，浅色主题](docs/images/v0.2.1/workbench-light.png)
 
 </details>
 
-**划词浮窗**
+划词浮窗：
 
-![划词浮窗中的英文原文和中文译文](docs/images/v0.2.0/selection-panel-dark.png)
+![划词浮窗中的英文原文和中文译文](docs/images/v0.2.1/selection-panel-dark.png)
 
-**引擎 → 多路对比**
+引擎页的多路对比设置，每条线路可以单独设成自动或手动：
 
-![多路对比设置，每条线路可单独设为自动或手动](docs/images/v0.2.0/engine-comparison-dark.png)
+![引擎页多路对比设置](docs/images/v0.2.1/engine-comparison-dark.png)
 
-截图取自 PopGlot 0.2.0，译文为演示数据。
+截图取自 PopGlot 0.2.1，译文是演示数据。
 
 ## 上手
 
-1. 运行 `PopGlot.exe`，程序驻留任务栏通知区。
-2. 选中一段英文，按 `Ctrl+Alt+W`。第一次会走配置向导，五项选择一次做完。
-3. 不配引擎也能用：免费线路默认开启，支持 Google、MyMemory、有道词典、Bing 翻译和自动优选，可在「设置 → 引擎 → 公共翻译」测速和切换；Bing 实验线路不承诺可用。
-4. 要更好的质量：设置 → 引擎 → AI 与账号 → 添加 AI 引擎，填地址和 Key，测试连接后选用。
-5. 要彻底断网：开「安全离线模式」，本机 Ollama / LM Studio 仍可用。
+1. 运行 `PopGlot.exe`，程序驻留在任务栏通知区。
+2. 选中一段英文，按 `Ctrl+Alt+W`。第一次会进入配置向导，五项选择一次做完。
+3. 不配置引擎也能用：公共翻译默认开启，可以到「引擎 → 已配服务 → 公共翻译」测速、切换线路。实验线路不承诺可用。
+4. 想要更好的质量：到「引擎 → + 添加」选服务商预设，填地址和 Key，测试通过后保存。
+5. 想彻底断网：打开「安全离线模式」，本机的 Ollama / LM Studio 照常可用。
+
+## 0.2.1 的变化
+
+- 主窗口全部换成 WebView2 界面：工作台、词库、引擎、设置在同一个窗口里，用左侧栏切换。旧的 WPF 工作台代码已经删除。
+- 划词浮窗和极速查词的「换模型」「换风格」改成和主窗口一致的弹出面板，带品牌图标和线路说明。
+- 词库清空、删除历史、删除生词之后，20 秒内可以撤销。
+- 引擎连接测试的失败原因分得更细：离线模式、局域网未授权、密钥无效、限流、超时、协议不兼容各有各的提示，不再一律说「检查网络」。
+- API Key 和服务地址绑定：改了地址之后，旧 Key 不会跟着发到新地址。
+- 思考档位下拉框只列出模型真正支持的档位；不支持的旧值会标红提示，不会悄悄改掉。
+- 新增腾讯翻译、火山翻译两条实验性免费线路，只有手动选中才会发送文字。
+- 流式长文的增量渲染重写，减少大段输出时的整段重排。
+
+详细条目见 [CHANGELOG.md](CHANGELOG.md)。
+
+**本版本有一个已知缺口**：通过本机 Codex CLI、OMP 或 ChatGPT 账号直连的引擎，目前只能在引擎页修改模型、思考档位、测试和删除；添加、登录、刷新账号、导入 Key 的入口在这一版暂时没有，随旧工作台一起移除了，新界面还没补上。已经配置好的连接不受影响。
 
 ## 版本与构建
 
-版本号 `主版本.次版本.修订号`，规则见 [docs/VERSIONING.md](docs/VERSIONING.md)，变更见 [CHANGELOG.md](CHANGELOG.md)。
+版本号格式是 `主版本.次版本.修订号`，规则见 [docs/VERSIONING.md](docs/VERSIONING.md)，变更记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 构建环境：Windows 11 x64、Rust stable（msvc）、VS Build Tools 2022、.NET 10 SDK、PowerShell 7。
 
 ```powershell
-./scripts/verify.ps1   # 格式 + 测试 + Clippy + WPF 构建 + 全部测试套件
+./scripts/verify.ps1   # 格式 + 测试 + Clippy + 构建 + 全部测试套件
 ./scripts/run.ps1      # 本地运行
 ```
 
-代码分四块：WPF 外壳 `apps/PopGlot.Windows`，领域类型 `crates/popglot-domain`，翻译与路由 `crates/popglot-core`，C ABI `crates/popglot-ffi`。外壳可以换，翻译内核不跟着重写。结构见 [ARCHITECTURE.md](ARCHITECTURE.md)。
+代码分四块：WPF 外壳 `apps/PopGlot.Windows`，领域类型 `crates/popglot-domain`，翻译与路由 `crates/popglot-core`，C ABI `crates/popglot-ffi`。结构见 [ARCHITECTURE.md](ARCHITECTURE.md)。
 
 ## 已知限制
 
-- 只有 Windows 版。macOS / Linux 未做。
+- 只有 Windows 版，macOS / Linux 没做。
 - 安装包未签名。
-- 无账号、无云同步，历史只在本机。
-- 免费公共线路无 SLA，重度使用请自备 Key。
-- 截图视觉理解、更好的翻译质量需要自己的 API Key 或本机模型。
+- 没有账号和云同步，历史只存在本机。
+- 免费公共线路没有 SLA，用得多请自备 Key。
+- Codex / OMP / ChatGPT 账号直连的添加与登录入口本版暂缺，见上面的说明。
 
-提需求前先看 [PRODUCT_SPEC.md](PRODUCT_SPEC.md) 的「当前未实现与明确排除」，已在计划里的不重复收。遇到问题开 Issue，贴日志前脱敏。
+提需求前先看 [PRODUCT_SPEC.md](PRODUCT_SPEC.md) 里「当前未实现与明确排除」一节，已在计划里的不重复收。遇到问题开 Issue，贴日志前记得脱敏。
 
 ## 社区
 
 - QQ 交流群：117131900
-- 社区链接：[LINUX DO](https://linux.do/)
+- [LINUX DO](https://linux.do/)
 
 ## 许可
 

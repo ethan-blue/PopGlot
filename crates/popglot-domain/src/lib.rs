@@ -106,6 +106,31 @@ pub struct ProviderSettings {
     /// network proxy policy applies (defaulting to [`ProxyMode::Direct`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy: Option<NetworkProxyConfig>,
+    /// Explicit thinking/generation capability override (`FollowModel` by
+    /// default so known models resolve automatically and unknown gateway
+    /// aliases omit thinking controls until explicitly overridden).
+    #[serde(default)]
+    pub capability_mode: GenerationCapabilityMode,
+    /// Optional compatible official model ID used strictly for capability
+    /// assessment without changing the raw upstream model ID on the wire.
+    #[serde(default)]
+    pub compatible_model_id: String,
+}
+
+/// Explicit capability override for gateways/aliases whose model IDs do not
+/// declare their wire capabilities directly.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub enum GenerationCapabilityMode {
+    #[default]
+    FollowModel,
+    None,
+    Effort,
+    EffortWithNone,
+    Toggle,
+    ManualBudget,
+    AdaptiveEffort,
+    ThinkingLevel,
 }
 
 /// User-selected thinking depth. Serialized `snake_case`; unknown strings from
@@ -177,6 +202,8 @@ impl Default for ProviderSettings {
             context_tokens: 0,
             output_tokens: 0,
             proxy: None,
+            capability_mode: GenerationCapabilityMode::FollowModel,
+            compatible_model_id: String::new(),
         }
     }
 }
@@ -245,6 +272,10 @@ impl ProviderSettings {
             output_tokens: u32,
             #[serde(default)]
             proxy: Option<NetworkProxyConfig>,
+            #[serde(default)]
+            capability_mode: GenerationCapabilityMode,
+            #[serde(default)]
+            compatible_model_id: String,
         }
 
         impl Default for Shadow {
@@ -278,6 +309,8 @@ impl ProviderSettings {
                     context_tokens: defaults.context_tokens,
                     output_tokens: defaults.output_tokens,
                     proxy: None,
+                    capability_mode: defaults.capability_mode,
+                    compatible_model_id: defaults.compatible_model_id.clone(),
                 }
             }
         }
@@ -311,6 +344,8 @@ impl ProviderSettings {
             context_tokens: shadow.context_tokens,
             output_tokens: shadow.output_tokens,
             proxy: shadow.proxy,
+            capability_mode: shadow.capability_mode,
+            compatible_model_id: shadow.compatible_model_id,
         })
     }
 
@@ -597,6 +632,8 @@ impl ProviderProfile {
             context_tokens: 0,
             output_tokens: 0,
             proxy: None,
+            capability_mode: GenerationCapabilityMode::FollowModel,
+            compatible_model_id: String::new(),
         }
     }
 }
@@ -1485,13 +1522,24 @@ pub const fn reasoning_token_reserve(level: ReasoningLevel) -> u32 {
     }
 }
 
-/// Plans against the same total output, thinking floor and context reserve
-/// as the generated request. Zero capacity must be rejected by the caller.
+/// Protocol-accurate budget inputs for a generation request so callers do not
+/// subtract a fixed manual thinking floor (or 3x multiplier) when the model
+/// uses effort/adaptive/toggle controls or does not share the output ceiling.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SessionBudgetPolicy {
+    pub thinking_reserve_tokens: u32,
+    pub shares_output_budget: bool,
+    pub uses_manual_budget: bool,
+}
+
+/// Plans against the resolved thinking reserve and context/output bounds
+/// without applying an artificial 3x thinking threshold. Zero capacity must
+/// be rejected by the caller.
 #[must_use]
-pub fn session_char_budget_with_reasoning(
+pub fn session_char_budget_with_policy(
     context_tokens: u32,
     output_tokens: u32,
-    level: ReasoningLevel,
+    policy: SessionBudgetPolicy,
 ) -> SessionCharBudget {
     const PROMPT_OVERHEAD_TOKENS: u64 = 2_048;
     const ANSWER_FLOOR_TOKENS: u64 = 512;
@@ -1506,9 +1554,20 @@ pub fn session_char_budget_with_reasoning(
     let explicit_output = u64::from(resolve_output_tokens(output_tokens));
 
     let usable = context.saturating_sub(PROMPT_OVERHEAD_TOKENS);
-    let thinking = u64::from(reasoning_token_reserve(level));
-    let thinking_floor = thinking * 3;
-    if usable <= thinking_floor || explicit_output > 0 && explicit_output < thinking_floor {
+    let thinking = if policy.shares_output_budget || policy.uses_manual_budget {
+        u64::from(policy.thinking_reserve_tokens)
+    } else {
+        0
+    };
+    let required_total = if policy.uses_manual_budget && thinking > 0 {
+        thinking.saturating_add(ANSWER_FLOOR_TOKENS)
+    } else {
+        ANSWER_FLOOR_TOKENS
+    };
+    if usable <= required_total
+        || (explicit_output > 0 && explicit_output < required_total)
+        || (explicit_output > 0 && usable <= explicit_output)
+    {
         return SessionCharBudget {
             max_segment_chars: 0,
             max_segments: MAX_SEGMENTS,
@@ -1521,26 +1580,51 @@ pub fn session_char_budget_with_reasoning(
             .saturating_sub(explicit_output)
             .saturating_mul(INPUT_TOKENS_DEN)
             / INPUT_TOKENS_NUM;
-        let answer_capacity =
-            explicit_output.saturating_sub(thinking + 256) / OUTPUT_TOKENS_PER_CHAR;
+        let visible_tokens = if thinking == 0 {
+            explicit_output.saturating_sub(256)
+        } else if policy.uses_manual_budget {
+            explicit_output.saturating_sub(thinking + 256)
+        } else {
+            explicit_output
+                .saturating_sub(thinking + 256)
+                .max(ANSWER_FLOOR_TOKENS / 2)
+        };
+        let answer_capacity = visible_tokens / OUTPUT_TOKENS_PER_CHAR;
         context_capacity.min(answer_capacity)
     } else {
         // Auto output: input + proportional output both scale with the chunk.
-        // 1.5·C input + (3·C + 512) output ≤ usable  →  C ≤ (usable−512)/4.5
+        // 1.5·C input + (3·C + 512) output ≤ usable - thinking
         let adaptive = usable.saturating_sub(thinking + ANSWER_FLOOR_TOKENS) * 2
             / (INPUT_TOKENS_NUM + 2 * OUTPUT_TOKENS_PER_CHAR);
-        // The adaptive output budget itself is capped, which caps the chunk
-        // even on huge windows: 3·C + 512 ≤ ceiling.
         let output_capped =
             (u64::from(ADAPTIVE_OUTPUT_TOKEN_CEILING - 512) / OUTPUT_TOKENS_PER_CHAR).min(adaptive);
-        // A tiny context must still produce a usable chunk.
-        let floor_context_capacity = usable.saturating_sub(thinking_floor) * 2 / 3;
+        let floor_context_capacity = usable.saturating_sub(required_total) * 2 / 3;
         output_capped.min(floor_context_capacity)
     };
     SessionCharBudget {
         max_segment_chars: usize::try_from(budget).unwrap_or(usize::MAX),
         max_segments: MAX_SEGMENTS,
     }
+}
+
+/// Plans against the legacy conservative token reserve for the selected
+/// reasoning level without the artificial 3x thinking threshold.
+#[must_use]
+pub fn session_char_budget_with_reasoning(
+    context_tokens: u32,
+    output_tokens: u32,
+    level: ReasoningLevel,
+) -> SessionCharBudget {
+    let reserve = reasoning_token_reserve(level);
+    session_char_budget_with_policy(
+        context_tokens,
+        output_tokens,
+        SessionBudgetPolicy {
+            thinking_reserve_tokens: reserve,
+            shares_output_budget: reserve > 0,
+            uses_manual_budget: reserve > 0,
+        },
+    )
 }
 
 /// Why a source cannot be translated as one budgeted session.
@@ -2371,8 +2455,23 @@ mod tests {
     #[test]
     fn thinking_is_reserved_inside_context_and_explicit_output() {
         let high = session_char_budget_with_reasoning(32768, 0, ReasoningLevel::High);
-        assert_eq!(high.max_segment_chars, 4096);
+        assert_eq!(high.max_segment_chars, 4892);
         assert!(high.max_segment_chars < session_char_budget(0, 0).max_segment_chars);
+        // High (8192 + 512 = 8704) no longer suffers an artificial 24,576 3x gate:
+        // 12,000 explicit output fits 8,192 thinking + visible output cleanly.
+        let no_3x = session_char_budget_with_reasoning(32768, 12_000, ReasoningLevel::High);
+        assert!(no_3x.max_segment_chars > 0);
+        // Non-manual models (effort/toggle/unknown) do not subtract a manual 8k floor.
+        let non_manual = session_char_budget_with_policy(
+            32768,
+            4096,
+            SessionBudgetPolicy {
+                thinking_reserve_tokens: 1536,
+                shares_output_budget: true,
+                uses_manual_budget: false,
+            },
+        );
+        assert!(non_manual.max_segment_chars > 0);
         assert_eq!(
             session_char_budget_with_reasoning(4096, 0, ReasoningLevel::High).max_segment_chars,
             0

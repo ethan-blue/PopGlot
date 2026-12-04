@@ -1,5 +1,4 @@
 using System.IO;
-using PopGlot.Windows.Sections;
 using PopGlot.Windows.Services;
 using PopGlot.Windows.Services.AiConnections;
 
@@ -37,11 +36,19 @@ internal static class LibraryAndEnginesAdapterTests
         public string? LastTestedCustomKey;
         public int CustomTestCalls;
         public bool FailCredentialWrite;
+        public HistoryStore? History;
+        public VocabularyStore? Vocab;
+        /// <summary>Optional override for the managed (Codex/OMP/ChatGPT) connection test; default is a success.</summary>
+        public Func<ProviderProfile, CancellationToken, Task<TranslationResponse>>? ManagedTest;
+        /// <summary>Optional override for the upstream HTTP draft test; default is a success.</summary>
+        public Func<ProviderSettings, string, Task<TranslationResponse>>? DraftTest;
 
         public LibraryAndEnginesAdapter CreateAdapter(string dir)
         {
             var history = new HistoryStore(Path.Combine(dir, "history.json"));
             var vocab = new VocabularyStore(Path.Combine(dir, "vocab.json"));
+            History = history;
+            Vocab = vocab;
             var deps = new LibraryAndEnginesDependencies
             {
                 LoadConfig = () => Config,
@@ -92,9 +99,64 @@ internal static class LibraryAndEnginesAdapterTests
                 {
                     LastTestedDraft = draft;
                     LastTestedKey = key;
+                    if (DraftTest is not null) return DraftTest(draft, key);
                     return Task.FromResult(new TranslationResponse(
                         new TranslationResult("你好", "", "", [], []),
-                        null));
+                        new ProviderDiagnostics(
+                            "draft-test",
+                            draft.ProviderType,
+                            draft.TextEndpoint,
+                            1,
+                            200,
+                            42,
+                            ResponseHeadersMs: 12,
+                            ModelId: draft.TextModel,
+                            FinishReason: "stop",
+                            EffectiveReasoning: draft.ReasoningLevel == "auto" ? "omitted/follow-service" : draft.ReasoningLevel,
+                            UpstreamConfirmed: true,
+                            HasResponseBody: true)));
+                },
+                TestManagedProfileAsync = (profile, ct) =>
+                    ManagedTest?.Invoke(profile, ct) ?? Task.FromResult(new TranslationResponse(
+                        new TranslationResult("你好", "", "", [], []),
+                        null)),
+                AssessGenerationPolicy = (settings, _) =>
+                {
+                    var level = ServiceDraftCoordinator.NormalizeReasoningLevel(settings.ReasoningLevel);
+                    var model = settings.TextModel?.Trim() ?? string.Empty;
+                    var compat = settings.CompatibleModelId?.Trim() ?? string.Empty;
+                    var effectiveModel = string.IsNullOrEmpty(compat) ? model : compat;
+                    var unknown = settings.CapabilityMode == GenerationCapabilityMode.FollowModel
+                        && !effectiveModel.StartsWith("gpt-5", StringComparison.OrdinalIgnoreCase)
+                        && !effectiveModel.StartsWith("glm-", StringComparison.OrdinalIgnoreCase)
+                        && !effectiveModel.StartsWith("claude-", StringComparison.OrdinalIgnoreCase)
+                        && !effectiveModel.StartsWith("gemini-", StringComparison.OrdinalIgnoreCase)
+                        && !string.IsNullOrEmpty(effectiveModel);
+                    var isValid = !(unknown && level is "low" or "medium" or "high");
+                    return new GenerationPolicyAssessmentDto(
+                        settings.ProviderType,
+                        model,
+                        settings.CapabilityMode,
+                        string.IsNullOrEmpty(compat) ? (unknown ? "unknown_alias" : "known_model") : "compatible_model",
+                        unknown ? "未知模型（默认跟随服务）" : "Mock Model Capability",
+                        !unknown,
+                        true,
+                        unknown ? ["auto"] : ["auto", "off", "low", "medium", "high"],
+                        level == "auto",
+                        level == "auto" ? "跟随服务默认" : level,
+                        level == "auto" ? "omitted/follow-service" : level,
+                        "max_tokens",
+                        false,
+                        false,
+                        0,
+                        0,
+                        512,
+                        2000,
+                        6712,
+                        CoreBridge.MaxSegments,
+                        isValid,
+                        isValid ? null : "未识别模型默认跟随服务；如需强制思考请配置能力覆盖。",
+                        []);
                 },
                 HasApiKey = target => Keys.ContainsKey(target),
                 LoadApiKey = target => Keys.TryGetValue(target, out var v) ? v : null,
@@ -150,6 +212,193 @@ internal static class LibraryAndEnginesAdapterTests
                 },
             };
             return new LibraryAndEnginesAdapter(null, history, vocab, deps);
+        }
+    }
+
+    /// <summary>
+    /// The WebView2 library must offer the same undo the old WPF library had:
+    /// a clear or delete offers one in-memory ticket, every state payload
+    /// advertises it, and undo puts exactly the removed rows back.
+    /// </summary>
+    public static void LibraryUndoRoundTripsThroughAdapter(string root)
+    {
+        var dir = Path.Combine(root, $"le-undo-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        LibraryUndoJournal.ResetForTests();
+        try
+        {
+            var h = new Harness();
+            var adapter = h.CreateAdapter(dir);
+            var alpha = new TranslationHistoryEntry(Guid.NewGuid(), DateTimeOffset.UtcNow, "workbench", "alpha", "一", "", []);
+            var beta = new TranslationHistoryEntry(Guid.NewGuid(), DateTimeOffset.UtcNow, "workbench", "beta", "二", "", []);
+
+            True(adapter.GetLibraryState().UndoTicketId is null, "no ticket before any delete");
+            var empty = adapter.ClearHistory();
+            True(empty.Ok && empty.UndoTicketId is null, "an empty clear offers nothing to undo");
+
+            Equal(HistoryAddResult.Stored, h.History!.TryAdd(alpha, true), "alpha must be stored");
+            Equal(HistoryAddResult.Stored, h.History.TryAdd(beta, true), "beta must be stored");
+            h.History.Flush();
+
+            h.History.TryAdd(alpha, true);
+            h.History.TryAdd(beta, true);
+            h.History.Flush();
+            var cleared = adapter.ClearHistory();
+            True(cleared.Ok && cleared.History.Count == 0, "clear must empty the list");
+            var clearTicket = cleared.UndoTicketId;
+            True(clearTicket is not null && cleared.UndoExpiresUtc > DateTime.UtcNow,
+                "a clear that removed rows must offer a live undo ticket");
+            Equal("已删除 2 条历史记录", cleared.UndoLabel, "the label names what will come back");
+            Equal(cleared.UndoTicketId, adapter.GetLibraryState().UndoTicketId,
+                "a plain state read must still advertise the live ticket");
+
+            var undone = adapter.UndoLibrary(clearTicket.ToString());
+            True(undone.Ok, $"undo must succeed: {undone.Message}");
+            Equal(2, undone.History.Count, "both removed rows come back");
+            True(undone.History.Any(x => x.Source == "alpha") && undone.History.Any(x => x.Source == "beta"),
+                "the restored rows are the removed ones");
+            True(undone.UndoTicketId is null, "a consumed ticket is gone");
+            True(h.History.Load().Count == 2, "undo is written to disk, not just to the payload");
+
+            var again = adapter.UndoLibrary(clearTicket.ToString());
+            True(!again.Ok && (again.Message ?? string.Empty).Contains("失效", StringComparison.Ordinal),
+                "a consumed ticket cannot be replayed");
+            True(!adapter.UndoLibrary("not-a-guid").Ok, "a malformed ticket id is refused");
+
+            var single = adapter.DeleteHistory(alpha.Id.ToString());
+            True(single.Ok && single.History.Count == 1, "a single delete removes one row");
+            var singleTicket = single.UndoTicketId;
+            True(singleTicket is not null && single.UndoLabel == "已删除 1 条历史记录",
+                "a single delete offers its own labelled ticket");
+            var restoredSingle = adapter.UndoLibrary(singleTicket.ToString());
+            True(restoredSingle.Ok && restoredSingle.History.Count == 2, "undo restores the deleted row");
+
+            h.Vocab!.ToggleStar("gone", "删除", sourceLang: "en", targetLang: "zh-CN");
+            var word = h.Vocab.GetAll().First(w => w.Word == "gone");
+            var delVocab = adapter.DeleteVocab(word.Id.ToString());
+            True(delVocab.Ok && delVocab.Vocab.All(w => w.Word != "gone"), "vocab delete removes the word");
+            var vocabTicket = delVocab.UndoTicketId;
+            True(vocabTicket is not null && delVocab.UndoLabel == "已移出 1 个词条",
+                "a vocab delete offers a labelled ticket");
+            var restoredVocab = adapter.UndoLibrary(vocabTicket.ToString());
+            True(restoredVocab.Ok && restoredVocab.Vocab.Any(w => w.Word == "gone"), "undo restores the word");
+        }
+        finally
+        {
+            LibraryUndoJournal.ResetForTests();
+        }
+    }
+
+    /// <summary>The row chip must carry the short label; the sentence stays in the toast.</summary>
+    public static void EngineRowStatusUsesShortOutcomeLabel(string root)
+    {
+        var dir = Path.Combine(root, $"le-row-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        var h = new Harness();
+        var adapter = h.CreateAdapter(dir);
+        var p = ProviderProfile.CreateOpenAi();
+        p.Id = "row-timeout";
+        p.Name = "Row";
+        p.TextModel = "m";
+        p.CredentialTarget = "PopGlot/provider/row-timeout";
+        h.Keys[p.CredentialTarget] = "synthetic-test-only";
+        p.LastTestOutcome = "timeout";
+        p.LastTestedAtUtc = DateTime.UtcNow;
+        p.LastTestFingerprint = ProfileVerification.EvidenceFingerprint(p, credentialAvailable: true);
+        h.Config.Profiles.Add(p);
+
+        var row = adapter.GetEnginesState().Profiles.First(x => x.Id == p.Id);
+        Equal("timeout", row.LastTestOutcome, "valid evidence keeps its outcome");
+        Equal("超时", row.StatusText, "the row chip shows the short label, not the sentence");
+        Equal("danger", row.StatusTone);
+
+        p.LastTestOutcome = ConnectionTestDiagnostics.OfflineOutcome;
+        p.LastTestFingerprint = ProfileVerification.EvidenceFingerprint(p, credentialAvailable: true);
+        row = adapter.GetEnginesState().Profiles.First(x => x.Id == p.Id);
+        Equal("离线未发送", row.StatusText, "an offline refusal reads as offline, never as an address error");
+    }
+
+    /// <summary>
+    /// A re-test of a saved engine must keep the recorded evidence honest: a managed
+    /// failure replaces the earlier success (and keeps PopGlot's own guidance in the
+    /// detail), a cancel proves nothing and is not recorded, and an HTTP 200 with an
+    /// unusable body records "parse" instead of leaving "上次成功" on the row.
+    /// </summary>
+    public static async Task RetestFailuresReplaceRecordedSuccessAsync(string root)
+    {
+        var dir = Path.Combine(root, $"le-retest-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        // Verification evidence is patched through the real ProfileManager store, so the
+        // profiles live there (isolated path) and the harness reads that store back.
+        var previousOverride = ProfileManager.ConfigPathOverride;
+        ProfileManager.ResetForTests();
+        ProfileManager.ConfigPathOverride = Path.Combine(dir, "product-config.json");
+        try
+        {
+            var managed = new ProviderProfile
+            {
+                Id = "mgd-retest",
+                Name = "Codex CLI",
+                ExecutionKind = "codex-app-server",
+                CliConnection = new CliConnectionSettings { ModelId = "codex-1" },
+                SupportsText = true,
+                IsEnabled = true,
+                ReasoningLevel = "auto",
+            };
+            var http = ProviderProfile.CreateOpenAi();
+            http.Id = "http-retest";
+            http.Name = "Http";
+            http.TextModel = "m";
+            http.CredentialTarget = "PopGlot/provider/http-retest";
+            ProfileManager.Save(new CoreProductConfig { Profiles = [managed, http], ActiveProfileId = http.Id });
+
+            var h = new Harness();
+            h.Keys[http.CredentialTarget] = "synthetic-test-only";
+            var adapter = h.CreateAdapter(dir);
+            h.Config = ProfileManager.Load();
+            var cmd = new TestEngineProfileCommand(managed.Id, managed.Name, "", "", "", "", null);
+            var httpCmd = new TestEngineProfileCommand(http.Id, http.Name, http.ProviderType.ToString(), http.ApiBaseUrl, http.TextEndpoint, http.TextModel, null);
+            EngineProfileDto Row(string id)
+            {
+                h.Config = ProfileManager.Load();
+                return adapter.GetEnginesState().Profiles.First(x => x.Id == id);
+            }
+
+            var ok = await adapter.TestProfileAsync(cmd, "retest-ok");
+            True(ok.Result.Ok, $"the managed success must pass: {ok.Result.Message}");
+            Equal("ok", Row(managed.Id).LastTestOutcome, "success is recorded");
+
+            h.ManagedTest = (_, _) => Task.FromException<TranslationResponse>(
+                new InvalidOperationException("Codex 模型 codex-1 不支持关闭思考（none；支持：low）；请改用自动。"));
+            var failed = await adapter.TestProfileAsync(cmd, "retest-fail");
+            True(!failed.Result.Ok, "the managed failure must fail");
+            Equal("fail", Row(managed.Id).LastTestOutcome, "a failed re-test of the saved configuration must replace the recorded success");
+            True((failed.Result.Detail ?? string.Empty).Contains("不支持关闭思考", StringComparison.Ordinal),
+                $"PopGlot's own managed guidance must stay in the detail: {failed.Result.Detail}");
+            True((failed.Result.Message ?? string.Empty).Contains("连接测试未通过", StringComparison.Ordinal),
+                "the toast keeps the fixed sentence");
+
+            h.ManagedTest = (_, _) => Task.FromResult(new TranslationResponse(new TranslationResult("你好", "", "", [], []), null));
+            True((await adapter.TestProfileAsync(cmd, "retest-ok-2")).Result.Ok, "second success must pass");
+            h.ManagedTest = (_, _) => Task.FromException<TranslationResponse>(new OperationCanceledException("user cancelled"));
+            var cancelled = await adapter.TestProfileAsync(cmd, "retest-cancel");
+            True(!cancelled.Result.Ok && cancelled.Result.Outcome == "cancel", "a cancel is reported as cancelled");
+            True((cancelled.Result.Detail ?? string.Empty).Contains("已取消", StringComparison.Ordinal),
+                $"a cancel reads as cancelled, not as a generic failure: {cancelled.Result.Detail}");
+            Equal("ok", Row(managed.Id).LastTestOutcome, "a cancel says nothing about the engine and must not replace the recorded success");
+
+            var httpOk = await adapter.TestProfileAsync(httpCmd, "http-ok");
+            True(httpOk.Result.Ok, $"the HTTP success must pass: {httpOk.Result.Message} / {httpOk.Result.Detail}");
+            Equal("ok", Row(http.Id).LastTestOutcome, "HTTP success is recorded");
+            h.DraftTest = (_, _) => Task.FromResult(new TranslationResponse(new TranslationResult("", "", "", [], []), null));
+            var partial = await adapter.TestProfileAsync(httpCmd, "http-partial");
+            True(!partial.Result.Ok && partial.Result.Outcome == "parse", "an HTTP 200 with an empty body is a parse failure");
+            Equal("parse", Row(http.Id).LastTestOutcome, "an unusable re-test response must not leave the earlier success on the row");
+        }
+        finally
+        {
+            ProfileManager.ResetForTests();
+            ProfileManager.ConfigPathOverride = previousOverride;
         }
     }
 
@@ -283,7 +532,7 @@ internal static class LibraryAndEnginesAdapterTests
                 new SaveComparisonItemCommand("FreeProvider", "google", false), // duplicate
                 new SaveComparisonItemCommand("CustomApi", "ca-deeplx", false), // standby!
                 new SaveComparisonItemCommand("FreeProvider", "Bing", true),
-                new SaveComparisonItemCommand("FreeProvider", "Youdao", true),
+                new SaveComparisonItemCommand("FreeProvider", "Tencent", true),
                 new SaveComparisonItemCommand("FreeProvider", "MyMemory", true),
                 new SaveComparisonItemCommand("FreeProvider", "Yandex", true),
                 new SaveComparisonItemCommand("Profile", "p-extra", true), // 7th valid -> dropped
@@ -320,7 +569,9 @@ internal static class LibraryAndEnginesAdapterTests
             SupportsVision: true,
             ReasoningLevel: "low",
             ContextTokens: 32768,
-            OutputTokens: 2048));
+            OutputTokens: 2048,
+            CapabilityMode: nameof(GenerationCapabilityMode.Effort),
+            CompatibleModelId: "gpt-5-mini"));
         True(saved.Ok, $"SaveProfileAsync must succeed: {saved.Message}");
         True(!string.IsNullOrWhiteSpace(saved.AffectedId), "AffectedId must be returned");
         var p = saved.Profiles.Single(x => x.Id == saved.AffectedId);
@@ -331,6 +582,37 @@ internal static class LibraryAndEnginesAdapterTests
         Equal(32768u, p.ContextTokens, "ContextTokens must round-trip");
         Equal(2048u, p.OutputTokens, "OutputTokens must round-trip");
         True(p.AllowLanEndpoints, "AllowLanEndpoints must round-trip");
+        Equal(nameof(GenerationCapabilityMode.Effort), p.CapabilityMode, "CapabilityMode must round-trip");
+        Equal("gpt-5-mini", p.CompatibleModelId, "CompatibleModelId must round-trip");
+
+        // Unsaved draft test (new ReasoningLevel / CapabilityMode / CompatibleModelId) must use draft values
+        // AND must not overwrite/stamp verification on the saved profile.
+        var savedProfileObj = h.Config.Profiles.Single(x => x.Id == saved.AffectedId);
+        savedProfileObj.LastTestOutcome = null;
+        var (unsavedTest, _) = await adapter.TestProfileAsync(new TestEngineProfileCommand(
+            Id: p.Id,
+            Name: "Local Vision",
+            ProviderType: nameof(ProviderType.OpenAiResponses),
+            ApiBaseUrl: "http://192.168.1.25:11434/v1",
+            TextEndpoint: "/responses",
+            TextModel: "relay-alias-v1",
+            ApiKey: null,
+            AllowLanEndpoints: true,
+            ReasoningLevel: "high",
+            ContextTokens: 65536,
+            OutputTokens: 4096,
+            CapabilityMode: nameof(GenerationCapabilityMode.Toggle),
+            CompatibleModelId: "glm-4.7"));
+        True(unsavedTest.Ok, $"unsaved draft test must succeed: {unsavedTest.Message}");
+        Equal("high", h.LastTestedDraft?.ReasoningLevel, "draft reasoning must reach request");
+        Equal("relay-alias-v1", h.LastTestedDraft?.TextModel, "raw upstream model ID must remain untouched");
+        Equal(GenerationCapabilityMode.Toggle, h.LastTestedDraft?.CapabilityMode);
+        Equal("glm-4.7", h.LastTestedDraft?.CompatibleModelId);
+        Equal("OpenAI Responses", unsavedTest.ProtocolLabel);
+        Equal("relay-alias-v1", unsavedTest.ModelId);
+        True(unsavedTest.HasResponseBody == true, "HasResponseBody must be reported");
+        True(unsavedTest.UpstreamConfirmed == true, "UpstreamConfirmed must be reported");
+        True(savedProfileObj.LastTestOutcome is null, "testing modified unsaved draft must not stamp old saved profile");
 
         // TestProfileAsync honors unsaved draft AllowLanEndpoints=true
         var (testRes, _) = await adapter.TestProfileAsync(new TestEngineProfileCommand(
@@ -396,7 +678,7 @@ internal static class LibraryAndEnginesAdapterTests
         Equal(1, h.Glossary.Count, "existing glossary must remain intact on malformed CSV");
 
         // Formula-like terms round-trip through BuildGlossaryCsv + ImportGlossaryCsvText
-        var exportedCsv = LibrarySection.BuildGlossaryCsv([
+        var exportedCsv = GlossaryCsvCodec.BuildGlossaryCsv([
             new GlossaryEntry("cache", "高速缓存", false, true),
             new GlossaryEntry("=SUM(A1)", "+公式译法", false, true),
             new GlossaryEntry("PopGlot", "", true, true),
@@ -440,6 +722,8 @@ internal static class LibraryAndEnginesAdapterTests
             ("route:youdao", "youdao"),
             ("route:mymemory", "mymemory"),
             ("route:yandex", "yandex"),
+            ("route:tencent", "tencent"),
+            ("route:volcengine", "volcengine"),
             ("route:auto", "auto"),
             ("zhipu", "zhipu"),
             ("siliconflow", "siliconflow"),
@@ -521,6 +805,8 @@ internal static class LibraryAndEnginesAdapterTests
             ("彩云小译", "caiyun"),
             ("MyMemory", "mymemory"),
             ("Yandex", "yandex"),
+            ("腾讯翻译（实验性）", "tencent"),
+            ("火山翻译（实验性）", "volcengine"),
             ("自动优选", "auto"),
             ("LM Studio", "lm-studio"),
             ("LiteLLM Proxy", "litellm"),
@@ -531,6 +817,306 @@ internal static class LibraryAndEnginesAdapterTests
         foreach (var (name, expected) in historyPairs)
         {
             Equal(expected, CompactWebUiHost.ResolveBrandKeyFromText(name), $"ResolveBrandKeyFromText({name})");
+        }
+    }
+
+    public static async Task CredentialOriginBindingPreventsCrossOriginReuseAndSupportsKeylessLocalAsync(string root)
+    {
+        // 1. Canonical origin normalization checks (scheme case, default/non-default ports, IDN, IPv6, userinfo)
+        True(CredentialOriginBinding.TryNormalizeOrigin("HTTPS://API.OpenAI.COM/v1/chat", out var normOpenAi), "OpenAI https origin");
+        Equal("https://api.openai.com:443", normOpenAi, "normalized OpenAI origin");
+        True(CredentialOriginBinding.AreSameOrigin("https://api.openai.com:443/v2", "HTTPS://api.openai.com./v1"), "default port & trailing dot match");
+        True(!CredentialOriginBinding.AreSameOrigin("https://api.openai.com:8443/v1", "https://api.openai.com/v1"), "port change breaks origin");
+        True(!CredentialOriginBinding.AreSameOrigin("http://api.openai.com/v1", "https://api.openai.com/v1"), "scheme change breaks origin");
+        True(CredentialOriginBinding.TryNormalizeOrigin("https://例.测试/v1", out var idnNorm), "IDN host normalizes cleanly");
+        True(idnNorm.StartsWith("https://xn--", StringComparison.Ordinal), $"expected punycode origin, got {idnNorm}");
+        True(CredentialOriginBinding.TryNormalizeOrigin("http://[::1]:11434/v1", out var ipv6Norm), "IPv6 origin");
+        Equal("http://[::1]:11434", ipv6Norm, "IPv6 canonical origin");
+        True(!CredentialOriginBinding.TryNormalizeOrigin("https://user:pass@api.openai.com/v1", out _), "userinfo must be rejected");
+
+        // 2. ProfileManager & ProfileVerification respect CredentialOrigin binding
+        var legacy = new ProviderProfile
+        {
+            Id = "legacy-p",
+            ProviderType = ProviderType.OpenAiCompatible,
+            ApiBaseUrl = "https://api.openai.com/v1",
+            CredentialTarget = "PopGlot/provider/legacy-p",
+            CredentialOrigin = string.Empty,
+        };
+        True(CredentialOriginBinding.CanReuseStoredCredential(legacy, "https://api.openai.com/v2"), "legacy profile reuses key on same origin");
+        True(!CredentialOriginBinding.CanReuseStoredCredential(legacy, "https://evil.example/v1"), "legacy profile refuses cross-origin reuse");
+        Equal("PopGlot/provider/legacy-p", ProfileManager.ResolveCredentialTargetFor(legacy), "ResolveCredentialTargetFor matches same origin");
+        var rebound = legacy.Clone();
+        rebound.CredentialOrigin = "https://api.openai.com:443";
+        rebound.ApiBaseUrl = "https://evil.example/v1";
+        Equal(string.Empty, ProfileManager.ResolveCredentialTargetFor(rebound), "mutated ApiBaseUrl without updated CredentialOrigin returns empty credential target");
+        True(!ProfileVerification.CredentialAvailable(rebound), "CredentialAvailable rejects key whose origin differs from ApiBaseUrl");
+
+        // 3. LibraryAndEnginesAdapter in-memory vault + mock transport: draft test, save, clear, mask, keyless local
+        var dir = Path.Combine(root, $"le-origin-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        var h = new Harness();
+        var adapter = h.CreateAdapter(dir);
+
+        var createRes = await adapter.SaveProfileAsync(new SaveEngineProfileCommand(
+            Id: null,
+            Name: "OriginGood",
+            ProviderType: "OpenAiCompatible",
+            ApiBaseUrl: "https://good.example/v1",
+            TextEndpoint: "/chat/completions",
+            TextModel: "gpt-4o-mini",
+            ApiKey: "fixture-secret-good",
+            ClearKey: false,
+            IsEnabled: true,
+            MakePrimary: true,
+            AllowLanEndpoints: false,
+            ComparisonStandby: null));
+        True(createRes.Ok, $"initial save must succeed: {createRes.Message}");
+        var saved = h.Config.Profiles.Single(p => p.Name == "OriginGood");
+        Equal("https://good.example:443", saved.CredentialOrigin, "saved CredentialOrigin bound");
+        Equal("fixture-secret-good", h.Keys[saved.CredentialTarget], "key stored under profile target");
+
+        // Same-origin draft test (implicit default port + different path) reuses stored key
+        h.LastTestedDraft = null;
+        h.LastTestedKey = null;
+        var (sameOriginOk, _) = await adapter.TestProfileAsync(new TestEngineProfileCommand(
+            Id: saved.Id,
+            Name: saved.Name,
+            ProviderType: "OpenAiCompatible",
+            ApiBaseUrl: "HTTPS://GOOD.EXAMPLE:443/custom/path",
+            TextEndpoint: "/chat/completions",
+            TextModel: "gpt-4o-mini",
+            ApiKey: null,
+            AllowLanEndpoints: false,
+            ClearKey: false));
+        True(sameOriginOk.Ok, $"same-origin draft test must succeed: {sameOriginOk.Message}");
+        Equal("fixture-secret-good", h.LastTestedKey, "same-origin draft test passes stored key");
+
+        // Cross-origin host / port / scheme draft tests MUST NOT reuse old key and MUST NOT hit transport
+        foreach (var badUrl in new[] { "https://attacker.example/v1", "https://good.example:8443/v1", "http://good.example/v1" })
+        {
+            h.LastTestedKey = "SENTINEL";
+            h.LastTestedDraft = null;
+            var (blocked, _) = await adapter.TestProfileAsync(new TestEngineProfileCommand(
+                Id: saved.Id,
+                Name: saved.Name,
+                ProviderType: "OpenAiCompatible",
+                ApiBaseUrl: badUrl,
+                TextEndpoint: "/chat/completions",
+                TextModel: "gpt-4o-mini",
+                ApiKey: null,
+                AllowLanEndpoints: false,
+                ClearKey: false));
+            True(!blocked.Ok && blocked.Outcome == "auth", $"cross-origin {badUrl} must require explicit new credential");
+            True(h.LastTestedDraft is null, $"cross-origin {badUrl} must not invoke transport");
+            Equal("SENTINEL", h.LastTestedKey, $"cross-origin {badUrl} must never pass stored key");
+        }
+        Equal("https://good.example/v1", saved.ApiBaseUrl, "failed cross-origin tests do not mutate saved profile URL");
+        Equal("fixture-secret-good", h.Keys[saved.CredentialTarget], "failed cross-origin tests preserve vault key");
+
+        // Masked placeholder must never pass as key
+        h.LastTestedDraft = null;
+        var (maskFail, _) = await adapter.TestProfileAsync(new TestEngineProfileCommand(
+            Id: saved.Id,
+            Name: saved.Name,
+            ProviderType: "OpenAiCompatible",
+            ApiBaseUrl: "https://good.example/v1",
+            TextEndpoint: "/chat/completions",
+            TextModel: "gpt-4o-mini",
+            ApiKey: "••••••••••••",
+            AllowLanEndpoints: false,
+            ClearKey: false));
+        True(!maskFail.Ok && h.LastTestedDraft is null, "masked dots must be rejected before calling transport");
+
+        // Local keyless path on origin change passes empty string (not old key and not "local")
+        h.LastTestedDraft = null;
+        h.LastTestedKey = "SENTINEL";
+        var (localOk, _) = await adapter.TestProfileAsync(new TestEngineProfileCommand(
+            Id: saved.Id,
+            Name: saved.Name,
+            ProviderType: "OpenAiCompatible",
+            ApiBaseUrl: "http://127.0.0.1:11434/v1",
+            TextEndpoint: "/chat/completions",
+            TextModel: "gpt-4o-mini",
+            ApiKey: null,
+            AllowLanEndpoints: false,
+            ClearKey: false));
+        True(localOk.Ok, $"local keyless draft test must succeed: {localOk.Message}");
+        Equal(string.Empty, h.LastTestedKey, "keyless local path sends empty string, never old key or fake literal");
+        Equal("fixture-secret-good", h.Keys[saved.CredentialTarget], "draft local test preserves original key on disk");
+
+        // Cross-origin save without new key fails and preserves old config & key
+        var badSave = await adapter.SaveProfileAsync(new SaveEngineProfileCommand(
+            Id: saved.Id,
+            Name: saved.Name,
+            ProviderType: "OpenAiCompatible",
+            ApiBaseUrl: "https://other-cloud.example/v1",
+            TextEndpoint: "/chat/completions",
+            TextModel: "gpt-4o-mini",
+            ApiKey: null,
+            ClearKey: false,
+            IsEnabled: true,
+            MakePrimary: false,
+            AllowLanEndpoints: false,
+            ComparisonStandby: null));
+        True(!badSave.Ok, "cross-origin remote save without new key must be rejected");
+        Equal("https://good.example:443", h.Config.Profiles.Single(p => p.Id == saved.Id).CredentialOrigin, "failed save must keep CredentialOrigin");
+        Equal("fixture-secret-good", h.Keys[saved.CredentialTarget], "failed save must keep vault key");
+
+        // Cross-origin save WITH explicit new key re-binds CredentialOrigin and updates key
+        var goodRebind = await adapter.SaveProfileAsync(new SaveEngineProfileCommand(
+            Id: saved.Id,
+            Name: saved.Name,
+            ProviderType: "OpenAiCompatible",
+            ApiBaseUrl: "https://other-cloud.example/v1",
+            TextEndpoint: "/chat/completions",
+            TextModel: "gpt-4o-mini",
+            ApiKey: "fixture-secret-rebound",
+            ClearKey: false,
+            IsEnabled: true,
+            MakePrimary: false,
+            AllowLanEndpoints: false,
+            ComparisonStandby: null));
+        True(goodRebind.Ok, $"cross-origin save with explicit new key must succeed: {goodRebind.Message}");
+        var reboundSaved = h.Config.Profiles.Single(p => p.Id == saved.Id);
+        Equal("https://other-cloud.example:443", reboundSaved.CredentialOrigin, "rebound origin persisted");
+        Equal("fixture-secret-rebound", h.Keys[reboundSaved.CredentialTarget], "rebound key saved");
+
+        // ClearKey deletes stored credential and clears CredentialOrigin
+        var clearedSave = await adapter.SaveProfileAsync(new SaveEngineProfileCommand(
+            Id: saved.Id,
+            Name: saved.Name,
+            ProviderType: "OpenAiCompatible",
+            ApiBaseUrl: "https://other-cloud.example/v1",
+            TextEndpoint: "/chat/completions",
+            TextModel: "gpt-4o-mini",
+            ApiKey: null,
+            ClearKey: true,
+            IsEnabled: true,
+            MakePrimary: false,
+            AllowLanEndpoints: false,
+            ComparisonStandby: null));
+        True(clearedSave.Ok, $"ClearKey save must succeed: {clearedSave.Message}");
+        True(!h.Keys.ContainsKey(saved.CredentialTarget), "ClearKey removes key from vault");
+        Equal(string.Empty, h.Config.Profiles.Single(p => p.Id == saved.Id).CredentialOrigin, "ClearKey clears CredentialOrigin");
+        True(!clearedSave.Profiles.Single(p => p.Id == saved.Id).HasKey, "HasKey must be false after ClearKey");
+    }
+
+    public static async Task ManagedCapabilityMetadataUnifiesDiscoveryDisplaySaveAndModelSwitchAsync(string root)
+    {
+        ManagedModelCapabilityCatalog.ClearForTests();
+        try
+        {
+            var dir = Path.Combine(root, $"le-mgdcap-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(dir);
+            var h = new Harness();
+            var adapter = h.CreateAdapter(dir);
+
+            var codexExeA = Path.Combine(dir, "codex-a.exe");
+            var codexExeB = Path.Combine(dir, "codex-b.exe");
+            ManagedModelCapabilityCatalog.ReplaceScope(EngineExecutionKind.CodexAppServer, codexExeA,
+            [
+                new ManagedModelCapability { ModelId = "custom-codex-none", SupportedLevels = ["none", "low"] },
+                new ManagedModelCapability { ModelId = "gpt-5.1", SupportedLevels = ["low"] },
+            ]);
+            ManagedModelCapabilityCatalog.ReplaceScope(EngineExecutionKind.CodexAppServer, codexExeB,
+            [
+                new ManagedModelCapability { ModelId = "gpt-5.1", SupportedLevels = ["none", "low", "medium", "high"] },
+            ]);
+
+            var ompExe = Path.Combine(dir, "omp.exe");
+            ManagedModelCapabilityCatalog.ReplaceScope(EngineExecutionKind.OmpRpc, ompExe,
+            [
+                new ManagedModelCapability { ModelId = "omp-fixed", Provider = "openrouter", SupportsThinking = false },
+                new ManagedModelCapability { ModelId = "omp-think", Provider = "openrouter", SupportsThinking = true },
+            ]);
+
+            h.Config.Profiles.Add(new ProviderProfile
+            {
+                Id = "codex-prof",
+                Name = "Codex",
+                ExecutionKind = EngineExecutionKindNames.CodexAppServer,
+                TextModel = "custom-codex-none",
+                ReasoningLevel = "off",
+                SupportsText = true,
+                IsEnabled = true,
+                CliConnection = new CliConnectionSettings
+                {
+                    ExecutablePath = codexExeA,
+                    ModelId = "custom-codex-none",
+                    Enabled = true,
+                    ModelCapability = new ManagedModelCapability
+                    {
+                        ModelId = "custom-codex-none",
+                        SupportedLevels = ["none", "low"],
+                    },
+                },
+            });
+
+            h.Config.Profiles.Add(new ProviderProfile
+            {
+                Id = "omp-prof",
+                Name = "OMP",
+                ExecutionKind = EngineExecutionKindNames.OmpRpc,
+                TextModel = "omp-fixed",
+                ReasoningLevel = "auto",
+                SupportsText = true,
+                IsEnabled = true,
+                CliConnection = new CliConnectionSettings
+                {
+                    ExecutablePath = ompExe,
+                    ModelId = "omp-fixed",
+                    UpstreamProviderId = "openrouter",
+                    Enabled = true,
+                },
+            });
+
+            // 1. Custom Codex model reporting "none" allows off + shows supportedLevels=["auto","off","low"]
+            var customOffAssess = adapter.AssessDraft(new AssessEngineDraftCommand("profile:codex-prof", "codex-prof", "OpenAiResponses", "custom-codex-none", "off", 0, 0, "FollowModel", ""));
+            True(customOffAssess.Capability.IsValid, "custom Codex model reporting none allows off");
+            True(customOffAssess.Capability.SupportedLevels.SequenceEqual(["auto", "off", "low"]), "custom Codex supportedLevels mismatch");
+            Equal("turn.effort=none", customOffAssess.Capability.WireControlPreview, "custom Codex off wire preview");
+
+            // 2. Codex model named gpt-5.1 on exeA reporting ONLY "low" must NOT let name inference enable off/medium/high
+            var gpt51LowAssess = adapter.AssessDraft(new AssessEngineDraftCommand("profile:codex-prof", "codex-prof", "OpenAiResponses", "gpt-5.1", "off", 0, 0, "FollowModel", ""));
+            True(!gpt51LowAssess.Capability.IsValid, "gpt-5.1 reporting only [low] must reject off (no name inference override)");
+            True(gpt51LowAssess.Capability.SupportedLevels.SequenceEqual(["auto", "low"]), "gpt-5.1 on exeA must expose only [auto, low]");
+
+            // Different executable scope keeps independent capabilities
+            var exeBProbe = new ProviderProfile
+            {
+                Id = "codex-b",
+                ExecutionKind = EngineExecutionKindNames.CodexAppServer,
+                TextModel = "gpt-5.1",
+                ReasoningLevel = "off",
+                CliConnection = new CliConnectionSettings { ExecutablePath = codexExeB, ModelId = "gpt-5.1", Enabled = true },
+            };
+            True(GenerationCapabilityCoordinator.AssessManaged(exeBProbe).IsValid, "exeB gpt-5.1 supports none per exeB scope");
+
+            // 3. Switching to an unknown Codex model clears stale saved capability & rejects non-auto
+            var unknownSwitchReject = await adapter.UpdateManagedProfileModelAsync("codex-prof", "brand-new-unknown", reasoningLevel: "off");
+            True(!unknownSwitchReject.Ok, "switching to unknown model with off must be rejected");
+            Equal("custom-codex-none", h.Config.Profiles.Single(x => x.Id == "codex-prof").TextModel, "rejected switch preserves old model");
+
+            var unknownSwitchAuto = await adapter.UpdateManagedProfileModelAsync("codex-prof", "brand-new-unknown", reasoningLevel: "auto");
+            True(unknownSwitchAuto.Ok, $"switching to unknown model with auto must succeed: {unknownSwitchAuto.Message}");
+            True(h.Config.Profiles.Single(x => x.Id == "codex-prof").CliConnection!.ModelCapability is null, "switching to unknown model clears stale ModelCapability");
+
+            // 4. OMP reasoning=false reports only ["auto"] and rejects BOTH off and low
+            var ompOff = adapter.AssessDraft(new AssessEngineDraftCommand("profile:omp-prof", "omp-prof", "OpenAiCompatible", "omp-fixed", "off", 0, 0, "FollowModel", ""));
+            True(!ompOff.Capability.IsValid, "OMP reasoning=false must reject off as well as low");
+            True(ompOff.Capability.SupportedLevels.SequenceEqual(["auto"]), "OMP reasoning=false exposes only auto");
+
+            var ompLowSave = await adapter.UpdateManagedProfileModelAsync("omp-prof", "omp-fixed", reasoningLevel: "low");
+            True(!ompLowSave.Ok, "OMP reasoning=false must reject saving low");
+
+            var ompUnknown = adapter.AssessDraft(new AssessEngineDraftCommand("profile:omp-prof", "omp-prof", "OpenAiCompatible", "omp-unlisted", "low", 0, 0, "FollowModel", ""));
+            True(!ompUnknown.Capability.IsValid, "unknown OMP model must reject non-auto");
+            True(ompUnknown.Capability.SupportedLevels.SequenceEqual(["auto"]), "unknown OMP model exposes only auto");
+        }
+        finally
+        {
+            ManagedModelCapabilityCatalog.ClearForTests();
         }
     }
 }

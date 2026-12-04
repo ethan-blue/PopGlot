@@ -16,7 +16,9 @@ internal sealed record ServiceDraftInputs(
     bool AllowInsecureTls,
     string ReasoningLevel = "auto",
     uint ContextTokens = 0,
-    uint OutputTokens = 0);
+    uint OutputTokens = 0,
+    GenerationCapabilityMode CapabilityMode = GenerationCapabilityMode.FollowModel,
+    string CompatibleModelId = "");
 
 /// <summary>
 /// Pure draft validation, profile construction and model
@@ -90,6 +92,8 @@ internal static class ServiceDraftCoordinator
             ReasoningLevel = NormalizeReasoningLevel(inputs.ReasoningLevel),
             ContextTokens = inputs.ContextTokens,
             OutputTokens = inputs.OutputTokens,
+            CapabilityMode = inputs.CapabilityMode,
+            CompatibleModelId = inputs.CompatibleModelId?.Trim() ?? string.Empty,
         };
     }
 

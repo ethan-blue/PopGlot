@@ -1,5 +1,4 @@
 using PopGlot.Windows.Services;
-using PopGlot.Windows.Sections;
 using System.Diagnostics;
 using System.IO;
 using System.Net;
@@ -90,7 +89,6 @@ internal static partial class Program
 
         Run("test isolation is active", TestIsolation.AssertActive);
         Run("glossary CSV preserves formula-like terms and literal apostrophes", GlossaryCsvRoundTrips);
-        RunSta("glossary CSV load errors preserve the stored glossary and edit draft", InvalidGlossaryCsvKeepsDraft);
         Run("no real PopGlot instance conflicts with the suite", TestIsolation.AssertNoConflictingAppInstance);
         Run("default stores honor the active data root", DefaultStoresHonorActiveDataRoot);
         await RunAsync("e2e screenshot: auto + local OCR + user API profile translates the recognized text", ScreenshotPipelineE2ETests.AutoModeLocalOcrThenUserProfileTranslatesAsync);
@@ -105,13 +103,16 @@ internal static partial class Program
         await RunAsync("backup v2 prompt templates round-trip through the real prompt store", PromptBackupRestoreTests.PromptTemplatesRoundTripThroughBackupV2);
         await RunAsync("pot source Yandex wire protocol and non-translation rejection", PotSourceAdapterTests.YandexProtocolPreservesTextAndRejectsNonTranslations);
         await RunAsync("pot source Yandex pipeline consent cache and Auto receiver boundary", PotSourceAdapterTests.YandexPipelineHonorsConsentCacheAndAutoBoundary);
+        await RunAsync("dsh source Tencent & Volcengine protocol, mappings, and bad payloads", DshSourceAdapterTests.TencentAndVolcengineWireProtocolAndLanguageMappings);
+        Run("dsh source echo guard rejects prose echoes and preserves code/proper nouns", DshSourceAdapterTests.EchoGuardRejectsCrossScriptEchoAndPreservesCodeAndProperNouns);
+        await RunAsync("dsh source pipeline honors echo guard, timeout, cancel, consent, and no implicit forwarding", DshSourceAdapterTests.PipelineHonorsEchoGuardTimeoutCancelConsentAndNoImplicitForwarding);
+        RunSta("dsh source product entry points expose Tencent and Volcengine across menus, adapter, and comparison", DshSourceAdapterTests.ProductEntryPointsExposeTencentAndVolcengineAcrossMenusAdapterAndComparison);
         RunSta("pot source official JSON templates require own credentials and never send on selection", PotSourceAdapterTests.OfficialJsonTemplatesAreExplicitKeyOnlyAndDoNotSendOnSelection);
         Run("system proxy null decision stays direct instead of self CONNECT", CustomTranslationApiTests.SystemProxyNullResultRemainsDirect);
         Run("custom translation templates preserve JSON and bind credentials to recipient", CustomTranslationApiTests.TemplatesAreEscapedAndSecretsStayBoundToEndpoint);
         await RunAsync("Google long translation sends exactly one POST without URL source", CustomTranslationApiTests.GoogleLongTextUsesOneBodyRequestWithoutUrlText);
         await RunAsync("custom translation API real HTTP roundtrip honors policy and configuration", CustomTranslationApiTests.RealHttpRoundTripHonorsPolicyAndConfiguration);
         Run("auto translation batches against resolved route and freezes recipient", CustomTranslationApiTests.AutoBatchingUsesResolvedRouteAndAuthorizationStaysFrozen);
-        RunSta("service tabs separate public custom API and AI editor at narrow width", CustomTranslationApiTests.ServiceTabsAndApiEditorAreSeparateAndNarrowLayoutWorks);
 
         await RunAsync("clipboard restores after selection", ClipboardRestoresAfterSelectionAsync);
         await RunAsync("clipboard stays untouched when copy fails", ClipboardUntouchedOnCopyFailureAsync);
@@ -128,7 +129,6 @@ internal static partial class Program
         Run("ffi text job protocol runs through the real core", CliSubprocessTests.TextJobProtocolThroughCore);
         Run("FFI error kinds survive CoreBridge envelopes", CliSubprocessTests.TypedEnvelopePreservesProviderErrorKind);
         await RunAsync("native transport error survives Rust FFI classification", CliSubprocessTests.NativeTransportErrorRemainsTransportAsync);
-        RunSta("connection panel stays honest without spawning", CliSubprocessTests.ConnectionPanelStaysHonestWithoutSpawning);
         await RunAsync("clipboard selection supports target window", ClipboardSelectionSupportsTargetWindowAsync);
         await RunAsync("selection pre-read is bounded, recoverable and never double-copies", SelectionPrereadIsBoundedAndDegradesWithFeedbackAsync);
         Run("tray menu keeps shortcuts separate from action names", TrayMenuKeepsActionsShort);
@@ -170,7 +170,6 @@ internal static partial class Program
         Run("lan vision service needs the explicit permission", LanVisionServiceNeedsExplicitPermission);
         Run("routing decision table agrees across the ffi boundary", RoutingDecisionTableAgreesAcrossFfi);
         Run("language catalog normalizes and swaps", LanguageCatalogBehaviour);
-        await RunStaAsync("workbench auto target uses a local provider request and rejects same-language pairs", LanguageDirectionLoopbackAndSameLanguageGuard);
         await RunStaAsync("language swap retranslates the previous result across surfaces", LanguageSwapLoopbackReplacesSourceAndRetranslates);
 
         Run("sensitive history is rejected", SensitiveHistoryIsRejected);
@@ -227,40 +226,15 @@ internal static partial class Program
         Run("theme contrast ratios and token budgets conform to wcag", ThemeAuditHelper.RunAudits);
         Run("provider profiles support multi-config, independent keys and round-trip", ProviderProfilesSupportMultiConfigAndIndependentKeys);
         Run("service save resolves credential targets per profile", ServiceSaveResolvesCredentialTargets);
-        Run("connection test failures map to actionable hints", ConnectionTestFailuresAreActionable);
-        Run("service health states are explicit and hue-safe", ServiceHealthStatesAreExplicit);
-        Run("loaded service does not become a false draft", LoadedServiceDoesNotBecomeFalseDraft);
-
-        RunSta("managed engine and account deletion flows", ManagedAndAccountDeletionFlows);
-        RunSta("managed editor unified login surface", ManagedEditorUnifiedLoginSurface);
-
-        Run("header normalization and editor revert clean", HeaderNormalizationAndEditorRevertClean);
-
-        Run("shared vision model retention and revert", SharedVisionModelRetentionAndRevert);
-
-
         Run("capture drag avoids forced layout", CaptureDragAvoidsForcedLayout);
-        Run("screenshot draft route is visible", ScreenshotDraftRouteIsVisible);
-        Run("service editor fields share a stable responsive grid", ServiceEditorUsesStableResponsiveGrid);
-        Run("provider editor popup placement follows the visible viewport", ProviderEditorPopupPlacementFollowsViewport);
         Run("service draft coordinator pure rules hold", ServiceDraftCoordinatorPureRulesHold);
         Run("model catalog endpoints follow provider protocols", ModelCatalogEndpointsFollowProtocols);
         Run("model catalog parses OpenAI and Gemini responses", ModelCatalogParsesProviderResponses);
         await RunAsync("model catalog uses draft credentials without saving", ModelCatalogUsesDraftCredentialsAsync);
         Run("model recommendation pure heuristics, benchmark matching and evidence rules", ModelRecommendationTestsHelper.RunAllTests);
-        Run("model recommendation UI pure helpers, evidence badge mapping and preference stability", ModelRecommendationUiTests);
         Run("menu item styles never bind invalid MenuItem roles", MenuItemStylesHaveValidRoles);
         Run("text windows are opaque for ClearType", TextWindowsAreOpaque);
-        RunSta("library clear requires confirmation and settings clear acts on first click", LibraryClearRequiresConfirmation);
-        RunSta("library preserves saved markdown and disables empty actions", LibrarySavedMarkdown);
-        RunSta("library explanation renders markdown and search filters after a pause, never mid-composition", LibraryExplanationMarkdownAndSearchDebounce);
-        RunSta("library source is selectable copyable and shortcuts survive focus", LibrarySourceCopySelectable);
-        RunSta("library undo reports entries the store could not restore", LibraryUndoReportsPartialRestore);
-        RunSta("library clear requires two clicks and undo bar follows its mode", LibraryClearConfirmAndUndoBarMode);
-        RunSta("library timestamps double-click hover and honest search name", LibraryTimestampsDoubleClickHoverAndSearchName);
         RunSta("panel auto copy preserves lists and source copy keeps whitespace", PanelAutoCopyPreservesListsAndSourceFidelity);
-        RunSta("managed profile rows show account ownership", ManagedProfileRowsShowAccountOwnership);
-        Run("unready services cannot become the default", UnreadyServicesCannotBecomeDefault);
         Run("schema v4 factory profiles migrate out of configured services", SchemaV4MigratesPristineTemplates);
         Run("concurrent saves do not collide on temporary files", ProfileManagerConcurrentSavesDoNotClash);
         Run("unsaved load mutation does not poison cached config", UnsavedLoadMutationDoesNotPolluteCache);
@@ -298,22 +272,10 @@ internal static partial class Program
         await RunAsync("native summary streams one frozen request through real ffi", SummaryNativeStreamUsesSingleSnapshotRequest);
         await RunStaAsync("native incomplete translation status converges across panel, workbench, and quick search", NativeIncompleteStatusUsesThreeSurfaces);
         await RunAsync("summary snapshot invalidation returns a terminal without transport", SummarySnapshotFailureReturnsTerminalWithoutTransport);
-        await RunStaAsync("product summary route change retires the busy view", ProductSummaryRouteChangeRetiresBusyState);
-        await RunStaAsync("product summary streams and reuses its visible task", ProductSummaryStreamsAndReusesVisibleTask);
         RunSta("product quick route selection retranslates and stays switchable while streaming", ProductQuickRouteSwitchRetranslatesAndPreservesVision);
         RunSta("product quick menu closes on foreign deactivation", ProductQuickMenuClosesOnForeignDeactivation);
-        RunSta("confirm button armed disarm esc and timeout", ConfirmButtonArmedDisarmEscAndTimeout);
-        RunSta("confirm button preserves property semantics", ConfirmButtonPreservesPropertySemantics);
-        RunSta("library section mode switch disarms confirm", LibrarySectionModeSwitchDisarmsConfirm);
-        RunSta("privacy section free engine gating and state refresh", PrivacySectionFreeEngineGatingAndStateRefresh);
-        RunSta("services section inline row delete double confirm works", ServicesSectionInlineRowDeleteDoubleConfirmWorks);
         RunSta("product route snapshot is cached per revision", ProductRouteSnapshotIsCachedPerRevision);
         RunSta("product panel translation toggle keeps unrelated provenance", ProductPanelTranslationToggleKeepsUnrelatedProvenance);
-        RunSta("product direct add discard returns to source picker", ProductDirectAddDiscardReturnsToSourcePicker);
-        RunSta("product engine source selection requires explicit connect", ProductEngineSourceSelectionRequiresConnect);
-        RunSta("product engine combos and source list forward closed wheel", ProductEngineCombosAndSourceListForwardClosedWheel);
-        RunSta("product OMP authenticated models keep new login reachable", ProductOmpAuthenticatedModelsKeepNewLoginReachable);
-        await RunStaAsync("product saved direct list test rejects stale and cancelled results", ProductSavedDirectListTestStaleAndCancel);
         await RunStaAsync("markdown links render once without regex capture debris", RuntimeMarkdownLinksRenderOnce);
         Run("summary route capability respects offline policy", RuntimeSummaryOfflineCapability);
         await RunAsync("coordinator streaming delta arrives before completion", CoordinatorDeltaArrivesBeforeCompletionAsync);
@@ -327,7 +289,7 @@ internal static partial class Program
         await RunAsync("history write failure is not fake committed", HistoryWriteFailureIsNotFakeCommittedAsync);
         Run("rust is_partial flag survives into the csharp dto", PartialContractSurvivesSerialization);
         await RunAsync("free engine runs the shared token protection chain", FreeEngineRunsSharedTokenProtection);
-        await RunAsync("coordinator autoTriggered skips history and Youdao bypasses ProtectTokens", CoordinatorAutoTriggeredSkipsHistoryAndYoudaoBypassesProtectTokens);
+        await RunAsync("coordinator autoTriggered skips history", CoordinatorAutoTriggeredSkipsHistory);
         await RunAsync("free engine transport boundary rejects oversize html and fakes", FreeEngineTransportBoundary);
         await RunAsync("coordinator free engine single shot emits reset and delta and writes history once", CoordinatorFreeSingleShotAsync);
         await RunAsync("long input plans into ordered segments", LongInputPlansIntoOrderedSegmentsAsync);
@@ -347,8 +309,6 @@ internal static partial class Program
         await RunAsync("coordinator vision failure with zero deltas falls back to OCR", CoordinatorVisionZeroDeltaFailureFallsBackToOcrAsync);
         await RunAsync("coordinator epoch propagation fences session updates", CoordinatorEpochPropagationAsync);
         await RunAsync("coordinator stage transitions follow correct lifecycle order", CoordinatorStageOrderAsync);
-        RunSta("workbench source edits invalidate restored translations", ProductWorkbenchEditsInvalidateResult);
-        RunSta("workbench partial permits manual copy but not result side effects", ProductWorkbenchPartialAllowsManualCopyOnly);
 
         // QuickSearch streaming and state machine tests
         Run("quick search epoch and query fencing rejects stale updates", QuickSearchEpochAndQueryFencing);
@@ -357,12 +317,6 @@ internal static partial class Program
         Run("quick search pending notice is state-driven and cleared by real updates", QuickSearchPendingNoticeIsStateDriven);
         Run("quick search closed guard drops updates and prevents UI leaks", QuickSearchClosedGuard);
         Run("quick search min height and headless rendering contracts conform", QuickSearchMinHeightAndHeadlessContract);
-
-        // TranslateSection streaming and state machine tests
-        Run("translate section epoch fencing rejects stale updates", TranslateSectionEpochFencing);
-        Run("translate section reset and delta stream transitions", TranslateSectionResetAndDelta);
-        Run("translate section action gating and partial retention", TranslateSectionActionGatingAndPartialRetention);
-        Run("workbench draft snapshot never claims completed", WorkbenchDraftSnapshotNeverClaimsCompleted);
 
         // TranslationPanel streaming and state machine tests
         Run("translation panel epoch and lifetime fencing rejects stale updates", TranslationPanelEpochAndLifetimeFencing);
@@ -376,11 +330,6 @@ internal static partial class Program
         RunStaBatch(
             ("quick search component lifecycle and stream contracts", QuickSearchComponentLifecycleAndStreamContracts),
             ("quick search ux details recenter colors snapshot and enter keycap", QuickSearchUxDetailsRecenteringColorsSnapshotAndKeycap),
-            ("translate section component lifecycle and stream contracts", TranslateSectionComponentLifecycleAndStreamContracts),
-            ("stream scroll position is preserved while reading", StreamScrollPositionIsPreservedWhileReading),
-            ("translate empty state guides first use", TranslateEmptyStateGuidesFirstUse),
-            ("workbench untranslated draft is never stored as completed", WorkbenchUntranslatedDraftNeverStoredAsCompleted),
-            ("ime escape resets composition residue", ImeEscapeResetsCompositionResidue),
             ("translation panel escape during ime composition keeps the window", TranslationPanelEscapeDuringImeCompositionKeepsWindow),
             ("quick search escape during ime composition keeps the window", QuickSearchEscapeDuringImeCompositionKeepsWindow),
             ("vision direct pre notice retires on ocr fallback stage", VisionDirectPreNoticeRetiresOnOcrFallbackStage),
@@ -413,22 +362,8 @@ internal static partial class Program
         Run("global exception policy classifies and fuses", GlobalExceptionPolicyClassifiesAndFuses);
         Run("A06 escape precedence recency and exit wiring", A06EscapeRecencyAndExitWiring);
         Run("vision direct pipeline labels agree between coordinator and detector", VisionDirectPipelineLabelsStayInSync);
-        // Main-window empty-state CTA and routing-uniqueness tests are all
-        // UI-bound: they share one STA thread via RunStaBatch.
         RunStaBatch(
-            ("unconfigured CTA shows while the free fallback is allowed", UnconfiguredCtaShowsWhileFallbackAllowed),
-            ("no route at all keeps the add-engine CTA and never claims ready", UnconfiguredCtaShowsWithNoRoute),
-            ("incomplete profiles never masquerade as configured", IncompleteProfilesKeepCtaVisible),
-            ("the empty service list cannot cover the add-first-engine button", EmptyServiceListLeavesAddButtonClickable),
-            ("theme swatch previews even when the saved value already matches", ThemeSwatchPreviewsEvenWhenTheSavedValueAlreadyMatches),
-            ("summary reading does not cancel or cover the translation", SummaryReadingDoesNotCancelOrCoverTheTranslation),
             ("in-flight route switch cancels old stream and starts new one without late repaints", InFlightRouteSwitchCancelsOldStreamAndStartsNewOne));
-        await RunStaAsync("summary late arrival does not overwrite new input or language", SummaryLateArrivalDoesNotOverwriteCurrentSection);
-        await RunStaAsync("summary failure isolates and preserves existing translation", SummaryFailurePreservesTranslation);
-        await RunStaAsync("connection test discards results after draft edits", ConnectionTestDiscardsStaleResult);
-        await RunStaAsync("R02 workbench three exits and in-place continuation", R02WorkbenchThreeExitsAndInPlaceContinuation);
-        await RunStaAsync("R03 summary route capability honesty and upfront notice", R03SummaryRouteCapabilityHonesty);
-        await RunStaAsync("R04 core interaction escape precedence and accessibility contracts", R04InteractionAndAccessibilityContracts);
         await RunStaAsync("web shell migration: backup export, preview, cancel, and restore", WebShellPerfAndPacingTests.SettingsBackupPreviewAndRestoreAsync);
         await RunAsync("coordinator refuses new work while the fuse is closed", CoordinatorRefusesWorkWhenFused);
 
@@ -450,11 +385,8 @@ internal static partial class Program
         // so this orchestrator stays merge-friendly.
         Run("scrollbar keeps a 5 dip sliver inside a 12 dip hit target", WaveRegressionTests.ScrollbarSliverAndHitTarget);
         Run("caption buttons stay keyboard focusable with the shared focus ring", WaveRegressionTests.CaptionButtonsStayFocusable);
-        Run("prompt draft validation enforces utf-8 byte budgets at the 2730 boundary", WaveRegressionTests.PromptValidateDraftByteBudgets);
         await RunAsync("disabled prompt template persists and a disabled active template falls back to faithful", WaveRegressionTests.PromptEnabledPersistenceAndFaithfulFallbackAsync);
         RunStaBatch(
-            ("workbench restore keeps states honest and never persists the borrowed language pair", WaveRegressionTests.WorkbenchRestoreHonestyAndLanguageNotPersisted),
-            ("a rejected draft stash blocks the overwrite and says so", WaveRegressionTests.RejectedDraftStashBlocksOverwrite),
             ("panel new operation never resurfaces the previous attempt's text", WaveRegressionTests.PanelNewOperationClearsStaleText),
             ("panel streaming close keeps the real partial and stays partial", WaveRegressionTests.PanelStreamingSnapshotKeepsRealPartial),
             ("panel without partial stores no fake text", WaveRegressionTests.PanelWithoutPartialStoresNoFakeText),
@@ -471,23 +403,16 @@ internal static partial class Program
             ("quick search pending notice clears on the next real query", WaveRegressionTests.QuickSearchPendingNoticeClearsOnNextQuery),
             ("quick search pending notice outranks and consumes the style notice", WaveRegressionTests.QuickSearchPendingNoticeOutranksStyleNotice),
             ("hide during preparation clears both notices and keeps the session", WaveRegressionTests.QuickSearchHideDuringPreparationClearsStyleNotice),
-            ("prompt editor counters show usage and overflow honestly", WaveRegressionTests.PromptCountersShowUsageAndOverflow),
-            ("prompt saving locks the template list until the save settles", WaveRegressionTests.PromptSavingLocksTemplateList),
-            ("prompt delete confirmation is an inline strip with no timer", WaveRegressionTests.PromptDeleteInlineConfirmContract),
-            ("builtin tone choices are radio selection semantics", WaveRegressionTests.PromptBuiltinChoicesAreRadioSelection),
-            ("prompt row description clamps to two caption lines", WaveRegressionTests.PromptRowDescriptionClampsToTwoLines),
-            ("workbench pane corner cells round the card corners in both layouts", WaveRegressionTests.WorkbenchPaneCornerRadiiMatchLayout),
             ("flat text surfaces are quiet under mouse focus keyboard", WaveRegressionTests.FlatTextSurfacesAreQuietUnderMouseFocusKeyboard),
             ("help toc selection wins over hover", WaveRegressionTests.HelpTocSelectionWinsOverHover),
             ("panel error brushes track the live theme", WaveRegressionTests.PanelErrorBrushesTrackLiveTheme),
             ("panel footer stays inside the real 540x380 and 460x380 footprint", WaveRegressionTests.PanelFooterStaysInsideRealFootprint),
             ("disabled button tooltips and long text stay readable", WaveRegressionTests.DisabledButtonTooltipsAndLongTextStayReadable),
             ("quick search help names Enter translation not newline", WaveRegressionTests.QuickSearchHelpNamesEnterTranslationNotNewline),
-            ("tts automation names follow speaking state on all three surfaces", WaveRegressionTests.TtsAutomationNamesFollowSpeakingState),
-            ("tts speaking icon brush tracks the live theme on the workbench", WaveRegressionTests.TtsSpeakingIconTracksLiveTheme),
+            ("tts automation names follow speaking state on quick search and panel", WaveRegressionTests.TtsAutomationNamesFollowSpeakingState),
             ("tts stop restores the speak icon foreground binding on quick search and panel", WaveRegressionTests.TtsSpeakIconFillRestoresForegroundBinding),
             ("copy feedback restores the copy icon foreground binding without touching the clipboard", WaveRegressionTests.CopyFeedbackIconsRestoreForegroundBinding),
-            ("star automation names follow the starred state on workbench and panel", WaveRegressionTests.StarAutomationNamesFollowStarredState),
+            ("star automation names follow the starred state on panel and quick search", WaveRegressionTests.StarAutomationNamesFollowStarredState),
             ("core reading controls carry exact automation names", WaveRegressionTests.CoreReadingControlsCarryExactAutomationNames),
             ("shortcut recording Escape preserves the saved binding", WaveRegressionTests.HotkeyRecordingEscapePreservesBinding),
             ("backspace unbinds a shortcut and says so", WaveRegressionTests.HotkeyBackspaceUnbindsShortcut),
@@ -503,27 +428,20 @@ internal static partial class Program
             ("quick search clear button empties input", RemediationBatchTests.QuickSearchClearButtonEmptiesInput),
             ("panel ctrl s stars completed but not partial", RemediationBatchTests.PanelCtrlSStarsCompletedButNotPartial),
             ("panel esc closes route menu without cancelling or hiding", RemediationBatchTests.PanelEscClosesRouteMenuWithoutCancellingOrHiding),
-            ("workbench esc closes restore menu first", RemediationBatchTests.WorkbenchEscClosesRestoreMenuFirst),
             ("panel source stays editable mid stream and cancels old request", RemediationBatchTests.PanelSourceStaysEditableMidStreamAndCancelsOldRequest),
             ("copy star shortcut tooltips match across surfaces", RemediationBatchTests.CopyStarShortcutTooltipsMatchAcrossSurfaces),
             ("pin tooltip states focus loss policy honestly", RemediationBatchTests.PinTooltipStatesFocusLossPolicyHonestly),
-            ("workbench status hover keeps engine style detail", RemediationBatchTests.WorkbenchStatusHoverKeepsEngineStyleDetail),
-            ("workbench counter warns near input budget", RemediationBatchTests.WorkbenchCounterWarnsNearInputBudget),
             ("new translation resets result scroll", RemediationBatchTests.NewTranslationResetsResultScroll),
             ("quick search long result scrolls one layer only", RemediationBatchTests.QuickSearchLongResultScrollsOneLayerOnly),
             ("quick search partial with error shows recovery card", RemediationBatchTests.QuickSearchPartialWithErrorShowsRecoveryCard),
-            ("empty state privacy copy avoids absolute promise", RemediationBatchTests.EmptyStatePrivacyCopyAvoidsAbsolutePromise),
             ("panel empty input retry shows hint", RemediationBatchTests.PanelEmptyInputRetryShowsHint),
-            ("quick search partial snapshot restores as incomplete", RemediationBatchTests.QuickSearchPartialSnapshotRestoresAsIncomplete),
-            ("connection test failure prefers truncation reason", RemediationBatchTests.ConnectionTestFailurePrefersTruncationReason));
+            ("quick search partial snapshot restores as incomplete", RemediationBatchTests.QuickSearchPartialSnapshotRestoresAsIncomplete));
 
         // E3 follow-ups: high-contrast seam and PerMonitorV2 DPI robustness.
         Run("dpi geometry dip pixel roundtrips stay within a pixel", WaveRegressionTests.DpiGeometryRoundtripsAreIdentity);
         RunStaBatch(
             ("high contrast apply resolved round trip restores the normal theme", WaveRegressionTests.HighContrastApplyResolvedRoundTripRestoresNormalTheme),
             ("quick search dpi transition settles once and keeps the 480 dip width", WaveRegressionTests.QuickSearchDpiTransitionSettlesOnceAtMinWidth),
-            ("provider editor model combobox wheel and popup template invariants", WaveRegressionTests.ProviderEditorModelComboBoxWheelAndPopupInvariants),
-            ("provider editor shared model sync and unlocking invariants", WaveRegressionTests.ProviderEditorSharedModelSyncAndUnlockingInvariants),
             ("quick search live translate debounce collapses typing skips history and manual enter writes history", QuickSearchLiveAndCompactTests.LiveTranslateDebounceCollapsesTypingSkipsHistoryAndManualEnterWritesHistory),
             ("quick search live translate ime composing quota and length guards suppress cleanly", QuickSearchLiveAndCompactTests.ImeComposingAndQuotaAndLengthGuardsSuppressLiveTranslateCleanly),
             ("quick search escape cancels live request and compact expanded mode persists", QuickSearchLiveAndCompactTests.EscapeCancelsInFlightLiveRequestAndCompactExpandedModePersists),
@@ -544,7 +462,7 @@ internal static partial class Program
             ("standalone F8 and PrintScreen hotkeys parse and commit on keyup", ShortcutCaptureAndOnboardingTests.StandaloneFunctionAndPrintScreenHotkeys),
             ("shortcut diagnostics prioritizes edited slot expands hidden section and uses fallback pool", ShortcutCaptureAndOnboardingTests.DiagnosticsPrioritizesEditedSlotExpandsHiddenAndUsesFallbackPool),
             ("screenshot suggestions prefer Alt-free bindings ahead of Alt combos", ShortcutCaptureAndOnboardingTests.ScreenshotSuggestionsPreferAltFreeBindings),
-            ("shortcuts section clear buttons preserve alignment and screenshot hover tip", ShortcutCaptureAndOnboardingTests.ShortcutsSectionClearButtonsPreserveAlignmentAndScreenshotHelpTip),
+            ("capture overlay frozen image snaps to device pixels", ShortcutCaptureAndOnboardingTests.CaptureOverlayFrozenImageSnapsToDevicePixels),
             ("hotkey recorder invalid prompt fits inside 170px and DwmFlush handles fallback", ShortcutCaptureAndOnboardingTests.HotkeyRecorderInvalidPromptFitsAndDwmFlushFallbacksCleanly),
             ("fixed-region diagnostics and Alt-free candidate suggestions", FixedRegionCaptureTests.FixedRegionDiagnosticsAndAltFreeSuggestions),
             ("fixed-region capture overlay mode, previous outline and Key.F toggle", FixedRegionCaptureTests.CaptureOverlayFixedRegionModeAndSaveToggle),
@@ -554,7 +472,7 @@ internal static partial class Program
         await RunStaAsync("fixed-region translation panel session bar, non-activating flow and outbound policy", FixedRegionCaptureTests.TranslationPanelFixedRegionSessionAndOutboundPolicyAsync);
         await RunAsync("comparison: concurrent routes isolate failures and custom API configs", TranslationComparisonTests.ComparisonStartsRoutesConcurrentlyAndIsolatesFailuresAsync);
         await RunAsync("comparison: retry replaces only selected slot attempt without disturbing siblings", TranslationComparisonTests.ComparisonRetryReplacesOnlySelectedAttemptAsync);
-        await RunAsync("comparison: 4-slot semaphore retains permit until underlying transport settles", TranslationComparisonTests.ComparisonRetainsSlotUntilTransportSettlesAsync);
+        await RunAsync("comparison: saturated retry times out and recovers after transport cleanup", TranslationComparisonTests.ComparisonRetainsSlotUntilTransportSettlesAsync);
         await RunAsync("comparison: writes at most one history entry picking highest-priority clean winner", TranslationComparisonTests.ComparisonWritesOneHistoryEntryAsync);
         await RunAsync("comparison: summary routes exclusively through selected tab profile", TranslationComparisonTests.ComparisonSummaryUsesSelectedProfileAsync);
         await RunAsync("e2e comparison screenshot: single OCR fans out with zero image upload", ScreenshotPipelineE2ETests.ComparisonScreenshotRunsOcrOnceAndFansOutWithoutImageUploadAsync);
@@ -803,44 +721,15 @@ internal static partial class Program
             new("comma, term", "a \"quoted\" value"),
             new("keep", "", KeepOriginal: true),
         ];
-        var csv = LibrarySection.BuildGlossaryCsv(expected);
+        var csv = GlossaryCsvCodec.BuildGlossaryCsv(expected);
         True(csv.Contains("\"'-flag\",\"'@argument\"", StringComparison.Ordinal),
             "export must protect formula-like cells in a spreadsheet");
-        var result = LibrarySection.ParseGlossaryCsv(csv);
+        var result = GlossaryCsvCodec.ParseGlossaryCsv(csv);
         True(result.Ok && expected.SequenceEqual(result.ValidEntries), "export and reimport must preserve the stored terms");
-        var legacy = LibrarySection.ParseGlossaryCsv("SourceTerm,TargetTerm\r\n\"'=literal\",value\r\n");
+        var legacy = GlossaryCsvCodec.ParseGlossaryCsv("SourceTerm,TargetTerm\r\n\"'=literal\",value\r\n");
         Equal("'=literal", legacy.ValidEntries.Single().SourceTerm, "imports without the escape marker preserve literal apostrophes");
     }
 
-    private static void InvalidGlossaryCsvKeepsDraft()
-    {
-        var original = GlossaryStore.Load();
-        var stored = new GlossaryEntry("stale entries", "过期条目");
-        try
-        {
-            GlossaryStore.Save([stored]);
-            var library = new LibrarySection();
-            library.Initialize(new HistoryStore(TestIsolation.HistoryPath), new VocabularyStore(TestIsolation.VocabularyPath));
-            library.ModeGlossary.IsChecked = true;
-            library.ReloadGlossary();
-            var row = library.GlossaryListBox.Items.OfType<GlossaryRowView>().Single();
-            row.BeginEdit();
-            row.EditTargetText = "待保存译法";
-            var csv = Path.Combine(TestIsolation.Root, "invalid-glossary.csv");
-            File.WriteAllBytes(csv, [0x00, 0x01]);
-
-            True(!library.StageGlossaryCsvImportFromFile(csv).Ok, "binary CSV must be rejected");
-            Equal(stored, GlossaryStore.Load().Single(), "an unsuccessful import must not change the persisted glossary");
-            True(ReferenceEquals(row, library.GlossaryListBox.Items.OfType<GlossaryRowView>().Single()) && row.EditVisibility == Visibility.Visible,
-                "the active row editor must stay open after an unsuccessful import");
-            Equal("待保存译法", row.EditTargetText);
-            Equal(Visibility.Collapsed, library.GlossaryImportConfirmButton.Visibility);
-        }
-        finally
-        {
-            GlossaryStore.Save(original);
-        }
-    }
 
     private static void TrayMenuKeepsActionsShort()
     {
@@ -2661,11 +2550,11 @@ internal static partial class Program
         const string raw = "调用 `getUserName()` 获取名字，检查 foo_bar_baz 与 `__init__`";
         var agreed = MarkdownPresenter.ToPlainText(raw);
         var recorded = new List<string>();
-        var originalWriter = Helpers.ClipboardWriterOverride;
+        var originalWriter = UiHelpers.ClipboardWriterOverride;
         // Complete on a worker thread after a real delay, like the hardened
         // clipboard worker does — an instantly-completed task would let the
         // async handlers continue synchronously and skip dispatcher marshaling.
-        Helpers.ClipboardWriterOverride = text =>
+        UiHelpers.ClipboardWriterOverride = text =>
         {
             lock (recorded)
             {
@@ -2712,19 +2601,10 @@ internal static partial class Program
                 System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
             SpinUntil(() => recordedCount(recorded) >= 2, "panel copy never landed");
             Equal(agreed, recorded[1], "panel copy must deliver the agreed plain text");
-
-            // 3. Workbench section: real click event on the result copy button.
-            var section = new TranslateSection();
-            section.FocusTranslate("demo query", existingTranslation: raw,
-                storedState: TranslationSessionState.Completed);
-            ((System.Windows.Controls.Button)section.FindName("TranslateResultCopyButton"))!
-                .RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
-            SpinUntil(() => recordedCount(recorded) >= 3, "workbench copy never landed");
-            Equal(agreed, recorded[2], "workbench copy must deliver the agreed plain text");
         }
         finally
         {
-            Helpers.ClipboardWriterOverride = originalWriter;
+            UiHelpers.ClipboardWriterOverride = originalWriter;
         }
     }
 
@@ -2816,8 +2696,8 @@ internal static partial class Program
             new VocabularyStore(TestIsolation.VocabularyPath));
 
         var clipboardWrites = new List<string>();
-        var originalWriter = Helpers.ClipboardWriterOverride;
-        Helpers.ClipboardWriterOverride = text =>
+        var originalWriter = UiHelpers.ClipboardWriterOverride;
+        UiHelpers.ClipboardWriterOverride = text =>
         {
             clipboardWrites.Add(text ?? string.Empty);
             return Task.FromResult(true);
@@ -2846,7 +2726,7 @@ internal static partial class Program
         }
         finally
         {
-            Helpers.ClipboardWriterOverride = originalWriter;
+            UiHelpers.ClipboardWriterOverride = originalWriter;
         }
     }
 
@@ -4190,8 +4070,10 @@ internal static partial class Program
 
             // Null entries inside an otherwise valid array must not crash Load.
             var nullsPath = path + ".nulls";
+            // The fixture date must stay inside the 90-day retention window; a hard-coded
+            // date made this test expire on its own (it did, on 2026-12-04).
             File.WriteAllText(nullsPath,
-                """[null,{"Id":"11111111-1111-1111-1111-111111111111","CreatedAt":"2026-09-05T00:00:00Z","SourceKind":"输入","Source":"real entry","Translation":"真实条目","Explanation":"","ProtectedTerms":[]}]""");
+                $$"""[null,{"Id":"11111111-1111-1111-1111-111111111111","CreatedAt":"{{DateTimeOffset.UtcNow.AddDays(-1):O}}","SourceKind":"输入","Source":"real entry","Translation":"真实条目","Explanation":"","ProtectedTerms":[]}]""");
             var nulls = new HistoryStore(nullsPath);
             var loaded = nulls.Load();
             Equal(1, loaded.Count, "null entries are skipped, valid ones load");
@@ -5134,6 +5016,13 @@ internal static partial class Program
             System.Reflection.BindingFlags.NonPublic);
         True(classify is not null, "ClassifyException must remain reachable for the typed mapping");
 
+        var longContent = (TranslationError)classify!.Invoke(null, new Exception[]
+        {
+            new FreeTranslateException(FreeTranslateFailureKind.LongContent, "内容超出线路限制"),
+        })!;
+        Equal(TranslationErrorKind.InputTooLong, longContent.Kind);
+        True(!longContent.IsTransient, "retrying the same text cannot overcome the input limit");
+
         var unauthorized = (TranslationError)classify!.Invoke(null, new Exception[]
         {
             new FreeTranslateException(
@@ -5629,95 +5518,8 @@ internal static partial class Program
     }
 
 
-    /// <summary>Connection-test failures must name the next action to take.</summary>
-    private static void ConnectionTestFailuresAreActionable()
-    {
-        var auth = ServicesSection.DescribeTestFailure(new InvalidOperationException("Provider 鉴权失败（HTTP 401）。"));
-        True(auth.Contains("API Key", StringComparison.Ordinal), "auth failures must point at the key");
-        var notFound = ServicesSection.DescribeTestFailure(new InvalidOperationException("HTTP 404"));
-        True(notFound.Contains("Endpoint", StringComparison.Ordinal), "404 must point at the endpoint");
-        var rate = ServicesSection.DescribeTestFailure(new InvalidOperationException("HTTP 429"));
-        True(rate.Contains("限流", StringComparison.Ordinal), "429 must explain rate limiting");
-        var offline = ServicesSection.DescribeTestFailure(
-            new InvalidOperationException("网络访问未启用；未发送任何 Provider 请求"));
-        True(offline.Contains("隐私与数据", StringComparison.Ordinal), "offline must point at the privacy switch");
-        var timeout = ServicesSection.DescribeTestFailure(new InvalidOperationException("请求超时"));
-        True(timeout.Contains("超时", StringComparison.Ordinal), "timeouts must be recognized");
-        var unknown = ServicesSection.DescribeTestFailure(new InvalidOperationException("奇怪错误"));
-        True(unknown.Contains("奇怪错误", StringComparison.Ordinal), "unknown errors keep their original message");
-    }
 
-    /// <summary>
-    /// Service rows must expose an explicit health state, and "missing key"
-    /// must read as a warning while "usable" reads as success — the brand
-    /// accent never stands in for health.
-    /// </summary>
-    private static async Task ConnectionTestDiscardsStaleResult()
-    {
-        EnsureApplication();
-        foreach (var fail in new[] { false, true })
-        {
-            var section = new ServicesSection();
-            section.EditorForm.Visibility = Visibility.Visible;
-            var profile = ProviderProfile.CreateOpenAi();
-            profile.ApiBaseUrl = "http://127.0.0.1:11434/v1";
-            profile.TextModel = "original-model";
-            section.LoadProfileIntoForm(profile);
-            var pending = new TaskCompletionSource<TranslationResponse>();
-            var sends = 0;
-            section.ConnectionTestExecutor = (_, _) => { sends++; return pending.Task; };
-            section.TestConnectionButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            Equal(1, sends);
-            section.BaseUrlTextBox.Text = "http://127.0.0.1:11434/Changed";
-            section.ApiKeyPasswordBox.Password = "synthetic-test-only";
-            True(!section.TestConnectionButton.IsEnabled, "editing must not re-enable an in-flight test");
-            section.TestConnectionButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            Equal(1, sends, "duplicate clicks must not create another request");
-            if (fail) pending.SetException(new InvalidOperationException("synthetic failure"));
-            else pending.SetResult(null!);
-            await Task.Yield();
-            Equal("配置已变化，请重新测试", section.TestSummaryText.Text,
-                "old success and failure must never be assigned to the edited configuration");
-            True(section.TestConnectionButton.IsEnabled, "the edited configuration must remain retryable");
-        }
-    }
 
-    private static void ServiceHealthStatesAreExplicit()
-    {
-        var (localText, _) = ServicesSection.DescribeProfileState(isLocal: true, hasKey: false, outcome: null);
-        Equal("本地服务", localText);
-
-        var (noKeyText, noKeyTone) = ServicesSection.DescribeProfileState(isLocal: false, hasKey: false, outcome: null);
-        Equal("缺少 Key", noKeyText);
-        Equal(StatusTone.Warning, noKeyTone);
-
-        var (untestedText, untestedTone) = ServicesSection.DescribeProfileState(isLocal: false, hasKey: true, outcome: null);
-        Equal("已配置 · 尚未验证", untestedText);
-        Equal(StatusTone.Info, untestedTone);
-
-        var (okText, okTone) = ServicesSection.DescribeProfileState(isLocal: false, hasKey: true, outcome: "ok");
-        Equal("上次成功", okText);
-        Equal(StatusTone.Success, okTone);
-
-        var (failText, failTone) = ServicesSection.DescribeProfileState(isLocal: false, hasKey: true, outcome: "fail");
-        Equal("测试失败", failText);
-        Equal(StatusTone.Error, failTone);
-
-        var profile = ProviderProfile.CreateOpenAi();
-        profile.TextModel = "model-a";
-        var originalFingerprint = ServicesSection.CreateProfileFingerprint(profile, hasKey: true);
-        profile.TextModel = "model-b";
-        var changedFingerprint = ServicesSection.CreateProfileFingerprint(profile, hasKey: true);
-        True(!string.Equals(originalFingerprint, changedFingerprint, StringComparison.Ordinal),
-            "changing a connection-bearing field must invalidate persisted verification evidence");
-        True(!originalFingerprint.Contains("model-a", StringComparison.Ordinal),
-            "the persisted fingerprint must not expose configuration text");
-        profile.ApiBaseUrl = "https://gateway.example/API";
-        var upperPath = ServicesSection.CreateProfileFingerprint(profile, true);
-        profile.ApiBaseUrl = "https://gateway.example/api";
-        True(upperPath != ServicesSection.CreateProfileFingerprint(profile, true),
-            "case-sensitive endpoint paths must not share verification evidence");
-    }
 
     // ================= Fourth round: product-defect structural guards =================
 
@@ -5763,360 +5565,18 @@ internal static partial class Program
 
 
 
-    /// <summary>
-    /// The explanation pane is a MarkdownText control: model markdown (**label**,
-    /// bullets, inline code) renders as structure while <see cref="MarkdownText.Text"/>
-    /// keeps the raw string. The search box debounces filtering (150 ms) and
-    /// does nothing while an IME composition is in progress.
-    /// </summary>
-    private static void LibraryExplanationMarkdownAndSearchDebounce()
-    {
-        EnsureApplication();
-        var dir = Path.Combine(Path.GetTempPath(), $"popglot-library-explain-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(dir);
-        try
-        {
-            const string explanation = "**可能原因**" + "\n\n" + "- 依赖未锁定版本" + "\n" + "- 注册表不可达" + "\n\n" + "**建议**" + "\n\n" + "运行 `npm install` 后重试。";
-            var history = new HistoryStore(Path.Combine(dir, "history.json"));
-            var first = Entry("alpha source about dependency resolution", "阿尔法译文") with { Explanation = explanation };
-            history.TryAdd(first, enabled: true);
-            history.TryAdd(Entry("beta source about something else entirely", "贝塔译文"), enabled: true);
-            history.TryAdd(Entry("gamma source on a third topic", "伽马译文"), enabled: true);
-            var section = new LibrarySection();
-            section.Initialize(history, new VocabularyStore(Path.Combine(dir, "vocabulary.json")));
-            section.ReloadHistory();
-            FlushDispatcher(2);
-            var list = (ListBox)section.FindName("LibraryListBox");
-            var search = (TextBox)section.FindName("LibrarySearchBox");
-            var detail = (MarkdownText)section.FindName("DetailExplanation");
-            Equal(3, list.Items.Count, "three history rows before searching");
 
-            // 1. Explanation markdown renders as structured blocks, raw text preserved.
-            // The list is newest-first; pick the row that carries the explanation.
-            var alphaIndex = Enumerable.Range(0, list.Items.Count).Single(i => ((LibraryRow)list.Items[i]).Title.Contains("alpha", StringComparison.Ordinal));
-            list.SelectedIndex = -1;
-            FlushDispatcher(1);
-            list.SelectedIndex = alphaIndex;
-            FlushDispatcher(2);
-            Equal(explanation, detail.Text, "MarkdownText keeps the raw explanation verbatim (stored='" + history.Load()[0].Explanation.Length + "' row='" + ((LibraryRow)list.SelectedItem).Explanation.Length + "' vis='" + detail.Visibility + "' transVis='" + ((System.Windows.Controls.RichTextBox)section.FindName("DetailTranslation")).Visibility + "')");
-            True(detail.Document.Blocks.Count >= 3, "bold labels and bullet lists must become separate blocks");
-            var rendered = new TextRange(detail.Document.ContentStart, detail.Document.ContentEnd).Text;
-            True(!rendered.Contains("**", StringComparison.Ordinal), "asterisks must not survive rendering");
-            True(rendered.Contains("可能原因", StringComparison.Ordinal) && rendered.Contains("依赖未锁定版本", StringComparison.Ordinal),
-                "the rendered explanation keeps the content");
-            True(!detail.PlainText.Contains("**", StringComparison.Ordinal), "plain-text projection strips markdown");
 
-            // 2. Search filters only after the debounce pause, not on the keystroke itself.
-            search.Text = "dependency";
-            Equal(3, list.Items.Count, "filtering must not run synchronously on TextChanged");
-            FlushDispatcher(6);
-            Equal(1, list.Items.Count, "after the 150 ms pause the list is filtered");
 
-            // 3. While an IME composition is active the filter keeps waiting for the
-            //    committed text; the composition text itself never filters.
-            Ui.SetIsComposing(search, true);
-            search.Text = "something";
-            FlushDispatcher(6);
-            True(list.Items.Cast<LibraryRow>().Single().Title.Contains("alpha", StringComparison.Ordinal),
-                "mid-composition text must not filter yet (still showing the alpha row)");
-            Ui.SetIsComposing(search, false);
-            search.Text = "something else";
-            FlushDispatcher(6);
-            Equal(1, list.Items.Count, "committed text filters to the beta row");
-            True(list.Items.Cast<LibraryRow>().Single().Title.Contains("beta", StringComparison.Ordinal), "the matching row is the one selected by the committed query");
-        }
-        finally { Directory.Delete(dir, recursive: true); }
-    }
 
-    private static void LibrarySavedMarkdown()
-    {
-        EnsureApplication();
-        var dir = Path.Combine(Path.GetTempPath(), $"popglot-library-reading-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(dir);
-        try
-        {
-            const string markdown = "# 标题\n\n- 第一项\n- 第二项\n\n```rust\n  let value = 1;  \n```";
-            var history = new HistoryStore(Path.Combine(dir, "history.json"));
-            history.TryAdd(Entry("saved article", markdown), enabled: true);
-            var section = new LibrarySection();
-            section.Initialize(history, new VocabularyStore(Path.Combine(dir, "vocabulary.json")));
-            section.ReloadHistory();
-            section.LibraryListBox.SelectedIndex = 0;
-            var document = section.DetailTranslation.Document;
-            True(document.Blocks.Count > 1, "saved Markdown must render as structured blocks");
-            True(!new TextRange(document.ContentStart, document.ContentEnd).Text.Contains("# 标题"),
-                "heading markers should not appear in the reading view");
-            Equal(markdown, history.Load()[0].Translation, "rendering must not rewrite saved content");
-            var captureDir = Path.Combine(FindProjectRoot(), "artifacts", "screenshots");
-            Directory.CreateDirectory(captureDir);
-            var preview = new Border { Child = section, Padding = new Thickness(16) };
-            preview.SetResourceReference(Border.BackgroundProperty, "SurfaceBrush");
-            RenderAndSave(new Window { Content = preview }, 880, 620,
-                Path.Combine(captureDir, "library_saved_markdown_light.png"), ThemePreference.Light);
-            True(section.ExportMenuButton.IsEnabled, "a populated collection can be exported");
-            section.ClearCurrentButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            FlushDispatcher(2);
-            section.ClearCurrentButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            FlushDispatcher(3);
-            True(!section.ClearCurrentButton.IsEnabled && !section.ExportMenuButton.IsEnabled,
-                "empty collections must not offer ineffective actions");
-        }
-        finally { Directory.Delete(dir, recursive: true); }
-    }
 
-    private static void LibrarySourceCopySelectable()
-    {
-        EnsureApplication();
-        // The copy handlers are async and resume after the clipboard write; give
-        // this STA thread a Dispatcher synchronization context so their
-        // continuations marshal back here instead of touching the window from a
-        // worker thread.
-        var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
-        SynchronizationContext.SetSynchronizationContext(
-            new System.Windows.Threading.DispatcherSynchronizationContext(dispatcher));
-        var dir = Path.Combine(Path.GetTempPath(), $"popglot-library-copy-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(dir);
-        const string sourceText = "  Hello world \nsecond line  ";
-        // Record copies in memory (the same seam ThreeEntriesCopyTheSameAgreedText
-        // uses) instead of the real system clipboard, which is unavailable on a
-        // headless CI runner. The assertions still check the exact copied text.
-        var recorded = new List<string>();
-        var originalWriter = Helpers.ClipboardWriterOverride;
-        Helpers.ClipboardWriterOverride = text =>
-        {
-            lock (recorded) { recorded.Add(text ?? string.Empty); }
-            return Task.Delay(30).ContinueWith(static _ => true);
-        };
-        try
-        {
-            var history = new HistoryStore(Path.Combine(dir, "history.json"));
-            var entry = new TranslationHistoryEntry(
-                Guid.NewGuid(), DateTimeOffset.UtcNow, "划词", sourceText,
-                "- 译文条目", "解释文本", ["foo_bar_baz"], "en", "zh-CN");
-            history.TryAdd(entry, enabled: true);
-            var section = new LibrarySection();
-            section.Initialize(history, new VocabularyStore(Path.Combine(dir, "vocabulary.json")));
-            section.ReloadHistory();
-            var window = new Window { Content = section, Width = 980, Height = 700, ShowInTaskbar = false };
-            try
-            {
-                window.Show();
-                FlushDispatcher(3);
-                section.LibraryListBox.SelectedIndex = 0;
-                FlushDispatcher(2);
-
-                True(section.LibraryListBox.IsVisible && !section.DetailSource.IsVisible,
-                    "the A prototype keeps the full-width table visible until a detail is requested");
-                var table = (FrameworkElement)section.FindName("LibrarySplitGrid")!;
-                True(Math.Abs(section.LibraryListBox.ActualWidth - table.ActualWidth) <= 1,
-                    "the list must occupy the entire width of its workspace");
-                var openDetail = (MenuItem)section.LibraryListBox.ContextMenu.Items[0];
-                openDetail.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
-                FlushDispatcher(2);
-
-                True(section.DetailSource is System.Windows.Controls.Primitives.TextBoxBase { IsReadOnly: true },
-                    "DetailSource must be a read-only selectable text control");
-                Equal(sourceText, section.DetailSource.Text, "the source block must echo the stored text verbatim");
-
-                section.CardCopySourceButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                SpinUntil(() => recordedHas(recorded, sourceText),
-                    "copying the source must place the raw untrimmed source on the clipboard");
-
-                True(section.DetailExplanationHeader.IsVisible && section.DetailExplanation.Text == "解释文本",
-                    "a non-empty explanation must show its header and copy entry");
-
-                var chip = FindVisualChildren<Button>(section.DetailTermsList)
-                    .Single(candidate => AutomationProperties.GetName(candidate) == "复制术语");
-                chip.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                SpinUntil(() => recordedHas(recorded, "foo_bar_baz"),
-                    "a protected-term chip copies its term");
-
-                // 根级 PreviewKeyDown：焦点在详情控件时快捷键逻辑仍生效。
-                section.DetailSource.Focus();
-                FlushDispatcher(2);
-                True(section.HandleSectionShortcut(System.Windows.Input.Key.C,
-                        System.Windows.Input.ModifierKeys.Control | System.Windows.Input.ModifierKeys.Shift),
-                    "Ctrl+Shift+C must be handled at the section root");
-                SpinUntil(() => recordedHas(recorded, "- 译文条目"),
-                    "the root shortcut must copy the stored translation as agreed plain text");
-                True(!section.HandleSectionShortcut(System.Windows.Input.Key.C, System.Windows.Input.ModifierKeys.Control),
-                    "a plain Ctrl+C must stay with the focused control for text selection");
-            }
-            finally { window.Close(); FlushDispatcher(2); }
-        }
-        finally { Helpers.ClipboardWriterOverride = originalWriter; Directory.Delete(dir, recursive: true); }
-    }
-
-    private static void LibraryUndoReportsPartialRestore()
-    {
-        EnsureApplication();
-        var dir = Path.Combine(Path.GetTempPath(), $"popglot-library-undo-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(dir);
-        try
-        {
-            var history = new HistoryStore(Path.Combine(dir, "history.json"));
-            for (var index = 0; index < 200; index++)
-            {
-                history.TryAdd(Entry($"full entry {index}", $"第 {index} 条"), enabled: true);
-            }
-            var section = new LibrarySection();
-            string? lastStatus = null;
-            var tone = StatusTone.Info;
-            section.StatusChanged += (message, status) => { lastStatus = message; tone = status; };
-            section.Initialize(history, new VocabularyStore(Path.Combine(dir, "vocabulary.json")));
-            section.ReloadHistory();
-            var window = new Window { Content = section, Width = 980, Height = 700, ShowInTaskbar = false };
-            try
-            {
-                window.Show();
-                FlushDispatcher(3);
-                section.LibraryListBox.SelectedIndex = 0;
-                FlushDispatcher(2);
-                var removedId = ((LibraryRow)section.LibraryListBox.SelectedItem!).Id;
-                section.CardDeleteButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                FlushDispatcher(2);
-                True(!history.Load().Any(entry => entry.Id == removedId), "setup: the row is deleted");
-                True(section.LibraryUndoBar.IsVisible, "setup: the undo ticket is live");
-
-                // Refill the store to capacity before undoing: the restore must
-                // report the entry it could not put back instead of success.
-                history.TryAdd(Entry("capacity refill", "占位"), enabled: true);
-                FlushDispatcher(2);
-                section.LibraryUndoButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                FlushDispatcher(2);
-                True(lastStatus is not null && lastStatus.Contains("1 条因容量或内容限制未恢复", StringComparison.Ordinal),
-                    $"partial restore must say how many entries stayed out, got: {lastStatus}");
-                Equal(StatusTone.Warning, tone);
-                True(section.LibraryUndoBar.IsVisible,
-                    "the unrecovered entries must stay on a live retry ticket, not be consumed silently");
-            }
-            finally { window.Close(); FlushDispatcher(2); }
-        }
-        finally { Directory.Delete(dir, recursive: true); }
-    }
-
-    private static void LibraryClearConfirmAndUndoBarMode()
-    {
-        EnsureApplication();
-        var dir = Path.Combine(Path.GetTempPath(), $"popglot-library-clear-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(dir);
-        try
-        {
-            var history = new HistoryStore(Path.Combine(dir, "history.json"));
-            history.TryAdd(Entry("clear me", "清空"), enabled: true);
-            history.TryAdd(Entry("keep me", "保留"), enabled: true);
-            var section = new LibrarySection();
-            section.Initialize(history, new VocabularyStore(Path.Combine(dir, "vocabulary.json")));
-            section.ReloadHistory();
-            var window = new Window { Content = section, Width = 980, Height = 700, ShowInTaskbar = false };
-            try
-            {
-                window.Show();
-                FlushDispatcher(3);
-
-                // T9.2：第一次点击只武装确认，第二次才清空。
-                section.ClearCurrentButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                FlushDispatcher(2);
-                Equal(2, history.Load().Count, "the first clear click must not delete anything");
-                Equal("确认清空？", section.ClearCurrentButton.Content as string, "the armed button states its confirmation");
-                section.ClearCurrentButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                FlushDispatcher(3);
-                Equal(0, history.Load().Count, "the second clear click wipes the collection");
-                True(section.LibraryUndoBar.IsVisible, "the undo ticket survives the wipe");
-
-                // T9.3：切到生词页时历史撤销条隐藏，切回历史恢复。
-                section.ModeVocabulary.IsChecked = true;
-                FlushDispatcher(3);
-                True(!section.LibraryUndoBar.IsVisible,
-                    "a history undo ticket must hide while the vocabulary mode is showing");
-                section.ModeHistory.IsChecked = true;
-                FlushDispatcher(3);
-                True(section.LibraryUndoBar.IsVisible,
-                    "switching back to history restores its undo ticket");
-                section.LibraryUndoButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                FlushDispatcher(3);
-                Equal(2, history.Load().Count, "the restored ticket still undoes the wipe");
-            }
-            finally { window.Close(); FlushDispatcher(2); }
-        }
-        finally { Directory.Delete(dir, recursive: true); }
-    }
-
-    private static void LibraryTimestampsDoubleClickHoverAndSearchName()
-    {
-        EnsureApplication();
-        var dir = Path.Combine(Path.GetTempPath(), $"popglot-library-t9-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(dir);
-        try
-        {
-            var history = new HistoryStore(Path.Combine(dir, "history.json"));
-            history.TryAdd(new TranslationHistoryEntry(
-                Guid.NewGuid(), new DateTimeOffset(2024, 5, 6, 7, 8, 9, TimeSpan.Zero),
-                "划词", "a very long source title that certainly truncates in the narrow list column with more words",
-                "对应译文", "", [], "en", "zh-CN"), enabled: true);
-            var section = new LibrarySection();
-            section.Initialize(history, new VocabularyStore(Path.Combine(dir, "vocabulary.json")));
-            section.ReloadHistory();
-            var loads = 0;
-            section.LoadToTranslate += (_, _, _, _, _, _) => loads++;
-            var window = new Window { Content = section, Width = 980, Height = 700, ShowInTaskbar = false };
-            try
-            {
-                window.Show();
-                FlushDispatcher(3);
-                section.LibraryListBox.SelectedIndex = 0;
-                FlushDispatcher(2);
-                var row = (LibraryRow)section.LibraryListBox.SelectedItem!;
-
-                // T9.4：详情含年份；列表悬停给全格式。
-                True(section.DetailKind.Text.Contains("2024-", StringComparison.Ordinal),
-                    $"the detail timestamp must carry the year, got {section.DetailKind.Text}");
-                True(row.FullTimestamp.Contains("2024-", StringComparison.Ordinal),
-                    "the row tooltip text must carry the year");
-
-                // T9.6：标题/摘要悬停即全文。
-                var titleBlock = FindVisualChildren<TextBlock>(section.LibraryListBox)
-                    .First(block => block.Text == row.TitleOneLine);
-                var detailBlock = FindVisualChildren<TextBlock>(section.LibraryListBox)
-                    .First(block => block.Text == row.DetailOneLine);
-                Equal(row.TitleOneLine, titleBlock.ToolTip as string, "the truncated title tooltip shows the full text");
-                Equal(row.DetailOneLine, detailBlock.ToolTip as string, "the truncated summary tooltip shows the full text");
-
-                // T9.7：读屏名如实。
-                Equal("搜索当前列表", System.Windows.Automation.AutomationProperties.GetName(section.LibrarySearchBox),
-                    "the search box automation name must describe the current-list scope");
-
-                // T9.5：双击列表项载入一次；双击空白不触发。
-                var container = (ListBoxItem)section.LibraryListBox.ItemContainerGenerator.ContainerFromIndex(0);
-                var rowArgs = new System.Windows.Input.MouseButtonEventArgs(System.Windows.Input.Mouse.PrimaryDevice, 0, System.Windows.Input.MouseButton.Left)
-                {
-                    RoutedEvent = Control.MouseDoubleClickEvent,
-                    Source = titleBlock,
-                };
-                section.LibraryListBox.RaiseEvent(rowArgs);
-                FlushDispatcher(2);
-                Equal(1, loads, "a double click on a row loads it into the workbench exactly once");
-                typeof(LibrarySection).GetMethod("LibraryList_MouseDoubleClick",
-                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
-                    .Invoke(section, [section.LibraryListBox, new System.Windows.Input.MouseButtonEventArgs(System.Windows.Input.Mouse.PrimaryDevice, 0, System.Windows.Input.MouseButton.Left)
-                    {
-                        RoutedEvent = Control.MouseDoubleClickEvent,
-                        Source = section.LibraryListBox,
-                    }]);
-                FlushDispatcher(2);
-                Equal(1, loads, "a double click on empty list space must not load anything");
-            }
-            finally { window.Close(); FlushDispatcher(2); }
-        }
-        finally { Directory.Delete(dir, recursive: true); }
-    }
 
     private static void PanelAutoCopyPreservesListsAndSourceFidelity()
     {
         EnsureApplication();
         var clipboardWrites = new List<string>();
-        var originalWriter = Helpers.ClipboardWriterOverride;
-        Helpers.ClipboardWriterOverride = text =>
+        var originalWriter = UiHelpers.ClipboardWriterOverride;
+        UiHelpers.ClipboardWriterOverride = text =>
         {
             lock (clipboardWrites) { clipboardWrites.Add(text ?? string.Empty); }
             return Task.FromResult(true);
@@ -6166,7 +5626,7 @@ internal static partial class Program
         {
             panel.ForceClose = true;
             try { panel.Close(); } catch { }
-            Helpers.ClipboardWriterOverride = originalWriter;
+            UiHelpers.ClipboardWriterOverride = originalWriter;
         }
     }
 
@@ -6174,52 +5634,7 @@ internal static partial class Program
 
 
 
-    private static void LibraryClearRequiresConfirmation()
-    {
-        EnsureApplication();
-        var dir = Path.Combine(Path.GetTempPath(), $"popglot-library-clear-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(dir);
-        try
-        {
-            var history = new HistoryStore(Path.Combine(dir, "history.json"));
-            Equal(HistoryAddResult.Stored, history.TryAdd(Entry("clear me", "清空"), enabled: true));
-            var section = new LibrarySection();
-            section.Initialize(history, new VocabularyStore(Path.Combine(dir, "vocabulary.json")));
-            section.ReloadHistory();
 
-            section.ClearCurrentButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            FlushDispatcher(2);
-            Equal(1, history.Load().Count, "T9.2: the first clear click only arms the confirmation");
-            Equal("确认清空？", section.ClearCurrentButton.Content as string, "the armed button states its confirmation");
-            section.ClearCurrentButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            FlushDispatcher(3);
-            Equal(0, history.Load().Count, "the second clear click wipes the active list");
-            Equal("清空当前列表", AutomationProperties.GetName(section.ClearCurrentButton),
-                "the icon-only clear action must keep an accessible name");
-            True(section.ClearCurrentButton.Content is null,
-                "the clear action must stay icon-only instead of restoring a heavy text label");
-
-        }
-        finally
-        {
-            try { Directory.Delete(dir, recursive: true); } catch { }
-        }
-    }
-
-    /// <summary>The readiness gate keeps half-configured services off the live route.</summary>
-    private static void UnreadyServicesCannotBecomeDefault()
-    {
-        Equal("缺少 API Key",
-            ServicesSection.CheckReadiness(isLocal: false, hasKey: false, textModel: "m", baseUrl: "https://x"));
-        Equal("缺少文字模型",
-            ServicesSection.CheckReadiness(isLocal: false, hasKey: true, textModel: "", baseUrl: "https://x"));
-        Equal("缺少 Base URL",
-            ServicesSection.CheckReadiness(isLocal: false, hasKey: true, textModel: "m", baseUrl: ""));
-        var ready = ServicesSection.CheckReadiness(isLocal: false, hasKey: true, textModel: "m", baseUrl: "https://x");
-        True(ready is null, "a keyed cloud service with a model is ready");
-        var localReady = ServicesSection.CheckReadiness(isLocal: true, hasKey: false, textModel: "m", baseUrl: "http://localhost:11434/v1");
-        True(localReady is null, "a local service needs no key");
-    }
 
     /// <summary>
     /// Schema v4 seeded factory templates as fake configured services. The
@@ -6403,146 +5818,10 @@ internal static partial class Program
         }
     }
 
-    private static void LoadedServiceDoesNotBecomeFalseDraft()
-    {
-        True(!ServicesSection.HasEditorChanges("saved-fields", "saved-fields"),
-            "an unchanged loaded service must remain clean");
-        True(ServicesSection.HasEditorChanges("changed-fields", "saved-fields"),
-            "a real field change must create a draft");
-    }
 
 
 
-    private static void HeaderNormalizationAndEditorRevertClean()
-    {
-        // 1. Headers normalization handles CRLF, LF, CR, trailing/leading whitespace and blank lines
-        var headers1 = "Authorization: Bearer token1\r\nX-Custom: value1\r\n\r\n";
-        var headers2 = "   Authorization: Bearer token1   \n\nX-Custom: value1\n";
-        var headers3 = "Authorization: Bearer token1\rX-Custom: value1";
-        var norm1 = ServicesSection.NormalizeHeaderValue(headers1);
-        var norm2 = ServicesSection.NormalizeHeaderValue(headers2);
-        var norm3 = ServicesSection.NormalizeHeaderValue(headers3);
-        Equal(norm1, norm2, "CRLF and LF with extra spacing must normalize to identical header block");
-        Equal(norm1, norm3, "CR newlines must normalize identically");
-        Equal("Authorization: Bearer token1\nX-Custom: value1", norm1);
 
-        // 2. Editor snapshot comparison
-        var baseline = ServiceEditorSnapshot.CreateNormalized(
-            name: "DeepSeek Service",
-            providerType: "OpenAiCompatible",
-            baseUrl: "https://api.deepseek.com/v1",
-            textEndpoint: "/chat/completions",
-            visionEndpoint: "/chat/completions",
-            textModel: "deepseek-chat",
-            visionModel: "deepseek-chat",
-            extraHeaders: headers1,
-            anthropicVersion: "2023-06-01",
-            supportsText: true,
-            supportsVision: false,
-            useTextModelForVision: true,
-            allowInsecureTls: false,
-            apiKey: "sk-12345");
-        var baselineStr = baseline.Serialize();
-
-        // Typing same headers with different formatting remains Clean
-        var withDifferentFormatting = ServiceEditorSnapshot.CreateNormalized(
-            "DeepSeek Service ",
-            "OpenAiCompatible",
-            " https://api.deepseek.com/v1\r\n",
-            "/chat/completions",
-            "/chat/completions",
-            " deepseek-chat ",
-            "deepseek-chat",
-            headers2,
-            "2023-06-01",
-            true,
-            false,
-            true,
-            false,
-            "sk-12345");
-        True(!ServicesSection.HasEditorChanges(withDifferentFormatting.Serialize(), baselineStr),
-            "normalized fields with different formatting or newlines must stay Clean");
-
-        // Editing a value makes it Dirty
-        var withEditedUrl = ServiceEditorSnapshot.CreateNormalized(
-            "DeepSeek Service", "OpenAiCompatible", "https://custom-proxy.com/v1",
-            "/chat/completions", "/chat/completions", "deepseek-chat", "deepseek-chat",
-            headers1, "2023-06-01", true, false, true, false, "sk-12345");
-        True(ServicesSection.HasEditorChanges(withEditedUrl.Serialize(), baselineStr),
-            "editing base url makes editor dirty");
-
-        // Reverting the value back to original returns to Clean
-        var revertedUrl = ServiceEditorSnapshot.CreateNormalized(
-            "DeepSeek Service", "OpenAiCompatible", "https://api.deepseek.com/v1",
-            "/chat/completions", "/chat/completions", "deepseek-chat", "deepseek-chat",
-            headers1, "2023-06-01", true, false, true, false, "sk-12345");
-        True(!ServicesSection.HasEditorChanges(revertedUrl.Serialize(), baselineStr),
-            "reverting edited url back to baseline returns editor to Clean");
-    }
-
-    private static void SharedVisionModelRetentionAndRevert()
-    {
-        var tracker = new SharedVisionModelTracker();
-
-        // Case A: distinct text and vision models (e.g. gpt-4o and gpt-4o-mini)
-        tracker.OnLoaded("gpt-4o", "gpt-4o-mini");
-        Equal(null, tracker.StashedVisionModel);
-
-        var baseline = ServiceEditorSnapshot.CreateNormalized(
-            name: "OpenAI Service",
-            providerType: "OpenAiCompatible",
-            baseUrl: "https://api.openai.com/v1",
-            textEndpoint: "/chat/completions",
-            visionEndpoint: "/chat/completions",
-            textModel: "gpt-4o",
-            visionModel: "gpt-4o-mini",
-            extraHeaders: "",
-            anthropicVersion: "2023-06-01",
-            supportsText: true,
-            supportsVision: true,
-            useTextModelForVision: false,
-            allowInsecureTls: false,
-            apiKey: "sk-openai");
-        var baselineStr = baseline.Serialize();
-
-        // 1. User checks "Use text model for vision"
-        var (sharedVision, enabled1) = tracker.OnToggleShared(true, "gpt-4o", "gpt-4o-mini");
-        Equal("gpt-4o", sharedVision, "effective vision model must match text model when shared");
-        Equal(false, enabled1, "vision picker must be disabled when shared");
-        Equal("gpt-4o-mini", tracker.StashedVisionModel, "stashed model must remember original vision model");
-
-        var sharedSnapshot = ServiceEditorSnapshot.CreateNormalized(
-            "OpenAI Service", "OpenAiCompatible", "https://api.openai.com/v1",
-            "/chat/completions", "/chat/completions", "gpt-4o", sharedVision,
-            "", "2023-06-01", true, true, true, false, "sk-openai");
-        True(ServicesSection.HasEditorChanges(sharedSnapshot.Serialize(), baselineStr),
-            "enabling shared model changes effective vision model and checkbox, so it is Dirty");
-
-        // 2. User unchecks "Use text model for vision"
-        var (restoredVision, enabled2) = tracker.OnToggleShared(false, "gpt-4o", sharedVision);
-        Equal("gpt-4o-mini", restoredVision, "unchecking must restore original distinct vision model");
-        Equal(true, enabled2, "vision picker must be re-enabled");
-        Equal(null, tracker.StashedVisionModel, "stashed model must be cleared");
-
-        var restoredSnapshot = ServiceEditorSnapshot.CreateNormalized(
-            "OpenAI Service", "OpenAiCompatible", "https://api.openai.com/v1",
-            "/chat/completions", "/chat/completions", "gpt-4o", restoredVision,
-            "", "2023-06-01", true, true, false, false, "sk-openai");
-        True(!ServicesSection.HasEditorChanges(restoredSnapshot.Serialize(), baselineStr),
-            "unchecking restored the original state, so editor returns to Clean");
-
-        // 3. Repeat toggle cycle: check -> uncheck again
-        var (shared2, _) = tracker.OnToggleShared(true, "gpt-4o", restoredVision);
-        Equal("gpt-4o-mini", tracker.StashedVisionModel);
-        var (restored2, _) = tracker.OnToggleShared(false, "gpt-4o", shared2);
-        Equal("gpt-4o-mini", restored2);
-        Equal(null, tracker.StashedVisionModel);
-
-        // 4. Case B: Editing text model while shared is active, then unchecking restores vision while keeping edited text model
-        var (shared3, _) = tracker.OnToggleShared(true, "gpt-4o", "gpt-4o-mini");
-        var (restoredAfterTextEdit, _) = tracker.OnToggleShared(false, "deepseek-chat", shared3);
-        Equal("gpt-4o-mini", restoredAfterTextEdit, "original vision model is preserved even if text model was modified");
-    }
 
 
 
@@ -7379,8 +6658,8 @@ internal static partial class Program
     {
         EnsureApplication();
         var clipboardWrites = new List<string>();
-        var originalWriter = Helpers.ClipboardWriterOverride;
-        Helpers.ClipboardWriterOverride = text =>
+        var originalWriter = UiHelpers.ClipboardWriterOverride;
+        UiHelpers.ClipboardWriterOverride = text =>
         {
             lock (clipboardWrites) { clipboardWrites.Add(text ?? string.Empty); }
             return Task.FromResult(true);
@@ -7441,7 +6720,7 @@ internal static partial class Program
         }
         finally
         {
-            Helpers.ClipboardWriterOverride = originalWriter;
+            UiHelpers.ClipboardWriterOverride = originalWriter;
             controlPanel.ForceClose = true;
             try { controlPanel.Close(); } catch { }
         }
@@ -7745,73 +7024,7 @@ internal static partial class Program
         True(app.Contains("_activeQuickSearch.Show();"), "an existing quick-search instance must be shown, not only activated");
     }
 
-    private static void ScreenshotDraftRouteIsVisible()
-    {
-        var source = File.ReadAllText(Path.Combine(
-            FindProjectRoot(), "apps", "PopGlot.Windows", "Sections", "PrivacySection.xaml.cs"));
-        True(source.Contains("RefreshDraftRoutePreview"), "unsaved screenshot settings need a route preview");
-        True(source.Contains("保存后的截图处理方式"), "the preview must distinguish draft from actual screenshot settings");
-        True(source.Contains("RouteBadgeText.Text = pipeline"), "the route badge must follow the calculated route");
-        True(source.Contains("ProfileManager.ResolveRoute"), "preview must consume the authoritative resolved route");
 
-        var panel = File.ReadAllText(Path.Combine(
-            FindProjectRoot(), "apps", "PopGlot.Windows", "TranslationPanelWindow.xaml.cs"));
-        True(panel.Contains("图片已进入视觉请求") && panel.Contains("图片未上传"),
-            "screenshot results must disclose what actually crossed the image boundary");
-    }
-
-    private static void ServiceEditorUsesStableResponsiveGrid()
-    {
-        var appDir = Path.Combine(FindProjectRoot(), "apps", "PopGlot.Windows");
-        var xaml = File.ReadAllText(Path.Combine(appDir, "Sections", "ServicesSection.xaml"));
-        var code = File.ReadAllText(Path.Combine(appDir, "Sections", "ServicesSection.xaml.cs"));
-
-        foreach (var grid in new[]
-                 {
-                     "IdentityFieldsGrid", "ApiKeyInputGrid", "ModelFieldsGrid",
-                     "EndpointFieldsGrid", "AdvancedDetailsGrid",
-                 })
-        {
-            True(xaml.Contains($"x:Name=\"{grid}\""), $"service editor must define {grid}");
-        }
-        True(xaml.Contains("x:Key=\"EditorTextField\""), "text fields need a shared editor size");
-        var controls = File.ReadAllText(Path.Combine(appDir, "Themes", "Controls.xaml"));
-        var editableModel = Regex.Match(controls, "<TextBox x:Name=\"PART_EditableTextBox\"[\\s\\S]*?/>").Value;
-        True(editableModel.Contains("local:Ui.ContentPadding=\"0\""),
-            "editable model must not add implicit text-box padding to the shared placeholder inset");
-        True(Regex.IsMatch(controls,
-                "x:Key=\"FormTextBox\"[\\s\\S]*?Property=\"local:Ui.ContentPadding\" Value=\"12,0\""),
-            "single-line form fields share one visual horizontal inset of 12");
-        True(Regex.IsMatch(controls,
-                "x:Key=\"FormTextArea\"[\\s\\S]*?Property=\"local:Ui.ContentPadding\" Value=\"12,10\"[\\s\\S]*?Property=\"VerticalContentAlignment\" Value=\"Top\""),
-            "multi-line fields keep their own top padding and top alignment");
-        True(Regex.IsMatch(controls,
-                "x:Key=\"FormPasswordBox\"[\\s\\S]*?Property=\"local:Ui.ContentPadding\" Value=\"12,0\""),
-            "password fields use the same single visual inset");
-        var editorField = Regex.Match(xaml, "x:Key=\"EditorTextField\"[\\s\\S]*?</Style>").Value;
-        True(editorField.Contains("FormTextBox") && !editorField.Contains("ContentPadding"),
-            "the engine editor must inherit the shared single-line inset");
-        var passwordField = Regex.Match(xaml, "x:Key=\"EditorPasswordField\"[\\s\\S]*?</Style>").Value;
-        True(passwordField.Contains("FormPasswordBox") && !passwordField.Contains("ContentPadding"),
-            "the credential field must inherit the shared single-line inset");
-        True(xaml.Contains("x:Key=\"EditorComboField\""), "model fields need a shared editor size");
-        True(xaml.Contains("x:Key=\"EditorPasswordField\""), "credential fields need a shared editor size");
-        True(code.Contains("Grid.SetColumn(second, 2)"), "wide field pairs must restore into column 2");
-        True(!code.Contains("Grid.SetColumn(second, 1)"), "field controls must never occupy the gutter column");
-        True(code.Contains("Grid.SetColumnSpan(KeyActionsPanel, 3)"),
-            "credential actions must stack without squeezing the key field");
-        True(xaml.Contains("Click=\"FetchModels_Click\""), "the model section needs an explicit fetch action");
-        True(xaml.Contains("ModelCatalogStatusText"), "model fetch feedback must stay next to the model fields");
-        True(code.Contains("var key = LoadStoredKey(profile)"),
-            "direct profile validation must use the same legacy-aware credential resolution as the configured state");
-        True(xaml.Contains("接口与网络") && xaml.Contains("请求定制"),
-            "advanced settings must stay split into plain-language groups");
-        True(!xaml.Contains("InitialFoldSpacer") && !code.Contains("AlignInitialFold"),
-            "the editor must not manufacture a blank band merely to align a card with the viewport");
-        True(xaml.Contains("MasterSidebarColumn") && xaml.Contains("SplitGutterColumn") &&
-             code.Contains("PlacePresetColumns("),
-            "compact split sidebar layout must remain responsive");
-    }
 
     private static void ModelCatalogEndpointsFollowProtocols()
     {
@@ -7870,101 +7083,6 @@ internal static partial class Program
         Equal("gemini-flash", result.Models[0].Id);
     }
 
-    private static void ModelRecommendationUiTests()
-    {
-        // 1. Preference handler does not alter editor snapshot or dirty state
-        var snapBefore = ServiceEditorSnapshot.CreateNormalized(
-            "OpenAI", "OpenAiCompatible", "https://api.openai.com/v1",
-            "/chat/completions", "/chat/completions", "gpt-4o-mini", "gpt-4o-mini",
-            "", "2023-06-01", true, true, true, false, "").Serialize();
-
-        var snapAfterPrefChange = ServiceEditorSnapshot.CreateNormalized(
-            "OpenAI", "OpenAiCompatible", "https://api.openai.com/v1",
-            "/chat/completions", "/chat/completions", "gpt-4o-mini", "gpt-4o-mini",
-            "", "2023-06-01", true, true, true, false, "").Serialize();
-
-        Equal(snapBefore, snapAfterPrefChange, "Preference change must not alter editor snapshot");
-        Equal(false, ServicesSection.HasEditorChanges(snapBefore, snapAfterPrefChange), "Preference change must remain clean (not dirty)");
-
-        // 2. Chip selection updates model text and produces a dirty snapshot
-        var snapAfterChipSelect = ServiceEditorSnapshot.CreateNormalized(
-            "OpenAI", "OpenAiCompatible", "https://api.openai.com/v1",
-            "/chat/completions", "/chat/completions", "gpt-4o", "gpt-4o-mini",
-            "", "2023-06-01", true, true, true, false, "").Serialize();
-
-        True(ServicesSection.HasEditorChanges(snapAfterChipSelect, snapBefore), "Selecting a chip must change model and mark dirty");
-
-        // 3. Recommendation chip count capped at maximum 3 eligible candidates
-        var manyModels = new List<ModelDescriptor>
-        {
-            new("gpt-4o-mini", CapabilityState.Supported, CapabilityState.Supported, "Catalog"),
-            new("gpt-4o", CapabilityState.Supported, CapabilityState.Supported, "Catalog"),
-            new("chatgpt-4o-latest", CapabilityState.Supported, CapabilityState.Supported, "Catalog"),
-            new("gpt-4-turbo", CapabilityState.Supported, CapabilityState.Supported, "Catalog"),
-            new("gpt-3.5-turbo", CapabilityState.Supported, CapabilityState.Supported, "Catalog"),
-        };
-        var recResult = ModelRecommendationService.Recommend(new ModelRecommendationRequest(
-            ProviderType.OpenAiCompatible,
-            false,
-            manyModels,
-            ModelTargetUsage.Text,
-            ModelPreference.Balanced));
-
-        var topChips = recResult.Candidates.Where(c => c.IsEligible).Take(3).ToList();
-        Equal(3, topChips.Count, "Top recommendation chips must be at most 3");
-
-        // 4. Evidence badge mapping priority and neutral unknown
-        // Priority: LocalBenchmark (with metric) > CatalogExplicit > FamilyHeuristics > Unknown
-        // Without benchmark metric: LocalBenchmark flag must NEVER display "本机实测"
-        var tierNoMetric = ServicesSection.ResolveEvidenceTier(
-            RecommendationEvidenceSource.LocalBenchmark | RecommendationEvidenceSource.CatalogExplicit,
-            hasBenchmarkMetric: false);
-        Equal(ServicesSection.EvidenceBadgeTier.CatalogExplicit, tierNoMetric, "Without benchmark metric, CatalogExplicit wins over LocalBenchmark");
-        Equal("官方声明", ServicesSection.GetEvidenceBadgeText(tierNoMetric));
-
-        var tierWithMetric = ServicesSection.ResolveEvidenceTier(
-            RecommendationEvidenceSource.LocalBenchmark | RecommendationEvidenceSource.CatalogExplicit,
-            hasBenchmarkMetric: true);
-        Equal(ServicesSection.EvidenceBadgeTier.LocalBenchmark, tierWithMetric, "With benchmark metric, LocalBenchmark wins");
-        Equal("本机实测", ServicesSection.GetEvidenceBadgeText(tierWithMetric));
-
-        var tierCatalog = ServicesSection.ResolveEvidenceTier(RecommendationEvidenceSource.CatalogExplicit, false);
-        Equal(ServicesSection.EvidenceBadgeTier.CatalogExplicit, tierCatalog);
-        Equal("官方声明", ServicesSection.GetEvidenceBadgeText(tierCatalog));
-
-        var tierHeuristic = ServicesSection.ResolveEvidenceTier(RecommendationEvidenceSource.FamilyHeuristics, false);
-        Equal(ServicesSection.EvidenceBadgeTier.FamilyHeuristics, tierHeuristic);
-        Equal("系列推断", ServicesSection.GetEvidenceBadgeText(tierHeuristic));
-
-        var tierUnknown = ServicesSection.ResolveEvidenceTier(RecommendationEvidenceSource.FallbackUnknown, false);
-        Equal(ServicesSection.EvidenceBadgeTier.Unknown, tierUnknown);
-        Equal("未声明", ServicesSection.GetEvidenceBadgeText(tierUnknown));
-
-
-        // 5. Unknown capability / current model preservation without catalog
-        var uncataloguedModel = new ModelDescriptor("custom-enterprise-model", CapabilityState.Unknown, CapabilityState.Unknown, "Fallback");
-        var uncataloguedResult = ModelRecommendationService.Recommend(new ModelRecommendationRequest(
-            ProviderType.OpenAiCompatible,
-            false,
-            [uncataloguedModel],
-            ModelTargetUsage.Text,
-            ModelPreference.Balanced,
-            CurrentModelId: "custom-enterprise-model"));
-
-        var eval = uncataloguedResult.Candidates.FirstOrDefault(c => c.Model.Id == "custom-enterprise-model");
-        True(eval is not null, "Current uncatalogued model must be preserved in candidates");
-        True(eval!.IsCurrentSelected, "IsCurrentSelected must be true");
-        Equal(ModelTier.Unknown, eval.Tier, "Uncatalogued tier must be Unknown");
-
-        // 6. Recommendation is computed regardless of health state (not gated by health/test connection)
-        var healthIgnorantResult = ModelRecommendationService.Recommend(new ModelRecommendationRequest(
-            ProviderType.OpenAiCompatible,
-            false,
-            [new ModelDescriptor("gpt-4o-mini", CapabilityState.Supported, CapabilityState.Supported, "Catalog")],
-            ModelTargetUsage.Text,
-            ModelPreference.Balanced));
-        True(healthIgnorantResult.Candidates.Count > 0, "Recommendations are generated regardless of service connection health");
-    }
 
     /// <summary>
     /// An empty configuration must resolve to NO provider at all: no OpenAI,
@@ -8326,106 +7444,14 @@ internal static partial class Program
         }
     }
 
-    private static void ProviderEditorPopupPlacementFollowsViewport()
-    {
-        Equal(System.Windows.Controls.Primitives.PlacementMode.Bottom,
-            ServicesSection.ResolveEditorPopupPlacement(240, 40, 160),
-            "a dropdown with enough room below must open downward");
-        Equal(System.Windows.Controls.Primitives.PlacementMode.Top,
-            ServicesSection.ResolveEditorPopupPlacement(48, 280, 160),
-            "a dropdown near the fixed action bar must open upward");
-        Equal(System.Windows.Controls.Primitives.PlacementMode.Bottom,
-            ServicesSection.ResolveEditorPopupPlacement(48, 32, 160),
-            "when neither side fits, the side with more room must remain deterministic");
-    }
 
 
 
     // ================= Main-window empty-state CTA (REQ-UI-01/02) =================
 
-    private static void ThemeSwatchPreviewsEvenWhenTheSavedValueAlreadyMatches()
-    {
-        var previousContrast = ThemeService.HighContrastTestOverride;
-        ThemeService.HighContrastTestOverride = false;
-        try
-        {
-            EnsureApplication();
-            var section = new GeneralSection();
-            section.IsLoading = true;
-            Helpers.SelectComboByTag(section.ThemeCombo, "Dark");
-            ThemeService.Apply(ThemePreference.Light);
-            True(!ThemeService.IsDark, "setup leaves the light palette on screen");
 
-            section.IsLoading = false;
-            section.ChooseTheme("Dark");
-            True(ThemeService.IsDark,
-                "choosing the swatch that already matches the saved value still previews");
-            section.ChooseTheme("Light");
-            True(!ThemeService.IsDark, "a different swatch previews immediately");
-            Equal("Light", (section.ThemeCombo.SelectedItem as ComboBoxItem)?.Tag as string,
-                "the hidden combo keeps the value the settings window saves");
 
-            section.IsLoading = true;
-            section.ChooseTheme("Dark");
-            True(ThemeService.IsDark, "a click during loading still previews");
-        }
-        finally
-        {
-            ThemeService.HighContrastTestOverride = previousContrast;
-            ThemeService.Apply(ThemePreference.Dark);
-        }
-    }
-
-    private static void SummaryReadingDoesNotCancelOrCoverTheTranslation()
-    {
-        var (section, dir) = NewIsolatedTranslateSection();
-        try
-        {
-            var operation = new CancellationTokenSource();
-            var streaming = TranslateUiState.Initial with
-            {
-                Epoch = 3,
-                Phase = TranslateUiPhase.Streaming,
-                StreamText = "partial translation",
-                StatusText = "正在生成…",
-                IsStreamLayerVisible = true,
-                IsFinalLayerVisible = false,
-                IsProgressVisible = true,
-                IsTranslateButtonEnabled = false,
-            };
-            section.AdoptTranslationOperation(operation, streaming);
-            section.BeginSummaryReading("hello world");
-            True(!operation.IsCancellationRequested, "要点 must not cancel the translation");
-            True(section.IsHoldingSummary, "the summary reading is what is on screen");
-
-            var continued = streaming with { StreamText = "partial translation plus" };
-            section.ApplyState(continued);
-            True(section.IsHoldingSummary, "a translation update must stay behind the summary");
-            Equal(string.Empty, section.ResultBox.Text,
-                "the result surface is not replaced by the arriving translation");
-            Equal(string.Empty, section.StreamResultBox.Text,
-                "the stream layer stays untouched while the summary is on screen");
-
-            section.ShowTranslationReading();
-            True(!section.IsHoldingSummary, "switching back shows the translation reading");
-            Equal("partial translation plus", section.StreamResultBox.Text,
-                "switching back shows the translation that arrived in the background");
-        }
-        finally
-        {
-            try
-            {
-                Directory.Delete(dir, recursive: true);
-            }
-            catch (IOException)
-            {
-                // The isolated directory is a temp fixture. A locked file must not fail the assertion.
-            }
-            ProfileManager.ConfigPathOverride = null;
-        }
-    }
-
-    private static (TranslateSection Section, string Dir) NewIsolatedTranslateSection()
+    private static string NewIsolatedTestDirectory()
     {
         ProfileManager.ResetForTests();
         var dir = Path.Combine(Path.GetTempPath(), $"popglot-cta-{Guid.NewGuid():N}");
@@ -8433,488 +7459,21 @@ internal static partial class Program
         ProfileManager.ConfigPathOverride = Path.Combine(dir, "product-config.json");
         CoreBridge.Initialize();
         EnsureApplication();
-        var section = new TranslateSection();
-        section.Initialize(
-            new TranslationCoordinator(new HistoryStore(Path.Combine(dir, "history.json"))),
-            vocabulary: null);
-        return (section, dir);
+        return dir;
     }
 
-    private static (TranslateSection Section, string Dir, FakeTranslationExecutor Executor) NewIsolatedTranslateSectionWithExecutor()
-    {
-        ProfileManager.ResetForTests();
-        var dir = Path.Combine(Path.GetTempPath(), $"popglot-sec-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(dir);
-        ProfileManager.ConfigPathOverride = Path.Combine(dir, "product-config.json");
-        CoreBridge.Initialize();
-        EnsureApplication();
-        var executor = new FakeTranslationExecutor();
-        var coordinator = new TranslationCoordinator(
-            new HistoryStore(Path.Combine(dir, "history.json")),
-            executor: executor);
-        var section = new TranslateSection();
-        section.Initialize(coordinator, vocabulary: null);
-        return (section, dir, executor);
-    }
 
-    private static async Task SummaryLateArrivalDoesNotOverwriteCurrentSection()
-    {
-        var (section, dir, executor) = NewIsolatedTranslateSectionWithExecutor();
-        try
-        {
-            // This test exercises an executable summary request, not the
-            // default fake's deliberately incomplete legacy profile.
-            executor.TextRoute!.Profile.TextModel = "summary-test-model";
-            var initialText = "第一段待总结文本";
-            section.InputBox.Text = initialText;
-            var state = TranslateUiState.Initial with
-            {
-                Epoch = 1,
-                Phase = TranslateUiPhase.Idle,
-                FinalText = "第一段的有效译文",
-                IsFinalLayerVisible = true,
-            };
-            section.ApplyState(state);
 
-            var tcs = new TaskCompletionSource<TranslationResponse>();
-            executor.OnStreamTextTask = (_, _, _, _, _, sessionId, epoch, _, _, _) =>
-                new TranslationStreamSession(new TranslationStreamBuffer(sessionId, sessionId, epoch), tcs.Task);
 
-            var summaryTask = section.TriggerSummaryAsync();
-            True(section.IsHoldingSummary, "summary reading started");
 
-            // User clears or changes input before response completes
-            section.InputBox.Text = "新的第二段文本";
 
-            True(!section.IsHoldingSummary, "changing input immediately resets holding summary");
-            Equal("第一段的有效译文", section.ResultBox.Text, "translation is preserved");
-
-            // Late arrival finishes
-            tcs.SetResult(new TranslationResponse(
-                new TranslationResult("已失效的旧要点", "", "旧说明", [], []),
-                new ProviderDiagnostics("req-1", ProviderType.OpenAiCompatible, "https://api.example.com", 1, 200, 10)));
-            await summaryTask;
-
-            True(!section.IsHoldingSummary, "late arrival does not reopen summary reading");
-            Equal("第一段的有效译文", section.ResultBox.Text, "late arrival does not overwrite translation box");
-        }
-        finally
-        {
-            try { Directory.Delete(dir, recursive: true); } catch (IOException) { }
-            ProfileManager.ConfigPathOverride = null;
-        }
-    }
-
-    private static async Task SummaryFailurePreservesTranslation()
-    {
-        var (section, dir, executor) = NewIsolatedTranslateSectionWithExecutor();
-        try
-        {
-            executor.TextRoute!.Profile.TextModel = "summary-test-model";
-            section.InputBox.Text = "需要总结的内容";
-            var state = TranslateUiState.Initial with
-            {
-                Epoch = 1,
-                Phase = TranslateUiPhase.Idle,
-                FinalText = "不可丢失的关键译文",
-                IsFinalLayerVisible = true,
-            };
-            section.ApplyState(state);
-
-            executor.OnStreamTextTask = (_, _, _, _, _, _, _, _, _, _) =>
-                throw new InvalidOperationException("API Key expired or network down");
-
-            await section.TriggerSummaryAsync();
-
-            True(!section.IsHoldingSummary, "failed summary reverts to translation");
-            Equal("不可丢失的关键译文", section.ResultBox.Text, "translation text must remain intact");
-            // T9.26：状态行 ToolTip 是结构化对象（内嵌引擎徽标），失败原因写入
-            // 其中的详情文本块，不再替换整个 ToolTip。
-            var statusToolTip = (System.Windows.Controls.ToolTip)section.StatusBlock.ToolTip;
-            var statusDetail = FindLogicalDescendants<TextBlock>(statusToolTip)
-                .First(block => block.Name == "TranslateStatusDetail");
-            True(statusDetail.Text.Contains("API Key expired or network down"),
-                "the failure reason remains available in the structured status tooltip");
-        }
-        finally
-        {
-            try { Directory.Delete(dir, recursive: true); } catch (IOException) { }
-            ProfileManager.ConfigPathOverride = null;
-        }
-    }
-
-    private static async Task R02WorkbenchThreeExitsAndInPlaceContinuation()
-    {
-        var (section, dir, executor) = NewIsolatedTranslateSectionWithExecutor();
-        try
-        {
-            executor.TextRoute = null;
-            executor.ApiKey = null;
-            var freeSends = 0;
-            executor.OnTranslateFree = (text, src, tgt, token) =>
-            {
-                freeSends++;
-                return Task.FromResult(new TranslationResponse(
-                    new TranslationResult("已自动继续翻译", "", "", [], []),
-                    new ProviderDiagnostics("d1", ProviderType.OpenAiCompatible, "http://127.0.0.1", 1, 200, 10)));
-            };
-
-            // 0.1.35：默认允许，所以只有在用户明确关闭过（向导里取消勾选）
-            // 时才需要“允许公共翻译”这条回头路。
-            SetIsolatedConsent(FreeEngineConsent.Denied);
-            section.RefreshAfterSettingsChanged();
-
-            // 1. All 3 in-place exits must be visible when unconfigured
-            Equal(Visibility.Visible, section.FreeEngineEntryButton.Visibility,
-                "exit 1: 允许公共翻译 must be visible");
-            Equal("允许公共翻译", $"{section.FreeEngineEntryButton.Content}", "exit 1 label");
-
-            var cta = CtaButton(section);
-            Equal(Visibility.Visible, cta.Visibility, "exit 2: 添加翻译引擎 must be visible");
-            Equal("添加翻译引擎", $"{cta.Content}", "exit 2 label");
-
-            Equal(Visibility.Visible, section.OfflineUsageEntryButton.Visibility,
-                "exit 3: 查看离线用法 must be visible");
-            Equal("查看离线用法", $"{section.OfflineUsageEntryButton.Content}", "exit 3 label");
-
-            // 2. Click exit 3: 查看离线用法
-            var offlineNavigations = 0;
-            section.OpenOfflineUsageFlow = () => offlineNavigations++;
-            section.OfflineUsageEntryButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
-            Equal(1, offlineNavigations, "clicking offline usage must trigger offline usage flow once");
-            Equal(FreeEngineConsent.Denied, ShellSettingsStore.Load().FreeEngineConsent, "consent must remain denied");
-
-            // 3. User enters text and hits Enter/Translate when unconfigured:
-            // Must block in-place with 3 exits, zero network sends, zero dialogs, preserving input text!
-            section.InputBox.Text = "Hello unconfigured world";
-            var blockedBefore = TestIsolation.BlockedPublicSends;
-
-            typeof(TranslateSection)
-                .GetMethod("Translate_Click", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
-                .Invoke(section, new object[] { section, new RoutedEventArgs() });
-
-            Equal(blockedBefore, TestIsolation.BlockedPublicSends, "must not send any network request before consent");
-            Equal("Hello unconfigured world", section.InputBox.Text, "input text must be preserved");
-            Equal(Visibility.Visible, section.EmptyStateGuide.Visibility, "guide must remain visible in place");
-
-            // 4. Click exit 1: 允许公共翻译:
-            // Persists Allowed and immediately continues translation of pending text!
-            typeof(TranslateSection)
-                .GetMethod("EnableFreeEngine_Click", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
-                .Invoke(section, new object[] { section, new RoutedEventArgs() });
-
-            Equal(FreeEngineConsent.Allowed, ShellSettingsStore.Load().FreeEngineConsent,
-                "consent must be persisted as Allowed");
-            Equal(Visibility.Collapsed, section.FreeEngineEntryButton.Visibility,
-                "consented free engine retires the entry button");
-            Equal(1, freeSends, "translating pending text must be continued exactly once on consent");
-            Equal(blockedBefore, TestIsolation.BlockedPublicSends, "no public network send should be attempted");
-
-            // 5. Test settings navigation retains input
-            section.InputBox.Text = "Preserve this text";
-            var settingsNavigations = 0;
-            section.OpenAddEngineFlow = () => settingsNavigations++;
-            cta.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
-            Equal(1, settingsNavigations, "clicking add engine must trigger add engine flow");
-            Equal("Preserve this text", section.InputBox.Text, "input text must be preserved after clicking settings");
-        }
-        finally
-        {
-            ProfileManager.ResetForTests();
-            try { Directory.Delete(dir, recursive: true); } catch { }
-        }
-    }
-
-    private static async Task R03SummaryRouteCapabilityHonesty()
-    {
-        var (section, dir, executor) = NewIsolatedTranslateSectionWithExecutor();
-        try
-        {
-            // Case 1: Route is free engine (allowed fallback)
-            executor.TextRoute = null;
-            executor.ApiKey = null;
-            SetIsolatedConsent(FreeEngineConsent.Allowed);
-            section.RefreshAfterSettingsChanged();
-            section.InputBox.Text = "Some source text to summarize";
-
-            var blockedBefore = TestIsolation.BlockedPublicSends;
-
-            // Trigger summary on free engine route
-            await section.TriggerSummaryAsync();
-
-            // Must NOT throw, must NOT send network request, must stay/switch to translation
-            Equal(blockedBefore, TestIsolation.BlockedPublicSends, "free engine summary must not send any request");
-            True(!section.IsHoldingSummary, "must not enter holding summary on unsupported route");
-            True(section.StatusBlock.Text.Contains("当前公共翻译不支持整理要点"),
-                "status must report upfront reason without throwing exception");
-
-            // ToolTip honesty check
-            var summaryChoice = (System.Windows.Controls.RadioButton)section.FindName("ShowSummaryChoice")!;
-            True(!summaryChoice.IsEnabled,
-                "summary choice must be disabled when the active route is a free translation engine");
-            True($"{summaryChoice.ToolTip}".Contains("当前公共翻译不支持整理要点"),
-                "summary tooltip must state upfront reason on free route");
-        }
-        finally
-        {
-            ProfileManager.ResetForTests();
-            try { Directory.Delete(dir, recursive: true); } catch { }
-        }
-    }
-
-    private static async Task R04InteractionAndAccessibilityContracts()
-    {
-        var (section, dir, executor) = NewIsolatedTranslateSectionWithExecutor();
-        var history = new HistoryStore(TestIsolation.HistoryPath);
-        var vocab = new VocabularyStore(TestIsolation.VocabularyPath);
-        var panel = new TranslationPanelWindow(
-            new Rect(100, 100, 20, 20),
-            history,
-            () => ShellSettings.Default,
-            null,
-            null,
-            vocab);
-        var source = new System.Windows.Interop.HwndSource(
-            new System.Windows.Interop.HwndSourceParameters("popglot-r04-test") { Width = 8, Height = 8 });
-
-        try
-        {
-            // --- Part 1: Accessibility & LiveSetting contracts ---
-            // Streaming result elements must be LiveSetting = Off to prevent spamming screen readers
-            Equal(System.Windows.Automation.AutomationLiveSetting.Off,
-                System.Windows.Automation.AutomationProperties.GetLiveSetting(section.ResultBox),
-                "TranslateResult LiveSetting must be Off");
-            var streamBox = (System.Windows.Controls.TextBox)section.FindName("TranslateStreamResult")!;
-            Equal(System.Windows.Automation.AutomationLiveSetting.Off,
-                System.Windows.Automation.AutomationProperties.GetLiveSetting(streamBox),
-                "TranslateStreamResult LiveSetting must be Off");
-            Equal(System.Windows.Automation.AutomationLiveSetting.Off,
-                System.Windows.Automation.AutomationProperties.GetLiveSetting(panel.StreamTextBox),
-                "Panel TranslationTextBox LiveSetting must be Off");
-            var panelRich = (System.Windows.Controls.RichTextBox)panel.FindName("TranslationRichBox")!;
-            Equal(System.Windows.Automation.AutomationLiveSetting.Off,
-                System.Windows.Automation.AutomationProperties.GetLiveSetting(panelRich),
-                "Panel TranslationRichBox LiveSetting must be Off");
-
-            // Status blocks must be LiveSetting = Polite
-            Equal(System.Windows.Automation.AutomationLiveSetting.Polite,
-                System.Windows.Automation.AutomationProperties.GetLiveSetting(section.StatusBlock),
-                "Workbench StatusBlock LiveSetting must be Polite");
-            var panelStatus = (System.Windows.Controls.TextBlock)panel.FindName("StatusText")!;
-            Equal(System.Windows.Automation.AutomationLiveSetting.Polite,
-                System.Windows.Automation.AutomationProperties.GetLiveSetting(panelStatus),
-                "Panel StatusText LiveSetting must be Polite");
-
-            // Reading mode toggle labels
-            var showTrans = (System.Windows.Controls.RadioButton)section.FindName("ShowTranslationChoice")!;
-            var showSumm = (System.Windows.Controls.RadioButton)section.FindName("ShowSummaryChoice")!;
-            Equal("显示译文", System.Windows.Automation.AutomationProperties.GetName(showTrans),
-                "ShowTranslationChoice must have accessible name");
-            Equal("显示要点", System.Windows.Automation.AutomationProperties.GetName(showSumm),
-                "ShowSummaryChoice must have accessible name");
-
-            // --- Part 2: Workbench Esc ladder & task cancellation ---
-            // A. In-flight translation Esc cancels task, retains partial text
-            var transCts = new CancellationTokenSource();
-            var runningState = TranslateUiState.Initial with
-            {
-                Phase = TranslateUiPhase.Streaming,
-                StreamText = "Partial translated stream",
-                IsStreamLayerVisible = true,
-            };
-            section.AdoptTranslationOperation(transCts, runningState);
-
-            var escEvent1 = new System.Windows.Input.KeyEventArgs(
-                System.Windows.Input.Keyboard.PrimaryDevice, source, 0, System.Windows.Input.Key.Escape)
-            {
-                RoutedEvent = System.Windows.Input.Keyboard.PreviewKeyDownEvent,
-            };
-            section.RaiseEvent(escEvent1);
-
-            True(escEvent1.Handled, "Esc during workbench translation must be handled");
-            True(transCts.IsCancellationRequested, "Esc must request cancellation on translation CTS");
-
-            // Simulate the reducer applying cancellation
-            section.ApplyState(TranslateSectionReducer.ApplyError(section.CurrentState, new OperationCanceledException(), section.CurrentState.Epoch));
-            Equal(TranslateUiPhase.Partial, section.CurrentState.Phase, "in-flight cancellation retains partial stream");
-            Equal("Partial translated stream", section.CurrentState.FinalText, "partial text is preserved in FinalText");
-
-            // B. IME active Esc must NOT cancel workbench task
-            var transCts2 = new CancellationTokenSource();
-            section.AdoptTranslationOperation(transCts2, runningState);
-            Ui.SetIsComposing(section.InputBox, true);
-
-            var imeEsc = new System.Windows.Input.KeyEventArgs(
-                System.Windows.Input.Keyboard.PrimaryDevice, source, 0, System.Windows.Input.Key.Escape)
-            {
-                RoutedEvent = System.Windows.Input.Keyboard.PreviewKeyDownEvent,
-            };
-            section.InputBox.RaiseEvent(imeEsc);
-            True(!imeEsc.Handled, "IME composition Esc must not be handled by workbench");
-            True(!transCts2.IsCancellationRequested, "IME composition Esc must not cancel translation operation");
-            Ui.SetIsComposing(section.InputBox, false);
-
-            // --- Part 3: TranslationPanel Esc ladder & cancellation target ---
-            panel.Show();
-            True(panel.IsVisible, "panel must be visible");
-
-            // When summary is running and holding summary:
-            var summCts = new CancellationTokenSource();
-            panel.AdoptSummaryOperation(summCts);
-            typeof(TranslationPanelWindow)
-                .GetField("_holdingSummary", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
-                .SetValue(panel, true);
-
-            var panelEsc1 = new System.Windows.Input.KeyEventArgs(
-                System.Windows.Input.Keyboard.PrimaryDevice, source, 0, System.Windows.Input.Key.Escape)
-            {
-                RoutedEvent = System.Windows.Input.Keyboard.PreviewKeyDownEvent,
-            };
-            panel.RaiseEvent(panelEsc1);
-            True(panelEsc1.Handled, "Esc during summary must be handled");
-            True(summCts.IsCancellationRequested, "Esc while holding summary must cancel summary CTS");
-            True(panel.IsVisible, "first Esc must NOT hide the panel while task was in flight");
-
-            // Second Esc after task cancellation hides panel
-            var panelEsc2 = new System.Windows.Input.KeyEventArgs(
-                System.Windows.Input.Keyboard.PrimaryDevice, source, 0, System.Windows.Input.Key.Escape)
-            {
-                RoutedEvent = System.Windows.Input.Keyboard.PreviewKeyDownEvent,
-            };
-            panel.RaiseEvent(panelEsc2);
-            True(panelEsc2.Handled, "second Esc must be handled");
-            True(!panel.IsVisible, "second Esc must hide the panel");
-
-            panel.Close();
-        }
-        finally
-        {
-            source.Dispose();
-            ProfileManager.ResetForTests();
-            try { Directory.Delete(dir, recursive: true); } catch { }
-        }
-    }
 
     private static void SetIsolatedConsent(FreeEngineConsent consent) =>
         ShellSettingsStore.Save(ShellSettings.Default with { FreeEngineConsent = consent });
 
-    private static System.Windows.Controls.Button CtaButton(TranslateSection section) =>
-        (System.Windows.Controls.Button)section.FindName("GoToSettingsButton")!;
 
-    /// <summary>T1: 0 profiles + consent Allowed. The free fallback is a
-    /// ROUTE, not a configured engine — it must never hide the CTA.</summary>
-    private static void UnconfiguredCtaShowsWhileFallbackAllowed()
-    {
-        var (section, dir) = NewIsolatedTranslateSection();
-        try
-        {
-            SetIsolatedConsent(FreeEngineConsent.Allowed);
-            // Two independent facts, asserted separately: free engine is
-            // allowed AND no user engine is configured.
-            Equal(FreeEngineConsent.Allowed, ShellSettingsStore.Load().FreeEngineConsent,
-                "fixture: the free fallback must be allowed");
-            True(!ProfileManager.HasConfiguredUserEngine(), "fixture: no user engine exists");
 
-            section.RefreshAfterSettingsChanged();
 
-            var guide = (StackPanel)section.FindName("UnconfiguredGuidePanel")!;
-            Equal(Visibility.Visible, guide.Visibility,
-                "0 profiles + allowed fallback must still show the configuration entry");
-
-            var button = CtaButton(section);
-            True(button is System.Windows.Controls.Button, "the CTA must be a real WPF Button");
-            True(button.Visibility == Visibility.Visible, "CTA must be visible");
-            True(button.IsEnabled, "CTA must be enabled");
-            True(button.IsHitTestVisible, "CTA must be hit-testable");
-            True(button.Focusable, "CTA must be tab-focusable");
-
-            var navigations = 0;
-            section.OpenAddEngineFlow = () => navigations++;
-            var blockedBefore = TestIsolation.BlockedPublicSends;
-            button.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
-            Equal(1, navigations, "one click → exactly one navigation");
-            Equal(blockedBefore, TestIsolation.BlockedPublicSends,
-                "the CTA must not attempt any network request");
-            Equal(FreeEngineConsent.Allowed, ShellSettingsStore.Load().FreeEngineConsent,
-                "the CTA must not change FreeEngineConsent");
-        }
-        finally
-        {
-            ProfileManager.ResetForTests();
-            try { Directory.Delete(dir, recursive: true); } catch { }
-        }
-    }
-
-    /// <summary>T2: no profiles and no fallback — the honest empty state.</summary>
-    private static void UnconfiguredCtaShowsWithNoRoute()
-    {
-        var (section, dir) = NewIsolatedTranslateSection();
-        try
-        {
-            SetIsolatedConsent(FreeEngineConsent.Denied);
-            section.RefreshAfterSettingsChanged();
-
-            var guide = (StackPanel)section.FindName("UnconfiguredGuidePanel")!;
-            Equal(Visibility.Visible, guide.Visibility, "no route at all must show the entry");
-            var button = CtaButton(section);
-            True(button is System.Windows.Controls.Button && button.IsEnabled && button.IsHitTestVisible,
-                "a real, clickable 添加翻译引擎 button must exist");
-
-            var status = (TextBlock)section.FindName("TranslateStatus")!;
-            True(!status.Text.Contains("就绪"), "the status line must not claim 就绪 with no route");
-            var blockedBefore = TestIsolation.BlockedPublicSends;
-            section.RefreshAfterSettingsChanged();
-            Equal(blockedBefore, TestIsolation.BlockedPublicSends, "no network requests from the empty state");
-        }
-        finally
-        {
-            ProfileManager.ResetForTests();
-            try { Directory.Delete(dir, recursive: true); } catch { }
-        }
-    }
-
-    /// <summary>T3: incomplete profiles must never count as configured.</summary>
-    private static void IncompleteProfilesKeepCtaVisible()
-    {
-        SetIsolatedConsent(FreeEngineConsent.Allowed);
-        ProviderProfile MakeProfile(string id, string? textModel, string baseUrl) => new()
-        {
-            Id = id,
-            Name = id,
-            SupportsText = !string.IsNullOrWhiteSpace(textModel),
-            TextModel = textModel ?? string.Empty,
-            ApiBaseUrl = baseUrl,
-            CredentialTarget = $"PopGlot/provider/{id}",
-        };
-        var cases = new (string Why, ProviderProfile Profile)[]
-        {
-            ("missing text model", MakeProfile("p-no-model", null, "https://api.openai.com/v1")),
-            ("missing base url", MakeProfile("p-no-url", "demo-text-model", string.Empty)),
-            ("cloud engine missing key", MakeProfile("p-no-key", "demo-text-model", "https://api.openai.com/v1")),
-        };
-        foreach (var (why, profile) in cases)
-        {
-            ProfileManager.ResetForTests();
-            var dir = Path.Combine(Path.GetTempPath(), $"popglot-cta-{Guid.NewGuid():N}");
-            Directory.CreateDirectory(dir);
-            ProfileManager.ConfigPathOverride = Path.Combine(dir, "product-config.json");
-            try
-            {
-                ProfileManager.Save(new CoreProductConfig { Profiles = [profile] });
-                True(!ProfileManager.HasConfiguredUserEngine(),
-                    $"{why}: an incomplete profile is NOT a configured user engine");
-                var (section, _) = NewIsolatedTranslateSection();
-                section.RefreshAfterSettingsChanged();
-                Equal(Visibility.Visible, ((StackPanel)section.FindName("UnconfiguredGuidePanel")!).Visibility,
-                    $"{why}: the CTA must stay visible so the user can finish configuration");
-            }
-            finally
-            {
-                ProfileManager.ResetForTests();
-                try { Directory.Delete(dir, recursive: true); } catch { }
-            }
-        }
-    }
 
 
 
@@ -9088,61 +7647,6 @@ internal static partial class Program
 
 
 
-    /// <summary>The service list and its empty state share one grid cell. An
-    /// empty ListBox must be collapsed so it cannot sit above the visible CTA
-    /// and swallow pointer hit testing.</summary>
-    private static void EmptyServiceListLeavesAddButtonClickable()
-    {
-        ProfileManager.ResetForTests();
-        var dir = Path.Combine(Path.GetTempPath(), $"popglot-add-first-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(dir);
-        ProfileManager.ConfigPathOverride = Path.Combine(dir, "product-config.json");
-        CoreBridge.Initialize();
-        EnsureApplication();
-        var section = new ServicesSection();
-        var window = new Window
-        {
-            Content = section,
-            Width = 900,
-            Height = 680,
-            ShowActivated = false,
-            WindowStartupLocation = WindowStartupLocation.Manual,
-            Left = -20000,
-            Top = -20000,
-        };
-        try
-        {
-            section.RefreshProfilesList();
-            window.Show();
-            window.UpdateLayout();
-
-            Equal(Visibility.Visible, section.PresetsPanel.Visibility,
-                "unified sidebar presets must remain visible when profiles are empty");
-            var button = section.AddEngineHeaderButton;
-            True(button.IsVisible && button.IsEnabled && button.IsHitTestVisible,
-                "the header add-engine button must be clickable when profiles are empty");
-
-            var center = button.TranslatePoint(
-                new Point(button.ActualWidth / 2, button.ActualHeight / 2), section);
-            var hit = section.InputHitTest(center) as DependencyObject;
-            True(hit is not null && (ReferenceEquals(hit, button) ||
-                    FindLogicalAncestor<System.Windows.Controls.Button>(hit) == button),
-                $"pointer hit testing must reach the add button, got {hit?.GetType().Name ?? "null"}");
-
-            button.RaiseEvent(new RoutedEventArgs(
-                System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
-            Equal(Visibility.Visible, section.EditorForm.Visibility,
-                "clicking 添加 must open the custom editor on the right inspector");
-            Equal(Visibility.Visible, section.PresetsPanel.Visibility,
-                "the unified sidebar keeps presets visible");
-        }
-        finally
-        {
-            window.Close();
-            ProfileManager.ResetForTests();
-            try { Directory.Delete(dir, recursive: true); } catch { }
-        }
-    }
 
     private static T? FindLogicalAncestor<T>(DependencyObject? child) where T : DependencyObject
     {
@@ -9621,124 +8125,11 @@ internal static partial class Program
             $"{label}: the footer status row bottom ({footerBottom:F1}) exceeds the {heightDip} DIP window — real layout clips at this size");
     }
 
-    /// <summary>
-    /// The long-model evidence is only judgeable when the model area is inside
-    /// the editor's scroll viewport and still carries the full long name.
-    /// </summary>
-    private static void AssertModelCardVisibleInEditorViewport(ServicesSection section, string expectedModel)
-    {
-        var scroll = section.EditorScroll;
-        var combo = section.TextModelCombo;
-        True(scroll.ActualHeight > 0 && combo.ActualHeight > 0,
-            "the editor scroll viewport and the model combo must be laid out");
-        Equal(expectedModel, combo.Text, "the model combo must still carry the full long model name");
-        var comboTop = combo.TransformToVisual(scroll).Transform(new Point(0, 0)).Y;
-        var comboBottom = combo.TransformToVisual(scroll).Transform(new Point(0, combo.ActualHeight)).Y;
-        True(comboTop >= 0 && comboBottom <= scroll.ActualHeight + 0.5,
-            $"the model combo ({comboTop:F1}..{comboBottom:F1}) must sit fully inside the scroll viewport (0..{scroll.ActualHeight:F1}) — the long-model evidence must show the model area");
-    }
 
-    /// <summary>Library page preview fed by the synthetic history/vocabulary fixtures.</summary>
-    private static Window CreateLibraryPreview(HistoryStore history, VocabularyStore vocab)
-    {
-        var section = new LibrarySection();
-        section.Initialize(history, vocab);
-        section.ReloadHistory();
-        section.ReloadVocabulary();
-        var host = new System.Windows.Controls.Border
-        {
-            Child = section,
-            Padding = new Thickness(24),
-        };
-        host.SetResourceReference(System.Windows.Controls.Border.BackgroundProperty, "CanvasBrush");
-        return new Window { Content = host };
-    }
 
-    private static Window CreateServiceEditorPreview(
-        string? textModel = null,
-        double previewWidth = 760,
-        double previewHeight = 620,
-        Action<ServicesSection>? afterEditorShown = null)
-    {
-        var section = new ServicesSection();
-        section.LoadProfileIntoForm(DemoProfile(textModel: textModel));
-        typeof(ServicesSection)
-            .GetMethod("ShowEditorForm", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
-            .Invoke(section, new object[] { false });
-        var host = new System.Windows.Controls.Border
-        {
-            Child = section,
-            Padding = new Thickness(24),
-        };
-        host.SetResourceReference(System.Windows.Controls.Border.BackgroundProperty, "CanvasBrush");
-        // One real layout pass BEFORE the caller's post-edit hook, so
-        // BringIntoView/scroll positioning sees actual viewport sizes.
-        host.Measure(new Size(previewWidth, previewHeight));
-        host.Arrange(new Rect(0, 0, previewWidth, previewHeight));
-        host.UpdateLayout();
-        afterEditorShown?.Invoke(section);
-        host.UpdateLayout();
-        AssertEditorStartsOnWholeCardBoundary(section);
-        return new Window
-        {
-            Content = host,
-        };
-    }
 
-    private static Window CreateProviderCataloguePreview(double previewWidth, double previewHeight)
-    {
-        var section = new ServicesSection();
-        section.BeginAddEngineFlow();
-        var host = new System.Windows.Controls.Border
-        {
-            Child = section,
-            Padding = new Thickness(24),
-        };
-        host.SetResourceReference(System.Windows.Controls.Border.BackgroundProperty, "CanvasBrush");
-        host.Measure(new Size(previewWidth, previewHeight));
-        host.Arrange(new Rect(0, 0, previewWidth, previewHeight));
-        host.UpdateLayout();
-        True(section.PresetsPanel.Visibility == Visibility.Visible,
-            "provider catalogue must display its provider choices");
-        True(section.EditorForm.Visibility == Visibility.Visible,
-            "adding an engine must display the configuration inspector");
-        return new Window { Content = host };
-    }
 
-    private static void AssertEditorStartsOnWholeCardBoundary(ServicesSection section)
-    {
-        var scroll = section.EditorScroll;
-        var model = section.ModelCard;
-        if (scroll.ViewportHeight <= 1 || model.ActualHeight <= 1 || scroll.VerticalOffset > 1)
-        {
-            return;
-        }
 
-        var top = model.TranslatePoint(new Point(0, 0), scroll).Y;
-        var visibleSlice = scroll.ViewportHeight - top;
-        // The dense editor intentionally shows the next section instead of
-        // inserting a blank fold spacer. 80 DIP keeps its title, fetch action
-        // and preference row readable without pretending the card ends here.
-        True(visibleSlice <= 1 || visibleSlice >= 80 || top + model.ActualHeight <= scroll.ViewportHeight + 0.5,
-            $"the initial editor viewport must expose a useful model-card header; visible slice was {visibleSlice:F1} DIP");
-    }
-
-    private static Window CreateAdvancedServiceEditorPreview()
-    {
-        var section = new ServicesSection();
-        section.LoadProfileIntoForm(DemoProfile(advanced: true));
-        typeof(ServicesSection)
-            .GetMethod("ShowEditorForm", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
-            .Invoke(section, new object[] { false });
-        section.AdvancedExpander.IsExpanded = true;
-        var host = new System.Windows.Controls.Border
-        {
-            Child = section,
-            Padding = new Thickness(24),
-        };
-        host.SetResourceReference(System.Windows.Controls.Border.BackgroundProperty, "CanvasBrush");
-        return new Window { Content = host };
-    }
 
     // ================= Extended screenshot-coverage helpers =================
 
@@ -9763,36 +8154,6 @@ internal static partial class Program
 
 
 
-    /// <summary>The fixed actions stay visible and model choices remain reachable by scrolling.</summary>
-    private static void AssertCompactProviderEditorLayout(ServicesSection section)
-    {
-        var scroll = section.EditorScroll;
-        var bar = section.EditorActionBar;
-        var radios = section.PreferenceRadiosPanel;
-
-        True(scroll.ActualHeight > 0 && bar.ActualHeight > 0,
-            "compact provider editor must be arranged before asserting its layout");
-
-        // 1) The action bar sits strictly below the scroll viewport.
-        var scrollBottom = scroll.TransformToVisual(section)
-            .Transform(new Point(0, scroll.ActualHeight)).Y;
-        var barTop = bar.TransformToVisual(section).Transform(new Point(0, 0)).Y;
-        True(barTop >= scrollBottom - 0.5,
-            $"the fixed editor action bar (top={barTop:F1}) must not overlap the scroll viewport (bottom={scrollBottom:F1})");
-
-        var barBottom = barTop + bar.ActualHeight;
-        True(barBottom <= section.ActualHeight + 0.5,
-            "editor actions must stay inside the available viewport");
-        section.UpdateLayout();
-        FlushDispatcher();
-        var radiosTop = radios.TransformToVisual(scroll).Transform(new Point()).Y;
-        scroll.ScrollToVerticalOffset(scroll.VerticalOffset + radiosTop - 4);
-        section.UpdateLayout();
-        FlushDispatcher();
-        var bounds = radios.TransformToVisual(scroll).TransformBounds(new Rect(radios.RenderSize));
-        True(bounds.Top >= -0.5 && bounds.Bottom <= scroll.ActualHeight + 0.5,
-            "the model preference row must be reachable without covering the action bar");
-    }
 
 
 
@@ -11857,21 +10218,21 @@ internal static partial class Program
         }
     }
 
-    private static async Task CoordinatorAutoTriggeredSkipsHistoryAndYoudaoBypassesProtectTokens()
+    private static async Task CoordinatorAutoTriggeredSkipsHistory()
     {
         var originalLoader = OutboundPolicy.SettingsLoader;
         var originalSaver = OutboundPolicy.SettingsSaver;
         OutboundPolicy.SettingsLoader = () => ShellSettings.Default with
         {
             FreeEngineConsent = FreeEngineConsent.Allowed,
-            FreeEngineProvider = FreeEngineProvider.Youdao,
+            FreeEngineProvider = FreeEngineProvider.Google,
         };
         OutboundPolicy.SettingsSaver = _ => { };
         try
         {
             var settings = CoreBridge.GetSettings() with
             {
-                ProtectCodeTokens = true,
+                ProtectCodeTokens = false,
                 SafeDevMode = false,
                 NetworkEnabled = true,
                 TextModel = string.Empty,
@@ -11889,19 +10250,19 @@ internal static partial class Program
             };
             var coordinator = new TranslationCoordinator(history: history, executor: executor);
 
-            // 1. Auto-triggered live translation: Youdao bypasses ProtectTokens AND skips HistoryStore.
+            // 1. Auto-triggered live translation: Google bypasses ProtectTokens AND skips HistoryStore.
             var liveSession = await coordinator.TranslateTextAsync(
                 "check foo_bar_baz", "en", "zh-CN", TranslationInputSource.QuickSearch, autoTriggered: true);
-            Equal(TranslationSessionStage.Completed, liveSession.Stage, "auto-triggered Youdao succeeds");
+            Equal(TranslationSessionStage.Completed, liveSession.Stage, "auto-triggered Google succeeds");
             Equal(true, liveSession.AutoTriggered, "AutoTriggered flag preserved on session");
-            Equal("check foo_bar_baz", receivedSource, "Youdao must bypass CoreBridge.ProtectTokens");
+            Equal("check foo_bar_baz", receivedSource, "Google must bypass CoreBridge.ProtectTokens");
             Equal(0, history.Entries.Count, "autoTriggered: true must NOT write history");
             Equal(false, liveSession.HistoryCommitted, "HistoryCommitted stays false");
 
             // 2. Manual Enter confirmation (autoTriggered: false): writes history once.
             var manualSession = await coordinator.TranslateTextAsync(
                 "check foo_bar_baz", "en", "zh-CN", TranslationInputSource.QuickSearch, autoTriggered: false);
-            Equal(TranslationSessionStage.Completed, manualSession.Stage, "manual Youdao succeeds");
+            Equal(TranslationSessionStage.Completed, manualSession.Stage, "manual Google succeeds");
             Equal(false, manualSession.AutoTriggered, "manual session AutoTriggered is false");
             Equal(1, history.Entries.Count, "autoTriggered: false writes history");
             Equal(true, manualSession.HistoryCommitted, "HistoryCommitted is true");
@@ -12869,538 +11230,14 @@ internal static partial class Program
 
     // ================= TranslateSection Streaming & State Machine Tests =================
 
-    private static void TranslateSectionEpochFencing()
-    {
-        var state = TranslateUiState.Initial;
-        Equal(0L, state.Epoch);
-        Equal(TranslateUiPhase.Idle, state.Phase);
-        True(state.IsTranslateButtonEnabled, "Translate button enabled initially");
-        True(!state.AreResultActionsEnabled, "Result actions disabled initially");
 
-        // Start translation at epoch 1
-        state = TranslateSectionReducer.StartTranslation(state, 1);
-        Equal(1L, state.Epoch);
-        Equal(TranslateUiPhase.Preparing, state.Phase);
-        Equal("连接中", state.StatusText);
-        Equal("", state.BadgeText);
-        True(!state.IsTranslateButtonEnabled, "Translate button disabled during preparing");
-        True(state.IsProgressVisible, "Progress visible during preparing");
-        True(!state.IsStreamLayerVisible, "Stream layer hidden during preparing");
-        True(state.IsFinalLayerVisible, "Final layer visible (placeholder) during preparing");
-        True(!state.IsStreamIndicatorVisible, "Stream indicator hidden during preparing");
-        True(!state.AreResultActionsEnabled, "Result actions disabled during preparing");
 
-        // Stage update with stale epoch 0 must be ignored
-        var stagedOld = TranslateSectionReducer.ApplyStage(state, TranslationSessionStage.Streaming, 0);
-        Equal(TranslateUiPhase.Preparing, stagedOld.Phase, "Stale epoch stage update must be ignored");
 
-        // Stage update with matching epoch 1
-        state = TranslateSectionReducer.ApplyStage(state, TranslationSessionStage.Streaming, 1);
-        Equal(TranslateUiPhase.Streaming, state.Phase);
-        Equal("正在生成…", state.StatusText);
-        Equal("", state.BadgeText);
-        True(state.IsStreamIndicatorVisible, "Indicator visible in Streaming stage");
-
-        // Stage update to Finalizing
-        state = TranslateSectionReducer.ApplyStage(state, TranslationSessionStage.Finalizing, 1);
-        Equal(TranslateUiPhase.Finalizing, state.Phase);
-        Equal("正在整理", state.StatusText);
-        Equal("", state.BadgeText);
-        True(state.IsStreamIndicatorVisible, "Indicator visible in Finalizing stage");
-
-        // Stream update with stale epoch 0 must be ignored
-        var staleUpdate = new TranslationStreamUpdate("s1", 0, TranslationStreamUpdateKind.Delta, "stale text", "stale text", 10);
-        var stateAfterStale = TranslateSectionReducer.ApplyStreamUpdate(state, staleUpdate, 0);
-        Equal(string.Empty, stateAfterStale.StreamText, "Stale stream update must not mutate stream text");
-
-        // Stream update with matching epoch 1
-        var validUpdate = new TranslationStreamUpdate("s1", 1, TranslationStreamUpdateKind.Delta, "Hello", "Hello World", 11);
-        state = TranslateSectionReducer.ApplyStreamUpdate(state, validUpdate, 1);
-        Equal(TranslateUiPhase.Streaming, state.Phase);
-        Equal("Hello World", state.StreamText);
-        True(state.IsStreamLayerVisible, "Stream layer visible when delta arrives");
-        True(!state.IsFinalLayerVisible, "Final layer hidden while streaming");
-        True(!state.AreResultActionsEnabled, "Result actions disabled while streaming");
-
-        // Stale completion must be ignored
-        var completedSession = new TranslationSession
-        {
-            Stage = TranslationSessionStage.Completed,
-            TranslatedText = "Stale Full Translation",
-            PipelineLabel = "OpenAI",
-        };
-        var staleCompletionState = TranslateSectionReducer.ApplyCompletion(state, completedSession, 0);
-        Equal(string.Empty, staleCompletionState.FinalText, "Stale completion must be ignored");
-
-        // Valid completion
-        state = TranslateSectionReducer.ApplyCompletion(state, completedSession, 1);
-        Equal(TranslateUiPhase.Completed, state.Phase);
-        Equal("Stale Full Translation", state.FinalText);
-        True(!state.IsStreamLayerVisible, "Stream layer hidden on completion");
-        True(state.IsFinalLayerVisible, "Final layer visible on completion");
-        True(!state.IsStreamIndicatorVisible, "Indicator hidden on completion");
-        True(!state.IsProgressVisible, "Progress hidden on completion");
-        True(state.IsTranslateButtonEnabled, "Translate button re-enabled on completion");
-        True(state.AreResultActionsEnabled, "Result actions enabled on completion");
-        True(!state.IsPartialIncomplete, "Completed state is not partial");
-    }
-
-    private static void TranslateSectionResetAndDelta()
-    {
-        var state = TranslateUiState.Initial;
-        state = TranslateSectionReducer.StartTranslation(state, 10);
-
-        // 1) First Delta
-        var delta1 = new TranslationStreamUpdate("s10", 10, TranslationStreamUpdateKind.Delta, "Part 1 ", "Part 1 ", 7);
-        state = TranslateSectionReducer.ApplyStreamUpdate(state, delta1, 10);
-        Equal(TranslateUiPhase.Streaming, state.Phase);
-        Equal("Part 1 ", state.StreamText);
-        True(state.IsStreamLayerVisible, "Stream layer visible");
-        True(!state.IsFinalLayerVisible, "Final layer hidden");
-        True(state.IsStreamIndicatorVisible, "Stream indicator visible");
-        True(!state.AreResultActionsEnabled, "Actions disabled during delta");
-
-        // 2) Reset update (e.g. Free engine fallback or buffer reset)
-        var resetUpdate = new TranslationStreamUpdate("s10", 10, TranslationStreamUpdateKind.Reset, "", "", 0);
-        state = TranslateSectionReducer.ApplyStreamUpdate(state, resetUpdate, 10);
-        Equal(TranslateUiPhase.Preparing, state.Phase);
-        Equal(string.Empty, state.StreamText, "StreamText cleared on reset");
-        True(!state.IsStreamLayerVisible, "Stream layer hidden on reset");
-        True(!state.IsStreamIndicatorVisible, "Stream indicator hidden on reset");
-        Equal("连接中", state.StatusText);
-        Equal("", state.BadgeText);
-        True(!state.AreResultActionsEnabled, "Actions remain disabled on reset");
-
-        // 3) Delta after reset displays accumulated text directly
-        var delta2 = new TranslationStreamUpdate("s10", 10, TranslationStreamUpdateKind.Delta, "Brand new", "Brand new translation", 21);
-        state = TranslateSectionReducer.ApplyStreamUpdate(state, delta2, 10);
-        Equal(TranslateUiPhase.Streaming, state.Phase);
-        Equal("Brand new translation", state.StreamText);
-        True(state.IsStreamLayerVisible, "Stream layer visible again after delta");
-        True(state.IsStreamIndicatorVisible, "Stream indicator visible again");
-    }
-
-    private static void TranslateSectionActionGatingAndPartialRetention()
-    {
-        // 1) Successful final opens actions
-        var state = TranslateUiState.Initial;
-        state = TranslateSectionReducer.StartTranslation(state, 20);
-        state = TranslateSectionReducer.ApplyStreamUpdate(state, new TranslationStreamUpdate("s20", 20, TranslationStreamUpdateKind.Delta, "a", "abc", 3), 20);
-        True(!state.AreResultActionsEnabled, "Actions blocked during streaming");
-
-        var successSession = new TranslationSession
-        {
-            Stage = TranslationSessionStage.Completed,
-            TranslatedText = "abc calibrated",
-            PipelineLabel = "DeepSeek",
-            Explanation = "Some notes",
-        };
-        state = TranslateSectionReducer.ApplyCompletion(state, successSession, 20);
-        Equal(TranslateUiPhase.Completed, state.Phase);
-        True(state.AreResultActionsEnabled, "Actions MUST be enabled for Completed session");
-        True(state.IsTranslateButtonEnabled, "Translate button enabled");
-        True(state.IsExplanationVisible, "Explanation visible");
-        Equal("Some notes", state.ExplanationText);
-        True(!state.IsPartialIncomplete, "Not partial");
-
-        // 2) Partial session retains text and GATES actions
-        state = TranslateUiState.Initial;
-        state = TranslateSectionReducer.StartTranslation(state, 21);
-        state = TranslateSectionReducer.ApplyStreamUpdate(state, new TranslationStreamUpdate("s21", 21, TranslationStreamUpdateKind.Delta, "partial", "partial output", 14), 21);
-
-        var partialSession = new TranslationSession
-        {
-            Stage = TranslationSessionStage.Partial,
-            TranslatedText = "partial output",
-            Warnings = ["模型输出达到长度上限，译文可能被截断。"],
-        };
-        state = TranslateSectionReducer.ApplyCompletion(state, partialSession, 21);
-        Equal(TranslateUiPhase.Partial, state.Phase);
-        True(!state.AreResultActionsEnabled, "Actions MUST be disabled for Partial session");
-        True(state.IsPartialIncomplete, "Marked as partial incomplete");
-        Equal("输出截断", state.BadgeText);
-        Equal("输出截断 · 内容不完整", state.StatusText);
-        True(state.ExplanationText.Contains("长度上限", StringComparison.Ordinal),
-            "the workbench must show the truncation reason");
-        Equal("partial output", state.FinalText);
-        True(!state.IsStreamLayerVisible, "Stream layer collapsed for final display");
-        True(state.IsFinalLayerVisible, "Final layer visible");
-
-        // 3) Cancelled session with accumulated stream text retains partial text and GATES actions
-        state = TranslateUiState.Initial;
-        state = TranslateSectionReducer.StartTranslation(state, 22);
-        state = TranslateSectionReducer.ApplyStreamUpdate(state, new TranslationStreamUpdate("s22", 22, TranslationStreamUpdateKind.Delta, "streamed before cancel", "streamed before cancel", 22), 22);
-
-        var cancelSession = new TranslationSession
-        {
-            Stage = TranslationSessionStage.Cancelled,
-        };
-        state = TranslateSectionReducer.ApplyCompletion(state, cancelSession, 22);
-        Equal(TranslateUiPhase.Partial, state.Phase);
-        True(!state.AreResultActionsEnabled, "Actions MUST be disabled on cancel with partial");
-        True(state.IsPartialIncomplete, "Marked as partial incomplete");
-        Equal("已取消", state.BadgeText);
-        Equal("内容不完整 · 已取消", state.StatusText);
-        Equal("streamed before cancel", state.FinalText);
-
-        // 4) Failed session with accumulated stream text retains partial text and GATES actions
-        state = TranslateUiState.Initial;
-        state = TranslateSectionReducer.StartTranslation(state, 23);
-        state = TranslateSectionReducer.ApplyStreamUpdate(state, new TranslationStreamUpdate("s23", 23, TranslationStreamUpdateKind.Delta, "streamed before fail", "streamed before fail", 20), 23);
-
-        var failSession = new TranslationSession
-        {
-            Stage = TranslationSessionStage.Failed,
-            Error = new TranslationError(TranslationErrorKind.ServerError, "Server error 500"),
-        };
-        state = TranslateSectionReducer.ApplyCompletion(state, failSession, 23);
-        Equal(TranslateUiPhase.Partial, state.Phase);
-        True(!state.AreResultActionsEnabled, "Actions MUST be disabled on fail with partial");
-        True(state.IsPartialIncomplete, "Marked as partial incomplete");
-        Equal("生成失败", state.BadgeText);
-        Equal("生成失败 · 内容不完整", state.StatusText);
-        Equal("streamed before fail", state.FinalText);
-
-        // 5) Exception with accumulated stream text retains partial text and GATES actions
-        state = TranslateUiState.Initial;
-        state = TranslateSectionReducer.StartTranslation(state, 24);
-        state = TranslateSectionReducer.ApplyStreamUpdate(state, new TranslationStreamUpdate("s24", 24, TranslationStreamUpdateKind.Delta, "streamed before exc", "streamed before exc", 19), 24);
-
-        state = TranslateSectionReducer.ApplyError(state, new HttpRequestException("Connection lost"), 24);
-        Equal(TranslateUiPhase.Partial, state.Phase);
-        True(!state.AreResultActionsEnabled, "Actions MUST be disabled on exception with partial");
-        True(state.IsPartialIncomplete, "Marked as partial incomplete");
-        Equal("生成失败", state.BadgeText);
-        Equal("生成失败 · 内容不完整", state.StatusText);
-        Equal("streamed before exc", state.FinalText);
-
-        // 6) Cancelled session without stream text
-        state = TranslateUiState.Initial;
-        state = TranslateSectionReducer.StartTranslation(state, 25);
-        state = TranslateSectionReducer.ApplyCompletion(state, new TranslationSession { Stage = TranslationSessionStage.Cancelled }, 25);
-        Equal(TranslateUiPhase.Cancelled, state.Phase);
-        True(!state.AreResultActionsEnabled, "Actions MUST be disabled on plain cancel");
-        True(!state.IsPartialIncomplete, "Not partial");
-        Equal("已取消", state.BadgeText);
-    }
-
-    /// <summary>
-    /// T11 acceptance: the empty workbench guides first use — one synthetic
-    /// example (text fill only, zero requests), an inline free-engine consent
-    /// naming its destinations, and an IME composition Enter that never
-    /// submits a translation.
-    /// </summary>
-    private static void TranslateEmptyStateGuidesFirstUse()
-    {
-        EnsureApplication();
-        var history = new HistoryStore(TestIsolation.HistoryPath);
-        var vocab = new VocabularyStore(TestIsolation.VocabularyPath);
-        var coordinator = new TranslationCoordinator(history, vocab);
-        var section = new TranslateSection();
-        section.Initialize(coordinator, vocab);
-
-        Equal(Visibility.Visible, section.EmptyStateGuide.Visibility,
-            "the empty result plane must show the first-use guide");
-        // 0.1.35：默认允许，因此“未表态”状态下不会再展示授权入口；只有用户
-        // 明确关闭过（首次配置向导里取消勾选）才需要这条回头路。
-        SetIsolatedConsent(FreeEngineConsent.Denied);
-        section.RefreshAfterSettingsChanged();
-        var consentBefore = ShellSettingsStore.Load().FreeEngineConsent;
-        Equal(FreeEngineConsent.Denied, consentBefore, "the isolated environment starts explicitly off");
-        Equal(Visibility.Visible, section.FreeEngineEntryButton.Visibility,
-            "the inline consent entry must be offered while the engine is off");
-
-        // The example fills text only; nothing is sent.
-        typeof(TranslateSection)
-            .GetMethod("FillExample_Click", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
-            .Invoke(section, new object[] { section, new RoutedEventArgs() });
-        Equal("FileNotFoundError: config.json not found", section.InputBox.Text,
-            "the demo error must be filled verbatim");
-        Equal(TranslateUiPhase.Idle, section.CurrentState.Phase,
-            "filling the example must not start a translation");
-
-        // The inline consent persists Allowed and retires the entry.
-        typeof(TranslateSection)
-            .GetMethod("EnableFreeEngine_Click", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
-            .Invoke(section, new object[] { section, new RoutedEventArgs() });
-        Equal(FreeEngineConsent.Allowed, ShellSettingsStore.Load().FreeEngineConsent,
-            "the inline entry must persist the user's consent");
-        Equal(Visibility.Collapsed, section.FreeEngineEntryButton.Visibility,
-            "a decided consent retires the inline entry");
-
-        // A result on the plane must retire the whole guide: expanded from
-        // the panel (FocusTranslate) and a reducer-driven completion both
-        // leave no guide hovering over the translation text.
-        section.FocusTranslate("demo source", existingTranslation: "演示完整译文");
-        Equal(Visibility.Collapsed, section.EmptyStateGuide.Visibility,
-            "an expanded translation must hide the first-use guide");
-        var completedState = TranslateUiState.Initial with
-        {
-            Phase = TranslateUiPhase.Completed,
-            FinalText = "FileNotFoundError：未找到 config.json",
-            IsFinalLayerVisible = true,
-            AreResultActionsEnabled = true,
-        };
-        typeof(TranslateSection)
-            .GetMethod("ApplyState", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
-            .Invoke(section, new object[] { completedState });
-        Equal(Visibility.Collapsed, section.EmptyStateGuide.Visibility,
-            "a completed translation must hide the first-use guide");
-
-        // An IME composition Enter never submits: during active composition,
-        // Enter leaves the phase Idle and the event unhandled (the composition
-        // owns the key). When NOT composing, Enter submits normally even if an
-        // IME is active on the OS (V2 N02). Reset to a clean idle plane first.
-        typeof(TranslateSection)
-            .GetMethod("ApplyState", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
-            .Invoke(section, new object[] { TranslateUiState.Initial });
-        var source = new System.Windows.Interop.HwndSource(
-            new System.Windows.Interop.HwndSourceParameters("popglot-ime-test") { Width = 8, Height = 8 });
-        try
-        {
-            // Case 1: Active composition -> Enter stays unhandled, doesn't submit
-            Ui.SetIsComposing(section.InputBox, true);
-            var imeArgs = new System.Windows.Input.KeyEventArgs(
-                System.Windows.Input.Keyboard.PrimaryDevice, source, 0, System.Windows.Input.Key.Enter)
-            {
-                RoutedEvent = System.Windows.Input.Keyboard.KeyDownEvent,
-            };
-            typeof(TranslateSection)
-                .GetMethod("TranslateInput_KeyDown", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
-                .Invoke(section, new object[] { section.InputBox, imeArgs });
-            System.Windows.Threading.Dispatcher.CurrentDispatcher.Invoke(
-                System.Windows.Threading.DispatcherPriority.Background, new Action(() => { }));
-            True(!(bool)imeArgs.Handled, "an IME Enter must stay unhandled (the composition owns it)");
-            Equal(TranslateUiPhase.Idle, section.CurrentState.Phase,
-                "an IME composition Enter must not submit a translation");
-
-            // Case 2: IME enabled on control but NOT actively composing -> Enter MUST submit
-            Ui.SetIsComposing(section.InputBox, false);
-            System.Windows.Input.InputMethod.SetIsInputMethodEnabled(section.InputBox, true);
-            section.InputBox.Text = "test translate";
-            var normalArgs = new System.Windows.Input.KeyEventArgs(
-                System.Windows.Input.Keyboard.PrimaryDevice, source, 0, System.Windows.Input.Key.Enter)
-            {
-                RoutedEvent = System.Windows.Input.Keyboard.KeyDownEvent,
-            };
-            typeof(TranslateSection)
-                .GetMethod("TranslateInput_KeyDown", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
-                .Invoke(section, new object[] { section.InputBox, normalArgs });
-            System.Windows.Threading.Dispatcher.CurrentDispatcher.Invoke(
-                System.Windows.Threading.DispatcherPriority.Background, new Action(() => { }));
-            True(!(bool)normalArgs.Handled, "a plain Enter must stay unhandled so the editor inserts a newline");
-        }
-        finally
-        {
-            source.Dispose();
-        }
-    }
 
     // ================= Workbench draft honesty (N01) =================
 
-    /// <summary>
-    /// Pure decision table for preserving a workbench draft: an untranslated
-    /// draft must come back Cancelled with NO result — never Completed. The
-    /// session model has no Draft state, so Cancelled + no result is the most
-    /// honest compatible representation (a Draft state would take precedence
-    /// if the model ever grows one).
-    /// </summary>
-    private static void WorkbenchDraftSnapshotNeverClaimsCompleted()
-    {
-        // 1) The core bug: typed text, no translation at all.
-        var draft = TranslateSection.DraftSnapshotFor(TranslateUiState.Initial);
-        Equal(TranslationSessionState.Cancelled, draft.State,
-            "an untranslated draft must not be recorded as Completed");
-        True(draft.ResultText is null, "an untranslated draft must not carry a result text");
-        True(draft.ExplanationText is null, "an untranslated draft must not carry an explanation");
-        True(!draft.IsPartial, "an untranslated draft is not partial");
 
-        // 2) Whitespace-only leftovers behave like an empty draft.
-        var blank = TranslateSection.DraftSnapshotFor(TranslateUiState.Initial with { FinalText = "   " });
-        Equal(TranslationSessionState.Cancelled, blank.State);
-        True(blank.ResultText is null, "a whitespace-only result must be dropped");
-        True(!blank.IsPartial);
 
-        // 3) A genuinely finished result keeps Completed + text (unchanged path).
-        var finished = TranslateSection.DraftSnapshotFor(TranslateUiState.Initial with
-        {
-            Phase = TranslateUiPhase.Completed,
-            FinalText = "完整译文",
-            ExplanationText = "备注",
-            AreResultActionsEnabled = true,
-        });
-        Equal(TranslationSessionState.Completed, finished.State, "a finished result stays Completed");
-        Equal("完整译文", finished.ResultText);
-        Equal("备注", finished.ExplanationText);
-        True(!finished.IsPartial, "a finished result is not partial");
-
-        // 4) Partial/cancelled content survives, but never as Completed and
-        // flagged IsPartial so a restore can never open the full result actions.
-        var partial = TranslateSection.DraftSnapshotFor(TranslateUiState.Initial with
-        {
-            Phase = TranslateUiPhase.Partial,
-            FinalText = "半截输出",
-        });
-        Equal(TranslationSessionState.Cancelled, partial.State, "partial content must not be recorded as Completed");
-        Equal("半截输出", partial.ResultText);
-        True(partial.IsPartial, "partial content must be flagged IsPartial");
-
-        // 5) Failed drafts stay Failed, with the friendly text kept.
-        var failed = TranslateSection.DraftSnapshotFor(TranslateUiState.Initial with
-        {
-            Phase = TranslateUiPhase.Failed,
-            FinalText = "友好的失败说明",
-            ExplanationText = "详细信息",
-        });
-        Equal(TranslationSessionState.Failed, failed.State);
-        Equal("友好的失败说明", failed.ResultText);
-        True(failed.IsPartial);
-    }
-
-    /// <summary>
-    /// N01 regression through the real FocusTranslate flow: overwriting an
-    /// untranslated workbench draft stores Cancelled + no result (never the
-    /// fake Completed), a finished result keeps Completed + text, and a
-    /// restored non-Completed snapshot keeps the full result actions gated.
-    /// </summary>
-    private static void WorkbenchUntranslatedDraftNeverStoredAsCompleted()
-    {
-        EnsureApplication();
-        var store = App.SharedSessionStore;
-        store.Clear();
-        try
-        {
-            var section = new TranslateSection();
-            section.Initialize(
-                new TranslationCoordinator(new HistoryStore(TestIsolation.HistoryPath), new VocabularyStore(TestIsolation.VocabularyPath)),
-                null);
-
-            // 1) Untranslated draft: typed text, no translation at all.
-            section.InputBox.Text = "未翻译的草稿";
-            section.FocusTranslate("来自浮窗的新文本");
-            var stored = store.GetAll().FirstOrDefault(s => s.Origin == SessionOrigin.Workbench);
-            True(stored is not null, "the overwritten workbench draft must be captured");
-            Equal(TranslationSessionState.Cancelled, stored!.State,
-                "an untranslated draft must not be stored as Completed");
-            True(string.IsNullOrEmpty(stored.ResultText), "an untranslated draft must not carry a result");
-            True(!stored.IsPartial, "an untranslated draft is not partial");
-
-            // 2) A finished result on the workbench keeps Completed + text.
-            store.Clear();
-            section.InputBox.Text = "已完成翻译的原文";
-            typeof(TranslateSection)
-                .GetMethod("ApplyState", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
-                .Invoke(section, new object[] { TranslateUiState.Initial with
-                {
-                    Phase = TranslateUiPhase.Completed,
-                    FinalText = "完整译文",
-                    AreResultActionsEnabled = true,
-                } });
-            section.FocusTranslate("下一段文本");
-            stored = store.GetAll().FirstOrDefault(s => s.Origin == SessionOrigin.Workbench);
-            True(stored is not null, "the finished workbench result must be captured");
-            Equal(TranslationSessionState.Completed, stored!.State, "a finished result stays Completed");
-            Equal("完整译文", stored.ResultText);
-            True(!stored.IsPartial);
-
-            // 3) Restoring a non-Completed snapshot shows the text but keeps the
-            // full result actions gated (copy/speak/star stay disabled).
-            section.FocusTranslate("恢复的原文", existingTranslation: "半截输出", storedState: TranslationSessionState.Cancelled);
-            Equal("半截输出", section.ResultBox.Text, "the partial text must still be restored");
-            True(!section.CurrentState.AreResultActionsEnabled,
-                "a restored Cancelled snapshot must not enable the full result actions");
-            True(section.CurrentState.IsPartialIncomplete,
-                "a restored Cancelled snapshot stays flagged incomplete");
-            True(!section.StarButton.IsEnabled,
-                "the star button must stay disabled for an unfinished restore");
-
-            // 4) A genuinely Completed snapshot restores with actions open.
-            section.FocusTranslate("另一段原文", existingTranslation: "完整结果", storedState: TranslationSessionState.Completed);
-            True(section.CurrentState.AreResultActionsEnabled,
-                "a restored Completed snapshot keeps the result actions open");
-        }
-        finally
-        {
-            store.Clear();
-        }
-    }
-
-    /// <summary>
-    /// Regression: Escape during an IME composition cancels the composition,
-    /// but many IMEs raise no composition-end event — IsComposing stayed
-    /// stuck and every later Enter was swallowed as "the composition owns
-    /// it". The tracker must reset on Escape (PreviewKeyDown, unhandled) so
-    /// the Enter-confirms-composition / Enter-again-submits semantics
-    /// survive an Esc cancel.
-    /// </summary>
-    private static void ImeEscapeResetsCompositionResidue()
-    {
-        EnsureApplication();
-        var section = new TranslateSection();
-        section.Initialize(
-            new TranslationCoordinator(new HistoryStore(TestIsolation.HistoryPath), new VocabularyStore(TestIsolation.VocabularyPath)),
-            null);
-        var box = section.InputBox;
-        var source = new System.Windows.Interop.HwndSource(
-            new System.Windows.Interop.HwndSourceParameters("popglot-ime-esc-test") { Width = 8, Height = 8 });
-        try
-        {
-            // Composition active (what PreviewTextInputStart records).
-            Ui.SetIsComposing(box, true);
-            True(Ui.IsImeComposing(box), "the tracker must report the active composition");
-
-            // Escape during composition: residue reset, key stays unhandled so
-            // the IME can tear the composition down.
-            var escArgs = new System.Windows.Input.KeyEventArgs(
-                System.Windows.Input.Keyboard.PrimaryDevice, source, 0, System.Windows.Input.Key.Escape)
-            {
-                RoutedEvent = System.Windows.Input.Keyboard.PreviewKeyDownEvent,
-            };
-            box.RaiseEvent(escArgs);
-            True(!escArgs.Handled, "Escape must stay unhandled (the IME needs it to cancel)");
-            True(!Ui.GetIsComposing(box), "Escape must reset the residual IsComposing flag");
-
-            // The Enter after an Esc-cancelled composition must reach the
-            // submit path instead of being mistaken for a composition confirm.
-            var enterArgs = new System.Windows.Input.KeyEventArgs(
-                System.Windows.Input.Keyboard.PrimaryDevice, source, 0, System.Windows.Input.Key.Enter)
-            {
-                RoutedEvent = System.Windows.Input.Keyboard.KeyDownEvent,
-            };
-            True(!Ui.IsImeComposing(box, enterArgs), "the Enter after Esc must submit, not confirm");
-
-            // An IME-surfaced Escape (Key.ImeProcessed with the real Escape
-            // key) resets the residue as well.
-            Ui.SetIsComposing(box, true);
-            var imeEscArgs = new System.Windows.Input.KeyEventArgs(
-                System.Windows.Input.Keyboard.PrimaryDevice, source, 0, System.Windows.Input.Key.ImeProcessed)
-            {
-                RoutedEvent = System.Windows.Input.Keyboard.PreviewKeyDownEvent,
-            };
-            typeof(System.Windows.Input.KeyEventArgs)
-                .GetField("_realKey", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
-                .SetValue(imeEscArgs, System.Windows.Input.Key.Escape);
-            Equal(System.Windows.Input.Key.Escape, imeEscArgs.ImeProcessedKey,
-                "test setup: ImeProcessedKey must reflect the real key");
-            box.RaiseEvent(imeEscArgs);
-            True(!Ui.GetIsComposing(box), "an ImeProcessed Escape must reset the residue as well");
-
-            // Any other key must not clear an active composition.
-            Ui.SetIsComposing(box, true);
-            var aArgs = new System.Windows.Input.KeyEventArgs(
-                System.Windows.Input.Keyboard.PrimaryDevice, source, 0, System.Windows.Input.Key.A)
-            {
-                RoutedEvent = System.Windows.Input.Keyboard.PreviewKeyDownEvent,
-            };
-            box.RaiseEvent(aArgs);
-            True(Ui.GetIsComposing(box), "only Escape may reset the composition flag");
-        }
-        finally
-        {
-            source.Dispose();
-            Ui.SetIsComposing(box, false);
-        }
-    }
 
     /// <summary>
     /// E3 isolation coverage: an Escape pressed while the source input box is
@@ -13583,87 +11420,7 @@ internal static partial class Program
 
 
 
-    /// <summary>
-    /// T11 acceptance: while the reader is scrolled UP into the stream, new
-    /// deltas must not yank the viewport back down (AI-RULES 7.2); only a
-    /// reader already at the bottom keeps following the stream.
-    /// </summary>
-    private static void StreamScrollPositionIsPreservedWhileReading()
-    {
-        EnsureApplication();
-        var section = new TranslateSection();
-        section.Initialize(
-            new TranslationCoordinator(new HistoryStore(TestIsolation.HistoryPath), new VocabularyStore(TestIsolation.VocabularyPath)),
-            null);
 
-        var streamed = new string('文', 3000);
-        typeof(TranslateSection)
-            .GetMethod("ApplyState", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
-            .Invoke(section, new object[] { TranslateUiState.Initial with
-            {
-                Phase = TranslateUiPhase.Streaming,
-                IsStreamLayerVisible = true,
-                StreamText = streamed,
-            } });
-        section.Measure(new Size(600, 400));
-        section.Arrange(new Rect(0, 0, 600, 400));
-        section.UpdateLayout();
-
-        var viewer = Ui.FindScrollViewer(section.StreamResultBox);
-        True(viewer is not null, "the stream box must sit inside a scroll viewer");
-        // Reader scrolled up into the text: the following delta must keep
-        // their offset instead of forcing ScrollToEnd.
-        viewer!.ScrollToVerticalOffset(40);
-        var offsetBefore = viewer.VerticalOffset;
-        typeof(TranslateSection)
-            .GetMethod("ApplyState", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
-            .Invoke(section, new object[] { TranslateUiState.Initial with
-            {
-                Phase = TranslateUiPhase.Streaming,
-                IsStreamLayerVisible = true,
-                StreamText = streamed + new string('尾', 500),
-            } });
-        section.UpdateLayout();
-        True(Math.Abs(viewer.VerticalOffset - offsetBefore) < 1.0,
-            $"a reading offset must survive a delta (was {offsetBefore}, now {viewer.VerticalOffset})");
-    }
-
-    private static void TranslateSectionComponentLifecycleAndStreamContracts()
-    {
-        EnsureApplication();
-        var history = new HistoryStore();
-        var vocab = new VocabularyStore();
-        var coordinator = new TranslationCoordinator(history, vocab);
-
-        var section = new TranslateSection();
-        section.Initialize(coordinator, vocab);
-
-        // Initial contract
-        Equal(TranslateUiPhase.Idle, section.CurrentState.Phase);
-        Equal(Visibility.Visible, section.ResultBox.Visibility);
-        Equal(Visibility.Collapsed, section.StreamResultBox.Visibility);
-        Equal(Visibility.Collapsed, section.StreamIndicator.Visibility);
-        Equal(false, section.StreamResultBox.Focusable);
-        Equal(true, section.StreamResultBox.IsReadOnly);
-        // Long results scroll via the shared pane ScrollViewer (result text and
-        // explanation in one flow); the inner boxes must not fight it with
-        // their own scrollbars or the explanation would reflow the layout.
-        Equal(ScrollBarVisibility.Disabled, section.StreamResultBox.VerticalScrollBarVisibility);
-        Equal(ScrollBarVisibility.Auto, section.ResultScroll.VerticalScrollBarVisibility);
-        Equal(TextWrapping.Wrap, section.StreamResultBox.TextWrapping);
-        Equal(14.5, section.StreamResultBox.FontSize);
-        Equal(14.5, section.ResultBox.FontSize);
-
-        Equal(AutomationLiveSetting.Polite, AutomationProperties.GetLiveSetting(section.StatusBlock));
-        Equal("翻译状态", AutomationProperties.GetName(section.StatusBlock));
-        Equal(AutomationLiveSetting.Off, AutomationProperties.GetLiveSetting(section.StreamResultBox));
-
-        // FocusTranslate with existing translation
-        section.FocusTranslate("Initial source text", existingTranslation: "Existing translated text");
-        Equal("Initial source text", section.InputBox.Text);
-        Equal("Existing translated text", section.ResultBox.Text);
-        Equal(true, section.CurrentState.AreResultActionsEnabled);
-    }
 
     // ================= TranslationPanel Streaming & State Machine Tests =================
 

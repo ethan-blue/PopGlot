@@ -90,6 +90,7 @@ public sealed class TranslationStreamBuffer : IDisposable
     private long _charCount;
     private long _byteCount;
     private long _flushCount;
+    private long _drainedCharCount;
     private long _firstDeltaTimestampTicks;
 
     public string SessionId { get; }
@@ -342,17 +343,32 @@ public sealed class TranslationStreamBuffer : IDisposable
     /// </summary>
     public bool TryDrain(out string text)
     {
+        return TryDrainIncremental(out text, out _, out _);
+    }
+
+    /// <summary>
+    /// Atomically drains pending delta text along with its starting UTF-16 character
+    /// offset and the resulting total drained character count, without materializing
+    /// an accumulated full-text snapshot.
+    /// </summary>
+    public bool TryDrainIncremental(out string delta, out long startCharOffset, out long totalCharCount)
+    {
         lock (_lock)
         {
             if (_pendingBuilder.Length == 0)
             {
-                text = string.Empty;
+                delta = string.Empty;
+                startCharOffset = _drainedCharCount;
+                totalCharCount = _charCount;
                 return false;
             }
 
-            text = _pendingBuilder.ToString();
+            startCharOffset = _drainedCharCount;
+            delta = _pendingBuilder.ToString();
             _pendingBuilder.Clear();
             _flushCount++;
+            _drainedCharCount += delta.Length;
+            totalCharCount = _drainedCharCount;
             return true;
         }
     }
@@ -384,6 +400,11 @@ public sealed class TranslationStreamBuffer : IDisposable
     /// <summary>
     /// Returns the full accumulated text received so far across all deltas in this session.
     /// </summary>
+    internal string GetAccumulatedPrefix(long length)
+    {
+        lock (_lock) return _accumulatedBuilder.ToString(0, checked((int)length));
+    }
+
     public string GetAccumulatedText()
     {
         lock (_lock)
@@ -497,6 +518,7 @@ public sealed class TranslationStreamBuffer : IDisposable
             _charCount = 0;
             _byteCount = 0;
             _flushCount = 0;
+            _drainedCharCount = 0;
             _firstDeltaTimestampTicks = 0;
         }
     }

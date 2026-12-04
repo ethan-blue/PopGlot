@@ -110,16 +110,91 @@ internal enum TranslationStreamUpdateKind
     Reset,
 }
 
-internal sealed record TranslationStreamUpdate(
-    string SessionId,
-    long Epoch,
-    TranslationStreamUpdateKind Kind,
-    string Delta,
-    string AccumulatedText,
-    long AccumulatedCharCount,
-    TimeSpan? Ttft = null,
-    bool IsPartial = false,
-    string? Message = null);
+internal sealed record TranslationStreamUpdate
+{
+    private string? _accumulatedText;
+    private Func<string>? _snapshotFactory;
+
+    public TranslationStreamUpdate(
+        string SessionId,
+        long Epoch,
+        TranslationStreamUpdateKind Kind,
+        string Delta,
+        string AccumulatedText,
+        long AccumulatedCharCount,
+        TimeSpan? Ttft = null,
+        bool IsPartial = false,
+        string? Message = null)
+    {
+        this.SessionId = SessionId;
+        this.Epoch = Epoch;
+        this.Kind = Kind;
+        this.Delta = Delta;
+        _accumulatedText = AccumulatedText;
+        this.AccumulatedCharCount = AccumulatedCharCount;
+        this.Ttft = Ttft;
+        this.IsPartial = IsPartial;
+        this.Message = Message;
+        DeltaStartOffset = Kind == TranslationStreamUpdateKind.Delta
+            ? Math.Max(0, AccumulatedCharCount - (Delta?.Length ?? 0))
+            : 0;
+    }
+
+    public string SessionId { get; init; }
+    public long Epoch { get; init; }
+    public TranslationStreamUpdateKind Kind { get; init; }
+    public string Delta { get; init; }
+    public long AccumulatedCharCount { get; init; }
+    public TimeSpan? Ttft { get; init; }
+    public bool IsPartial { get; init; }
+    public string? Message { get; init; }
+    public long DeltaStartOffset { get; init; }
+
+    internal bool HasMaterializedAccumulatedText => _accumulatedText is not null;
+
+    /// <summary>
+    /// Returns the accumulated text. For incremental updates created with
+    /// <see cref="CreateIncremental"/>, the full snapshot string is only
+    /// materialized if explicitly read (e.g., on resync or non-incremental UI).
+    /// </summary>
+    public string AccumulatedText
+    {
+        get => _accumulatedText ??= _snapshotFactory?.Invoke() ?? string.Empty;
+        init
+        {
+            _accumulatedText = value;
+            _snapshotFactory = null;
+        }
+    }
+
+    internal static TranslationStreamUpdate CreateIncremental(
+        string sessionId,
+        long epoch,
+        string delta,
+        long deltaStartOffset,
+        long accumulatedCharCount,
+        Func<string> snapshotFactory,
+        TimeSpan? ttft = null,
+        bool isPartial = false,
+        string? message = null)
+    {
+        return new TranslationStreamUpdate(
+            sessionId,
+            epoch,
+            TranslationStreamUpdateKind.Delta,
+            delta,
+            null!,
+            accumulatedCharCount,
+            ttft,
+            isPartial,
+            message)
+        {
+            DeltaStartOffset = deltaStartOffset,
+            _accumulatedText = null,
+            _snapshotFactory = snapshotFactory,
+        };
+    }
+}
 
 internal enum TranslationErrorKind
 {
@@ -138,6 +213,7 @@ internal enum TranslationErrorKind
     EmptyInput,
     SameLanguagePair,
     Unknown,
+    InputTooLong,
 
 }
 internal sealed record TranslationError(
@@ -165,6 +241,7 @@ internal sealed record TranslationError(
         TranslationErrorKind.OcrFailed => "ocr_failed",
         TranslationErrorKind.Sensitive => "sensitive",
         TranslationErrorKind.EmptyInput => "empty_input",
+        TranslationErrorKind.InputTooLong => "input_too_long",
         TranslationErrorKind.SameLanguagePair => "same_language_pair",
         _ => "unknown",
     };

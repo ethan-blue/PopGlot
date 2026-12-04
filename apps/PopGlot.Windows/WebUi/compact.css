@@ -671,9 +671,99 @@ kbd {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.inline-note.is-warning {
+  border-left-color: var(--warn);
+}
 .inline-note.is-error {
   border-left-color: var(--danger);
   color: var(--danger);
+}
+.inline-note-meta {
+  margin-top: 5px;
+  font-size: 11.5px;
+  color: var(--fg-dim);
+}
+.inline-note-meta.is-warning {
+  color: var(--warn);
+}
+.inline-note-meta.is-error {
+  color: var(--danger);
+}
+
+/* Shared Markdown & strong emphasis rendering across workbench / floating / quicksearch */
+.trans-text strong,
+.md-prose strong,
+.inline-note strong,
+.fp-note-sub strong,
+.fp-summary-body strong {
+  font-weight: 700;
+  color: var(--fg);
+}
+.trans-text em,
+.md-prose em,
+.inline-note em {
+  font-style: italic;
+}
+.md-prose {
+  white-space: normal;
+  word-break: break-word;
+}
+.inline-note.md-prose,
+.fp-note-sub.md-prose,
+.fp-summary-body.md-prose {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--fg-muted);
+}
+.md-prose p { margin: 0 0 6px; }
+.md-prose p:last-child { margin-bottom: 0; }
+.md-prose ul, .md-prose ol { margin: 0 0 6px; padding-left: 18px; }
+.md-prose ul:last-child, .md-prose ol:last-child { margin-bottom: 0; }
+.md-prose li { margin-bottom: 2px; }
+.md-prose blockquote {
+  margin: 6px 0;
+  padding: 3px 9px;
+  border-left: 2px solid var(--border-strong);
+  color: var(--fg-muted);
+}
+.md-prose blockquote:last-child { margin-bottom: 0; }
+.md-prose hr {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 8px 0;
+}
+.md-prose a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.md-prose pre {
+  margin: 6px 0;
+  padding: 7px 9px;
+  border-radius: var(--r-sm);
+  background: var(--bg-canvas);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-x: auto;
+  white-space: pre;
+}
+.md-prose code {
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+}
+.md-prose pre code {
+  padding: 0;
+  border: none;
+  background: transparent;
+}
+.md-stream {
+  white-space: pre-wrap;
 }
 
 /* ================= POPUP SURFACES BASE ================= */

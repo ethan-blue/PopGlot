@@ -152,6 +152,9 @@ internal static class ConnectionTestRunner
         "timeout" => "连接超时，请检查网络或代理",
         "protocol" => "返回格式不兼容",
         "unreachable" => "无法连接到服务器，请检查网络或代理",
+        ConnectionTestDiagnostics.OfflineOutcome => "未发送请求：已开启离线模式或网络翻译已关闭",
+        ConnectionTestDiagnostics.PermissionOutcome => "未发送请求：该地址或内容需先在设置中允许",
+        "cancel" => "测试已取消",
         _ => "连接测试未通过",
     };
 }

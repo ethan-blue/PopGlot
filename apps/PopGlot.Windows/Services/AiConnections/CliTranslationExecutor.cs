@@ -67,12 +67,51 @@ internal static class CliTranslationExecutor
                 RequirePolicy(snapshot, enforceSavedState);
                 var result = CoreBridge.FinishTextJob(job.JobHandle, "completed"); finished = true;
                 buffer.Complete();
+                var runDiag = backend.LastRunDiagnostics;
+                var hasBody = !string.IsNullOrWhiteSpace(result.TranslatedText);
                 return new TranslationResponse(new(result.TranslatedText, "", result.Explanation, result.ProtectedTerms, result.Warnings,
                     IsPartial: result.State != "completed"), backend is ChatGptDirectBackend http
-                        ? new ProviderDiagnostics("chatgpt-direct", ProviderType.OpenAiCompatible, "https://api.openai.com/v1/responses", 1, http.LastStatusCode, (ulong)watch.ElapsedMilliseconds) : null,
+                        ? new ProviderDiagnostics(
+                            "chatgpt-direct",
+                            ProviderType.OpenAiResponses,
+                            "https://api.openai.com/v1/responses",
+                            1,
+                            http.LastStatusCode,
+                            (ulong)watch.ElapsedMilliseconds,
+                            ResponseHeadersMs: runDiag?.ResponseHeadersMs ?? 0,
+                            FirstWireEventMs: runDiag?.FirstWireEventMs,
+                            FirstDeltaMs: firstDeltaMs,
+                            ModelId: snapshot.DirectConnection?.ModelId ?? string.Empty,
+                            FinishReason: runDiag?.FinishReason,
+                            EffectiveReasoning: runDiag?.EffectiveReasoning,
+                            UpstreamConfirmed: runDiag?.UpstreamConfirmed ?? true,
+                            HasResponseBody: hasBody)
+                        : null,
                     snapshot.Name, connection is not null && snapshot.ExecutionFacts.IsCliExecution
-                        ? new(snapshot.ExecutionKind, connection.ModelId, connection.ExpectedVersion, (ulong)watch.ElapsedMilliseconds, true, submittedMs, firstDeltaMs) : null,
-                    backend is ChatGptDirectBackend ? new("chatgpt-direct", snapshot.DirectConnection?.ModelId, submittedMs, firstDeltaMs) : null);
+                        ? new(
+                            snapshot.ExecutionKind,
+                            connection.ModelId,
+                            connection.ExpectedVersion,
+                            (ulong)watch.ElapsedMilliseconds,
+                            true,
+                            submittedMs,
+                            firstDeltaMs,
+                            FinishReason: runDiag?.FinishReason,
+                            EffectiveReasoning: runDiag?.EffectiveReasoning,
+                            UpstreamConfirmed: runDiag?.UpstreamConfirmed,
+                            HasResponseBody: hasBody)
+                        : null,
+                    backend is ChatGptDirectBackend
+                        ? new(
+                            "chatgpt-direct",
+                            snapshot.DirectConnection?.ModelId,
+                            submittedMs,
+                            firstDeltaMs,
+                            FinishReason: runDiag?.FinishReason,
+                            EffectiveReasoning: runDiag?.EffectiveReasoning,
+                            UpstreamConfirmed: runDiag?.UpstreamConfirmed ?? true,
+                            HasResponseBody: hasBody)
+                        : null);
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {

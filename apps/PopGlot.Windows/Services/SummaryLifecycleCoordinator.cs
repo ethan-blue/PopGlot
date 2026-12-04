@@ -21,7 +21,9 @@ internal sealed record SummaryErrorResult(
     SummaryRequestIdentity? Identity,
     string Message,
     bool WasCancelled,
-    bool IsCurrent);
+    bool IsCurrent,
+    string? PartialText = null,
+    bool IsPartial = false);
 
 /// <summary>
 /// Coordinates the asynchronous lifecycle of "extract summary / key points" requests (R09 / R01).
@@ -50,6 +52,37 @@ internal sealed class SummaryLifecycleCoordinator
                 return _activeCts is { IsCancellationRequested: false };
             }
         }
+    }
+
+    internal static string FormatSummaryNotes(TranslationResult result) =>
+        string.Join(
+            "\n",
+            new[] { result.Explanation }
+                .Concat(result.Warnings)
+                .Where(line => !string.IsNullOrWhiteSpace(line))
+                .Select(line => line.Trim()));
+
+    internal static string BuildIncompleteSummaryMessage(TranslationResult result)
+    {
+        var hasText = !string.IsNullOrWhiteSpace(result.TranslatedText);
+        var primaryReason = result.Warnings
+            .FirstOrDefault(w => !string.IsNullOrWhiteSpace(w))
+            ?.Trim();
+        if (!hasText && !result.IsPartial)
+        {
+            return string.IsNullOrWhiteSpace(primaryReason)
+                ? "模型未返回有效要点内容，请重试。"
+                : $"模型未返回有效要点内容（{primaryReason}），请重试。";
+        }
+        if (!hasText && result.IsPartial)
+        {
+            return string.IsNullOrWhiteSpace(primaryReason)
+                ? "要点在输出完整正文前中断，未返回有效内容，请重试。"
+                : $"要点在输出完整正文前中断（{primaryReason}），未返回有效内容，请重试。";
+        }
+        return string.IsNullOrWhiteSpace(primaryReason)
+            ? "要点未完整返回；已生成的片段不会保存为成功结果，请重试。"
+            : $"要点未完整返回（{primaryReason}）；已生成的片段不会保存为成功结果，请重试。";
     }
 
     public bool TryGetRunningSummary(string source, string sourceLanguage, string targetLanguage, out string text, string? explicitProfileId = null)
@@ -223,15 +256,25 @@ internal sealed class SummaryLifecycleCoordinator
             }
             if (response.Result.IsPartial || string.IsNullOrWhiteSpace(response.Result.TranslatedText))
             {
-                throw new InvalidOperationException("要点未完整返回；已生成的片段不会保存为成功结果，请重试。");
+                var partialText = response.Result.TranslatedText ?? string.Empty;
+                if (!string.IsNullOrWhiteSpace(partialText))
+                {
+                    lock (_gate)
+                    {
+                        if (ReferenceEquals(_activeCts, operation) && !operation.IsCancellationRequested)
+                        {
+                            _activeText = partialText;
+                        }
+                    }
+                    if (isHoldingSummary()) onDelta?.Invoke(partialText);
+                }
+                throw new SummaryIncompleteException(
+                    BuildIncompleteSummaryMessage(response.Result),
+                    partialText,
+                    response.Result.IsPartial);
             }
 
-            var note = string.Join(
-                "\n",
-                new[] { response.Result.Explanation }
-                    .Concat(response.Result.Warnings)
-                    .Where(line => !string.IsNullOrWhiteSpace(line))
-                    .Select(line => line.Trim()));
+            var note = FormatSummaryNotes(response.Result);
 
             var currentSource = getCurrentSource().Trim();
             var currentTarget = getCurrentTargetLanguage();
@@ -270,6 +313,21 @@ internal sealed class SummaryLifecycleCoordinator
                 WasCancelled: true,
                 IsCurrent: isCurrent));
         }
+        catch (SummaryIncompleteException ex)
+        {
+            var isCurrent = isHoldingSummary() &&
+                            snapshot.Generation == Volatile.Read(ref _generation) &&
+                            snapshot.Identity.ConfigVersion == ProfileManager.Revision &&
+                            string.Equals(getCurrentSource().Trim(), snapshot.Identity.Source, StringComparison.Ordinal) &&
+                            string.Equals(getCurrentTargetLanguage(), snapshot.Identity.TargetLanguage, StringComparison.OrdinalIgnoreCase);
+            onError(new SummaryErrorResult(
+                Identity: snapshot.Identity,
+                Message: ex.Message,
+                WasCancelled: false,
+                IsCurrent: isCurrent,
+                PartialText: ex.PartialText,
+                IsPartial: ex.IsPartial));
+        }
         catch (Exception ex)
         {
             var isCurrent = isHoldingSummary() &&
@@ -296,5 +354,12 @@ internal sealed class SummaryLifecycleCoordinator
             }
             operation.Dispose();
         }
+    }
+
+    private sealed class SummaryIncompleteException(string message, string partialText, bool isPartial)
+        : InvalidOperationException(message)
+    {
+        public string PartialText { get; } = partialText;
+        public bool IsPartial { get; } = isPartial;
     }
 }

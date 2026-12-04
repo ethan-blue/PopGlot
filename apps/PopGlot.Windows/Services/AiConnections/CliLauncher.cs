@@ -170,14 +170,30 @@ internal static class CliLauncher
     }
 }
 
-internal sealed record CliModel(string Id, string Name, string? Provider = null, bool IsDefault = false)
+internal sealed record CliModel(
+    string Id,
+    string Name,
+    string? Provider = null,
+    bool IsDefault = false,
+    IReadOnlyList<string>? SupportedEfforts = null,
+    string? DefaultEffort = null,
+    bool? SupportsThinking = null)
 {
     public string DisplayName => Provider is null ? Name : $"{Provider} / {Name}";
     public override string ToString() => DisplayName;
 }
 
+internal sealed record CliBackendRunDiagnostics(
+    string? FinishReason,
+    string? EffectiveReasoning,
+    bool UpstreamConfirmed,
+    bool HasResponseBody,
+    ulong? ResponseHeadersMs = null,
+    ulong? FirstWireEventMs = null);
+
 internal interface ICliBackend : IDisposable
 {
+    CliBackendRunDiagnostics? LastRunDiagnostics => null;
     Task<CliAccountStatus> CheckAccountAsync(CancellationToken ct);
     Task<IReadOnlyList<CliModel>> ListModelsAsync(CancellationToken ct);
     Task RunAsync(string instructions, string payload, Action<string> delta, CancellationToken ct, Action? promptSubmitted = null);

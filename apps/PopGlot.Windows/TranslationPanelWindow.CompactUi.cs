@@ -1,6 +1,5 @@
 using System.Windows;
 using System.Windows.Media;
-using PopGlot.Windows.Sections;
 using PopGlot.Windows.Services;
 using PopGlot.Windows.Services.AiConnections;
 
@@ -126,6 +125,8 @@ public partial class TranslationPanelWindow
             "grok" => "M5 19 19 5h-3.2L5 15.8zm3.8 0L19 8.8V19h-2.5v-4.2L12.3 19z",
             "route:caiyun" or "caiyun" => "M7.5 18.5h9.2a4.3 4.3 0 0 0 .6-8.5A6 6 0 0 0 6 11.2 3.8 3.8 0 0 0 7.5 18.5z",
             "route:google" or "google" => "M12.2 10.6h8.4c.2.7.3 1.5.3 2.3 0 4.9-3.4 8.1-8.7 8.1A9 9 0 1 1 12.2 3c2.5 0 4.6.9 6.2 2.4L15.9 7.8c-1-.9-2.2-1.4-3.7-1.4a5.6 5.6 0 1 0 0 11.2c2.9 0 4.7-1.4 5.2-3.7h-5.2z",
+            "route:tencent" or "tencent" => "M5 5h14v3.2h-5.3v11.3h-3.4V8.2H5z",
+            "route:volcengine" or "volcengine" => "M3.5 19 9.8 7.5 13 13.2 15.2 9.5 20.5 19zm8.5-15.5 1.5 3h-3z",
             _ => null,
         };
         if (pathData is null)

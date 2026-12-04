@@ -7,7 +7,6 @@ using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Shapes;
 using System.Windows.Threading;
-using PopGlot.Windows.Sections;
 using PopGlot.Windows.Services;
 using PopGlot.Windows.Services.AiConnections;
 using ContextMenu = System.Windows.Controls.ContextMenu;
@@ -465,7 +464,7 @@ public partial class TranslationPanelWindow
     private ComparisonTabState CreateComparisonCardState(ComparisonRouteSnapshot route, long initialAttemptId, bool isLast = false)
     {
         var brandKey = ResolveBrandKeyForComparisonRoute(route);
-        var visual = ServicesSection.ResolveBrandVisual(brandKey);
+        var visual = BrandVisualCatalog.Resolve(brandKey);
         var canSummarize = CanTabSummarize(route);
 
         var cardBorder = new Border
@@ -1489,6 +1488,7 @@ public partial class TranslationPanelWindow
             TranslationErrorKind.ParseError => "响应异常",
             TranslationErrorKind.OcrFailed => "识别未出文字",
             TranslationErrorKind.SameLanguagePair => "语言相同",
+            TranslationErrorKind.InputTooLong => "内容超出线路限制",
             _ => tab.Stage == ComparisonSlotStage.Blocked ? "当前不可用" : "请求失败",
         };
     }
@@ -1518,7 +1518,7 @@ public partial class TranslationPanelWindow
         foreach (var tab in _comparisonTabs)
         {
             var brandKey = ResolveBrandKeyForComparisonRoute(tab.Route);
-            var visual = ServicesSection.ResolveBrandVisual(brandKey);
+            var visual = BrandVisualCatalog.Resolve(brandKey);
             tab.BrandBadge.SetResourceReference(Border.BackgroundProperty, "CpSubtleBrush");
             tab.BrandIcon.Data = ResolveCompactBrandGeometry(brandKey, visual.Icon);
             tab.BrandIcon.SetResourceReference(Shape.FillProperty, "CpFgMutedBrush");
@@ -1536,7 +1536,7 @@ public partial class TranslationPanelWindow
     private static BrandVisual ResolveComparisonBrandVisual(ComparisonRouteSnapshot route)
     {
         var key = ResolveBrandKeyForComparisonRoute(route);
-        return ServicesSection.ResolveBrandVisual(key);
+        return BrandVisualCatalog.Resolve(key);
     }
 
     internal static BrandVisual ResolveCurrentSingleBrandVisual()
@@ -1547,18 +1547,18 @@ public partial class TranslationPanelWindow
             var shell = ShellSettingsStore.Load();
             if (!config.PreferFreeEngine && config.TryGetActiveProfile() is { } activeProfile)
             {
-                return ServicesSection.ResolveBrandVisual(ResolveBrandKeyForProfile(activeProfile));
+                return BrandVisualCatalog.Resolve(ResolveBrandKeyForProfile(activeProfile));
             }
             if (shell.FreeEngineProvider == FreeEngineProvider.Custom)
             {
                 var custom = CustomTranslationApi.LoadActive(shell.ActiveCustomTranslationApiId);
-                return ServicesSection.ResolveBrandVisual(ResolveBrandKeyForCustomApi(custom.Name, custom.Endpoint));
+                return BrandVisualCatalog.Resolve(ResolveBrandKeyForCustomApi(custom.Name, custom.Endpoint));
             }
-            return ServicesSection.ResolveBrandVisual(ResolveBrandKeyForFreeProvider(shell.FreeEngineProvider));
+            return BrandVisualCatalog.Resolve(ResolveBrandKeyForFreeProvider(shell.FreeEngineProvider));
         }
         catch
         {
-            return ServicesSection.ResolveBrandVisual("custom");
+            return BrandVisualCatalog.Resolve("custom");
         }
     }
 
@@ -1568,6 +1568,8 @@ public partial class TranslationPanelWindow
         FreeEngineProvider.Youdao => "route:youdao",
         FreeEngineProvider.MyMemory => "route:mymemory",
         FreeEngineProvider.Yandex => "route:yandex",
+        FreeEngineProvider.Tencent => "route:tencent",
+        FreeEngineProvider.Volcengine => "route:volcengine",
         FreeEngineProvider.Auto => "route:auto",
         _ => "route:google",
     };
@@ -2564,6 +2566,10 @@ public partial class TranslationPanelWindow
                 {
                     tab.SummaryStreamText = partial;
                 }
+                else if (!string.IsNullOrWhiteSpace(error.PartialText))
+                {
+                    tab.SummaryStreamText = error.PartialText;
+                }
                 tab.IsSummaryComplete = false;
                 if (!tab.IsSummaryExpanded)
                 {
@@ -2800,10 +2806,12 @@ public partial class TranslationPanelWindow
         FreeEngineProvider[] fallbackOrder =
         [
             FreeEngineProvider.Bing,
-            FreeEngineProvider.Youdao,
+
             FreeEngineProvider.Google,
             FreeEngineProvider.MyMemory,
             FreeEngineProvider.Yandex,
+            FreeEngineProvider.Tencent,
+            FreeEngineProvider.Volcengine,
         ];
         foreach (var provider in fallbackOrder)
         {
@@ -2852,7 +2860,7 @@ public partial class TranslationPanelWindow
 
         var hint = new TextBlock
         {
-            Text = canEnable ? $"{count} 个引擎" : "需 2–4 个引擎",
+            Text = canEnable ? $"{count} 个引擎" : $"需 {ComparisonSettings.MinActiveEngines}–{ComparisonSettings.MaxEngines} 个引擎",
             FontSize = 11,
             Margin = new Thickness(12, 0, 0, 0),
             VerticalAlignment = VerticalAlignment.Center,
@@ -2866,7 +2874,7 @@ public partial class TranslationPanelWindow
             Header = toggleHeader,
             ToolTip = canEnable
                 ? "开启/关闭多引擎同时翻译与纵向卡片对比（下次划词、截图或翻译生效）"
-                : "需在「设置 → 服务 → 多引擎对比」选择 2–4 个引擎后开启",
+                : $"需在「设置 → 服务 → 多引擎对比」选择 {ComparisonSettings.MinActiveEngines}–{ComparisonSettings.MaxEngines} 个引擎后开启",
         };
         AutomationProperties.SetName(toggleItem, "多引擎对比开关");
         toggleItem.Click += (_, _) => ToggleComparisonModeFromMenu();
@@ -2911,16 +2919,19 @@ public partial class TranslationPanelWindow
             });
             CancelOperation();
             CancelComparisonWork(collapseTabs: true);
-            RefreshRouteSelection();
+            RefreshStyleSelector();
             RefreshSummaryCapability();
             StatusText.Text = "已关闭多引擎对比";
+            PostWebUiToast(StatusText.Text);
+            PushWebUiSnapshot();
             return;
         }
 
         var count = current.Engines?.Count ?? 0;
         if (count < ComparisonSettings.MinActiveEngines)
         {
-            StatusText.Text = "请先在设置中选择 2–4 个对比引擎";
+            StatusText.Text = $"请先在设置中选择 {ComparisonSettings.MinActiveEngines}–{ComparisonSettings.MaxEngines} 个对比引擎";
+            PostWebUiToast(StatusText.Text);
             _openSettings?.Invoke("Comparison");
             return;
         }
@@ -2930,7 +2941,10 @@ public partial class TranslationPanelWindow
         {
             TranslationComparison = (current with { Enabled = true }).Normalize(),
         });
-        RefreshRouteSelection();
+        RefreshStyleSelector();
+        RefreshSummaryCapability();
         StatusText.Text = $"已开启多引擎对比（{count} 个引擎，下次翻译生效）";
+        PostWebUiToast(StatusText.Text);
+        PushWebUiSnapshot();
     }
 }

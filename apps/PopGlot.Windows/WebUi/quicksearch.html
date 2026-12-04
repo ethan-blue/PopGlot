@@ -12,7 +12,7 @@
 <div class="win win-qs" id="qsRoot">
   <!-- Clean 44px QuickSearch Bar -->
   <div class="qs-bar" id="qsBar">
-    <button class="b-badge" id="qsEngineBtn" type="button" title="点击切换查词引擎" aria-label="切换查词引擎"></button>
+    <button class="b-badge" id="qsEngineBtn" type="button" title="点击切换查词引擎" aria-label="切换查词引擎" aria-haspopup="menu" aria-expanded="false"></button>
     <textarea class="qs-input qs-input-textarea" id="qsInput" rows="1" placeholder="输入词句，回车查询…" aria-label="查词输入框"></textarea>
     <button class="icon-btn icon-btn-sm" id="qsClearBtn" type="button" title="清空 (Ctrl+K)" aria-label="清空输入" hidden></button>
     <button class="fp-lang-part" id="qsLangDirBtn" type="button" title="交换语言方向 (Ctrl+L)">自动 → 简中</button>
@@ -30,11 +30,11 @@
   <div class="qs-expanded-bar" id="qsExpandedBar" hidden>
     <div class="row">
       <div class="fp-lang-pill" role="group" aria-label="语言方向">
-        <button class="fp-lang-part" id="qsExpSrcLangBtn" type="button" title="源语言">自动</button>
+        <button class="fp-lang-part" id="qsExpSrcLangBtn" type="button" title="源语言" aria-haspopup="menu" aria-expanded="false">自动</button>
         <button class="fp-lang-swap" id="qsExpSwapBtn" type="button" title="交换语言 (Ctrl+L)" aria-label="交换语言">⇄</button>
-        <button class="fp-lang-part" id="qsExpTgtLangBtn" type="button" title="目标语言">简中</button>
+        <button class="fp-lang-part" id="qsExpTgtLangBtn" type="button" title="目标语言" aria-haspopup="menu" aria-expanded="false">简中</button>
       </div>
-      <button class="icon-btn icon-btn-sm" id="qsStyleBtn" type="button" title="切换译文风格" aria-label="译文风格"></button>
+      <button class="icon-btn icon-btn-sm" id="qsStyleBtn" type="button" title="切换译文风格" aria-label="译文风格" aria-haspopup="menu" aria-expanded="false"></button>
     </div>
     <div class="row" style="gap:2px">
       <button class="icon-btn icon-btn-sm" id="qsCopySourceBtn" type="button" title="复制原文" aria-label="复制原文"></button>

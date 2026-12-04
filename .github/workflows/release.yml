@@ -111,12 +111,17 @@ jobs:
             throw "dotnet publish failed (exit code $LASTEXITCODE)."
           }
 
-      # Verify CopyRustCoreToPublish delivered popglot_ffi.dll into the fresh publish folder.
+      # Verify CopyRustCoreToPublish delivered the exact Release popglot_ffi.dll before signing alters PE hashes.
       - name: Verify Rust core in publish output
         shell: pwsh
         run: |
           if (-not (Test-Path 'dist\release\popglot_ffi.dll')) {
             throw 'popglot_ffi.dll is missing from the publish output.'
+          }
+          $pubHash = (Get-FileHash 'dist\release\popglot_ffi.dll' -Algorithm SHA256).Hash.ToLowerInvariant()
+          $relHash = (Get-FileHash 'target\release\popglot_ffi.dll' -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($pubHash -ne $relHash) {
+            throw "Published popglot_ffi.dll ($pubHash) differs from target\\release\\popglot_ffi.dll ($relHash) prior to signing."
           }
 
       - name: Sign published binaries (optional)

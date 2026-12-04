@@ -136,15 +136,17 @@ internal static class WebShellPerfAndPacingTests
             workbench.Show();
             var core = await RequireWebShellAsync(workbench);
             True(!core.Settings.AreBrowserAcceleratorKeysEnabled,
-                "browser accelerators must yield Ctrl+1 and Ctrl+2 to the workbench");
+                "browser accelerators must yield the digit shortcuts to the workbench");
+            // Surface shortcuts are the bare digit keys shown on the rail (1 翻译, 4 词库, 5 引擎);
+            // the handler ignores modified keys on purpose, so Ctrl+2 is not a shortcut.
             await core.CallDevToolsProtocolMethodAsync("Input.dispatchKeyEvent",
-                """{"type":"rawKeyDown","modifiers":2,"key":"2","code":"Digit2","windowsVirtualKeyCode":50}""");
+                """{"type":"rawKeyDown","modifiers":0,"key":"4","code":"Digit4","windowsVirtualKeyCode":52}""");
             await RequireDomAsync(core, """!!document.querySelector('#pane-library.active')""",
-                "Ctrl+2 must open the library from the workbench");
+                "4 must open the library from the workbench");
             await core.CallDevToolsProtocolMethodAsync("Input.dispatchKeyEvent",
-                """{"type":"rawKeyDown","modifiers":2,"key":"1","code":"Digit1","windowsVirtualKeyCode":49}""");
+                """{"type":"rawKeyDown","modifiers":0,"key":"1","code":"Digit1","windowsVirtualKeyCode":49}""");
             await RequireDomAsync(core, """!!document.querySelector('#pane-workbench.active')""",
-                "Ctrl+1 must return to the workbench");
+                "1 must return to the workbench");
             workbench.ShowSurface("settings", "privacy");
             await RequireDomAsync(core,
                 """!!document.querySelector('#pane-settings.active [data-set-tab="privacy"].active')""",
@@ -582,7 +584,8 @@ internal static class WebShellPerfAndPacingTests
             {
                 expectedBuilder.Append(chunk);
             }
-            var expectedFullText = expectedBuilder.ToString();
+            // Inline code is rendered as a code element, without its Markdown delimiters.
+            var expectedFullText = expectedBuilder.ToString().Replace("`foo_bar`", "foo_bar");
 
             var executor = new PacingBenchExecutor
             {

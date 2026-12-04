@@ -6,7 +6,6 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using PopGlot.Windows;
-using PopGlot.Windows.Sections;
 using PopGlot.Windows.Services;
 using Drawing = System.Drawing;
 using DrawingImaging = System.Drawing.Imaging;

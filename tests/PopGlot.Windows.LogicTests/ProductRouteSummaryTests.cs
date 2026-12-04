@@ -3,72 +3,16 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
-using PopGlot.Windows.Sections;
 using PopGlot.Windows.Services;
 
 namespace PopGlot.Windows.LogicTests;
 
 internal static partial class Program
 {
-    private static async Task ProductSummaryStreamsAndReusesVisibleTask()
-    {
-        EnsureApplication();
-        var executor = new ControlledSummaryExecutor();
-        var section = new TranslateSection();
-        var directory = Path.Combine(Path.GetTempPath(), "popglot-summary-ui-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(directory);
-        section.Initialize(new TranslationCoordinator(executor: executor), vocabulary: null);
-        section.FocusTranslate("original source", "zh-CN", "en", "保留的译文", TranslationSessionState.Completed);
-        var window = new Window
-        {
-            Content = section, Width = 720, Height = 620,
-            ShowInTaskbar = false, ShowActivated = false, Left = -12000, Top = -12000,
-        };
-        try
-        {
-            window.Show();
-            FlushDispatcher(2);
-            var request = section.TriggerSummaryAsync();
-            executor.Buffer!.TryAppend("第一段要点");
-            SpinUntil(() => section.SummaryStreamText == "第一段要点", "first summary body must paint before terminal");
-            True(!request.IsCompleted, "a visible body cannot depend on terminal completion");
-            Equal("第一段要点", section.StreamResultBox.Text);
-            True(section.StreamResultBox.IsVisible && !section.ResultBox.IsVisible,
-                "stream and previous final cannot occupy the same visible result layer");
-            True(!section.StarButton.IsEnabled && !((Button)section.FindName("TranslateResultSpeakButton")).IsEnabled,
-                "pending summary must not save or speak the backing translation");
-            SaveProductSurface(window, "workbench-summary-stream");
-            section.ShowTranslationReading();
-            Equal("保留的译文", section.ResultBox.Text);
-            await section.TriggerSummaryAsync();
-            Equal(1, executor.RequestCount, "returning to the active summary must not submit a second inference");
-            Equal("第一段要点", section.StreamResultBox.Text);
-            executor.Buffer.TryAppend("，但响应未完整结束");
-            executor.Complete("第一段要点，但响应未完整结束", partial: true);
-            await request;
-            True(section.IsHoldingSummary && !section.IsSummaryComplete,
-                "an unfinished response remains a partial reading, not a successful summary");
-            Equal("第一段要点，但响应未完整结束", section.SummaryStreamText);
-            True(((Button)section.FindName("TranslateResultCopyButton")).IsEnabled,
-                "received partial content remains manually copyable");
-            True(!((Button)section.FindName("TranslateResultSpeakButton")).IsEnabled && !section.StarButton.IsEnabled,
-                "partial summary must not open speech or vocabulary side effects");
-            section.ShowTranslationReading();
-            Equal("保留的译文", section.ResultBox.Text);
-            True(section.StarButton.IsEnabled, "returning to completed translation restores its own action gate");
-        }
-        finally
-        {
-            section.CancelSummary();
-            window.Close();
-            Directory.Delete(directory, true);
-        }
-    }
-
     private static void ProductQuickRouteSwitchRetranslatesAndPreservesVision()
     {
         EnsureApplication();
-        var (_, directory) = NewIsolatedTranslateSection();
+        var directory = NewIsolatedTestDirectory();
         var originalSettings = CoreBridge.GetSettings();
         var shell = ShellSettingsStore.Load();
         using var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
@@ -202,38 +146,6 @@ internal static partial class Program
             CoreBridge.SaveSettings(originalSettings);
             try { Directory.Delete(directory, true); } catch (IOException) { }
         }
-    }
-
-    private static async Task ProductSummaryRouteChangeRetiresBusyState()
-    {
-        EnsureApplication();
-        var executor = new ControlledSummaryExecutor();
-        var section = new TranslateSection();
-        section.Initialize(new TranslationCoordinator(executor: executor), vocabulary: null);
-        var window = new Window { Content = section, Width = 720, Height = 620,
-            ShowActivated = false, ShowInTaskbar = false, Left = -12000, Top = -12000 };
-        try
-        {
-            window.Show();
-            section.FocusTranslate("source", "zh-CN", "en", "原译文", TranslationSessionState.Completed);
-            var request = section.TriggerSummaryAsync();
-            var body = string.Join("\n", Enumerable.Repeat("这是已收到的要点。`long_identifier_0123456789` 必须保持原样。", 40));
-            executor.Buffer!.TryAppend(body);
-            SpinUntil(() => section.SummaryStreamText == body, "the summary must show real body before changing route");
-            SaveProductSurface(window, "workbench-summary-long");
-            ProfileManager.BumpRevision();
-            await request.WaitAsync(TimeSpan.FromSeconds(2));
-            True(!section.IsSummaryComplete && section.IsHoldingSummary);
-            Equal(Visibility.Collapsed, ((FrameworkElement)section.FindName("TranslateProgress")).Visibility,
-                "a superseded route cannot leave an ownerless progress indicator");
-            Equal(Visibility.Collapsed, ((FrameworkElement)section.FindName("TranslateStreamIndicator")).Visibility);
-            True(((Button)section.FindName("TranslateResultCopyButton")).IsEnabled);
-            True(!((Button)section.FindName("TranslateResultSpeakButton")).IsEnabled && !section.StarButton.IsEnabled);
-            executor.Complete("obsolete terminal");
-            section.ShowTranslationReading();
-            Equal("原译文", section.ResultBox.Text);
-        }
-        finally { section.CancelSummary(); window.Close(); }
     }
 
     private static void SaveProductSurface(FrameworkElement surface, string name)

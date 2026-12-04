@@ -6,7 +6,6 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using PopGlot.Windows;
-using PopGlot.Windows.Sections;
 using PopGlot.Windows.Services;
 using Drawing = System.Drawing;
 using DrawingImaging = System.Drawing.Imaging;
@@ -367,45 +366,6 @@ internal static class ShortcutCaptureAndOnboardingTests
         // 3. Exhausted candidates gracefully return null.
         True(HotkeyService.FindFirstFreeAlternative(HotkeyAction.TranslateSelection, occupiedDraft, probeAvailable: _ => false) is null,
             "when all candidate shortcuts are occupied, FindFirstFreeAlternative must return null");
-
-        // 4. ShortcutsSection inline diagnostic bar & one-click fix button integration.
-        var section = new ShortcutsSection();
-        section.SelectionHotkey.BindingValue = occupiedDraft.SelectionHotkey;
-        section.ScreenshotHotkey.BindingValue = occupiedDraft.ScreenshotHotkey;
-        section.QuickSearchHotkey.BindingValue = occupiedDraft.QuickSearchHotkey;
-        section.CloseHotkey.BindingValue = occupiedDraft.CloseHotkey;
-        section.ShowWindowHotkey.BindingValue = occupiedDraft.ShowWindowHotkey;
-
-        section.RefreshDiagnostics(
-            occupiedDraft,
-            ownedByApp: Array.Empty<HotkeyBinding>(),
-            probeSystem: true,
-            showCleanFeedback: false,
-            probeAvailable: b => !string.Equals(b.DisplayName, occupiedDraft.SelectionHotkey.DisplayName, StringComparison.OrdinalIgnoreCase));
-
-        var diagBar = Field<Border>(section, "ShortcutDiagnosticBar");
-        var fixBtn = Field<Button>(section, "ShortcutFixButton");
-        Equal(Visibility.Visible, diagBar.Visibility, "diagnostic bar must appear when a conflict exists");
-        Equal(Visibility.Visible, fixBtn.Visibility, "one-click fix button must appear when an alternative exists");
-
-        var editedRaised = false;
-        section.ShortcutEdited += (_, _) => editedRaised = true;
-        fixBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-
-        True(editedRaised, "clicking one-click fix must raise ShortcutEdited");
-        True(!string.Equals(section.SelectionHotkey.BindingValue.DisplayName, occupiedDraft.SelectionHotkey.DisplayName, StringComparison.OrdinalIgnoreCase),
-            "clicking one-click fix must replace the conflicting SelectionHotkey with the free alternative");
-
-        // Clean probe shows reassuring clean feedback.
-        var fixedDraft = occupiedDraft with { SelectionHotkey = section.SelectionHotkey.BindingValue };
-        section.RefreshDiagnostics(
-            fixedDraft,
-            ownedByApp: Array.Empty<HotkeyBinding>(),
-            probeSystem: true,
-            showCleanFeedback: true,
-            probeAvailable: _ => true);
-        Equal(Visibility.Visible, diagBar.Visibility, "manual probe with zero issues should display clean feedback");
-        Equal(Visibility.Collapsed, fixBtn.Visibility, "clean state must hide one-click fix button");
     }
 
     public static void FirstRunWindowPreservesExistingSettingsOnReopen()
@@ -547,18 +507,6 @@ internal static class ShortcutCaptureAndOnboardingTests
         Equal("InterfaceStyle", ifaceIssues[0].SlotKey, "edited interface slot should be prioritized");
         True(ifaceIssues[0].SuggestedBinding is not null,
             "interface duplicate must suggest an available interface combination");
-
-        // 4. Hidden MoreShortcutsExpander auto-expands when an issue belongs to a collapsed slot.
-        var section = new ShortcutsSection();
-        var expander = Field<Expander>(section, "MoreShortcutsExpander");
-        Equal(false, expander.IsExpanded, "MoreShortcutsExpander starts collapsed by default");
-        var hiddenConflict = ShellSettings.Default with
-        {
-            ShowWindowHotkey = ShellSettings.Default.SelectionHotkey,
-        };
-        section.RefreshDiagnostics(hiddenConflict, probeSystem: false);
-        Equal(true, expander.IsExpanded,
-            "RefreshDiagnostics must auto-expand MoreShortcutsExpander when a hidden slot has a conflict");
     }
 
 
@@ -603,74 +551,8 @@ internal static class ShortcutCaptureAndOnboardingTests
             "Alt+A should only appear after all Alt-free screenshot candidates are exhausted");
     }
 
-    public static void ShortcutsSectionClearButtonsPreserveAlignmentAndScreenshotHelpTip()
+    public static void CaptureOverlayFrozenImageSnapsToDevicePixels()
     {
-        var section = new ShortcutsSection();
-        section.SelectionHotkey.BindingValue = HotkeyBinding.SelectionDefault;
-        section.ScreenshotHotkey.BindingValue = HotkeyBinding.ScreenshotDefault;
-        section.FixedRegionHotkey.BindingValue = HotkeyBinding.FixedRegionDefault;
-        section.QuickSearchHotkey.BindingValue = HotkeyBinding.QuickSearchDefault;
-
-        // Unbind Selection only; its clear button must become Hidden (preserving the 32px slot)
-        // rather than Collapsed (which shifts the recorder right).
-        section.SelectionHotkey.Unbind();
-        section.RefreshDiagnostics(ShellSettings.Default with
-        {
-            SelectionHotkey = HotkeyBinding.UnsetBinding,
-        }, probeSystem: false);
-
-        var clearSelection = Field<Button>(section, "ClearSelectionButton");
-        var clearScreenshot = Field<Button>(section, "ClearScreenshotButton");
-        var clearFixedRegion = Field<Button>(section, "ClearFixedRegionButton");
-        var clearQuickSearch = Field<Button>(section, "ClearQuickSearchButton");
-        Equal(Visibility.Hidden, clearSelection.Visibility,
-            "unset primary shortcut row must keep Hidden clear button so column alignment does not shift");
-        Equal(false, clearSelection.IsHitTestVisible, "hidden clear button must not intercept clicks");
-        Equal(Visibility.Visible, clearScreenshot.Visibility, "set Screenshot row must show clear button");
-        Equal(Visibility.Visible, clearFixedRegion.Visibility, "set FixedRegion row must show clear button");
-        Equal(Visibility.Visible, clearQuickSearch.Visibility, "set QuickSearch row must show clear button");
-
-        section.Measure(new Size(520, 600));
-        section.Arrange(new Rect(0, 0, 520, 600));
-        section.UpdateLayout();
-
-        var selX = section.SelectionHotkey.TranslatePoint(new Point(0, 0), section).X;
-        var shotX = section.ScreenshotHotkey.TranslatePoint(new Point(0, 0), section).X;
-        var fixX = section.FixedRegionHotkey.TranslatePoint(new Point(0, 0), section).X;
-        var qsX = section.QuickSearchHotkey.TranslatePoint(new Point(0, 0), section).X;
-        True(Math.Abs(selX - shotX) < 0.5 && Math.Abs(shotX - fixX) < 0.5 && Math.Abs(fixX - qsX) < 0.5,
-            $"all four primary HotkeyRecorders must stay vertically aligned (sel={selX}, shot={shotX}, fix={fixX}, qs={qsX})");
-
-        var shotTip = section.ScreenshotHotkey.ToolTip?.ToString() ?? string.Empty;
-        True(shotTip.Contains("F1", StringComparison.Ordinal) &&
-             shotTip.Contains("PrintScreen", StringComparison.Ordinal) &&
-             shotTip.Contains("Alt", StringComparison.Ordinal),
-            "ScreenshotHotkeyRecorder must preserve hover-capture Alt-free guidance across RefreshDiagnostics");
-
-        // Ensure the ContentTemplate TextBlock does not shadow HotkeyRecorder.ToolTip
-        // (which holds conflict details and screenshot hover-capture guidance).
-        static T? FindVisualDescendant<T>(DependencyObject root) where T : DependencyObject
-        {
-            var count = VisualTreeHelper.GetChildrenCount(root);
-            for (var i = 0; i < count; i++)
-            {
-                var child = VisualTreeHelper.GetChild(root, i);
-                if (child is T match)
-                {
-                    return match;
-                }
-                var nested = FindVisualDescendant<T>(child);
-                if (nested is not null)
-                {
-                    return nested;
-                }
-            }
-            return null;
-        }
-        var innerText = FindVisualDescendant<TextBlock>(section.ScreenshotHotkey);
-        True(innerText is not null && innerText.ToolTip is null,
-            "ShortcutRecorder ContentTemplate TextBlock must not set its own ToolTip and shadow HotkeyRecorder.ToolTip");
-
         var overlay = new CaptureOverlayWindow(null);
         try
         {

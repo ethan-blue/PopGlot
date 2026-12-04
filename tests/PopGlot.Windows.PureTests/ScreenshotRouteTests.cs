@@ -155,22 +155,3 @@ internal static partial class Program
         True(blockedSuggestion.Contains("允许截图上传", StringComparison.Ordinal), blockedSuggestion);
     }
 }
-
-/// <summary>
-/// Library list summaries are computed once per row: the virtualized list binds
-/// each twice (text + tooltip) and the markdown-to-plain projection runs regexes.
-/// </summary>
-internal static partial class Program
-{
-    private static void LibraryRowSummariesAreComputedOnce()
-    {
-        var row = new PopGlot.Windows.Sections.LibraryRow(
-            Guid.NewGuid(), "Title\nwith newline", "**bold** detail\n- item", "11-25 08:00", "2026-11-25 08:00", "划词",
-            "英语 → 简体中文", "Title\nwith newline", "**bold** detail", "Explanation text", [], null, null);
-        True(ReferenceEquals(row.TitleOneLine, row.TitleOneLine), "TitleOneLine must be cached (same string instance on repeat access)");
-        True(ReferenceEquals(row.DetailOneLine, row.DetailOneLine), "DetailOneLine must be cached (same string instance on repeat access)");
-        Equal("Title with newline", row.TitleOneLine);
-        True(!row.DetailOneLine.Contains("**", StringComparison.Ordinal) && row.DetailOneLine.Contains("bold detail", StringComparison.Ordinal),
-            "the one-line summary strips markdown and flattens lines: " + row.DetailOneLine);
-    }
-}

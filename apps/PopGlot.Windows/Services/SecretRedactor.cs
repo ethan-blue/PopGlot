@@ -108,7 +108,13 @@ internal static partial class SecretRedactor
 
             working = BearerRegex().Replace(working, "Bearer " + Mask);
             working = ProviderTokenRegex().Replace(working, Mask);
-            working = KeyValueRegex().Replace(working, "$1" + Mask);
+            working = KeyValueRegex().Replace(working, static m =>
+            {
+                var prefix = m.Groups[1].Value;
+                if (m.Groups["dq"].Success) return prefix + "\"" + Mask + "\"";
+                if (m.Groups["sq"].Success) return prefix + "'" + Mask + "'";
+                return prefix + Mask;
+            });
             working = UrlCredentialRegex().Replace(working, "$1" + Mask + "@$2");
             working = QuerySecretRegex().Replace(working, "$1=" + Mask);
         }
@@ -128,7 +134,7 @@ internal static partial class SecretRedactor
     private static partial Regex BearerRegex();
 
     // api_key: "..." / "token": "..." / password=... / Authorization: ...
-    [GeneratedRegex(@"([\""']?(?:api[-_]?key|apikey|access[-_]?token|refresh[-_]?token|token|secret|password|authorization)[\""']?\s*[:=]\s*)([\""']?[^\s,;}\]]{6,}[\""']?)",
+    [GeneratedRegex(@"([\""']?(?:api[-_]?key|apikey|access[-_]?token|refresh[-_]?token|id[-_]?token|auth[-_]?token|session[-_]?token|client[-_]?secret|private[-_]?key|token|secret|password|passwd|authorization)[\""']?\s*[:=]\s*)(?:""(?<dq>[^""\r\n]{6,})""|'(?<sq>[^'\r\n]{6,})'|[^\s,;}\]""']{6,})",
         RegexOptions.IgnoreCase)]
     private static partial Regex KeyValueRegex();
 

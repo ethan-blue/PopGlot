@@ -7,7 +7,6 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
-using PopGlot.Windows.Sections;
 using PopGlot.Windows.Services;
 
 namespace PopGlot.Windows;
@@ -89,6 +88,7 @@ public partial class TranslationPanelWindow : Window
     private bool _isLocalOcrSession;
     private bool _ocrEnglishTipDismissed;
     private string _translation = string.Empty;
+    private readonly StringBuilder _streamBuilder = new();
     private string? _translationSource;
     private readonly ReadingModeState _reading = new();
     private readonly TranslationRoundTripCache _roundTripCache = new();
@@ -1071,6 +1071,10 @@ public partial class TranslationPanelWindow : Window
                 {
                     _summaryStreamText = partial;
                 }
+                else if (!string.IsNullOrWhiteSpace(error.PartialText))
+                {
+                    _summaryStreamText = error.PartialText;
+                }
                 _summaryComplete = false;
                 if (_holdingSummary) FinishPanelSummaryError(error.Message, error.WasCancelled);
             },
@@ -1399,6 +1403,7 @@ public partial class TranslationPanelWindow : Window
         if (update.Kind == TranslationStreamUpdateKind.Reset)
         {
             _lastStreamRenderTicks = 0;
+            _streamBuilder.Clear();
             _translation = string.Empty;
             _webUiEditedTranslations.Remove(0);
             _reading.CaptureTranslation(_translation, _translationNote);
@@ -1414,8 +1419,16 @@ public partial class TranslationPanelWindow : Window
 
         if (update.Kind == TranslationStreamUpdateKind.Delta)
         {
-            _translation = update.AccumulatedText ?? string.Empty;
-            _reading.CaptureTranslation(_translation, _translationNote);
+            if (!update.HasMaterializedAccumulatedText &&
+                update.DeltaStartOffset == _streamBuilder.Length)
+            {
+                _streamBuilder.Append(update.Delta);
+            }
+            else
+            {
+                _streamBuilder.Clear();
+                _streamBuilder.Append(update.AccumulatedText ?? string.Empty);
+            }
             var wasShowingSkeleton = ResultSkeleton.Visibility == Visibility.Visible;
             if (wasShowingSkeleton)
             {
@@ -1434,6 +1447,8 @@ public partial class TranslationPanelWindow : Window
                 return;
             }
             _lastStreamRenderTicks = now;
+            _translation = _streamBuilder.ToString();
+            _reading.CaptureTranslation(_translation, _translationNote);
             // P02: the first delta that actually lands in the visible text
             // (past the throttle) is the applied point; the next render
             // callback after it is the render opportunity.
@@ -1894,18 +1909,27 @@ public partial class TranslationPanelWindow : Window
         ExplanationText.SetResourceReference(Control.ForegroundProperty, "CpFgMutedBrush");
         ErrorSettingsButton.Visibility = Visibility.Collapsed;
 
-        try
+        if (IsWebUiActive)
         {
-            MarkdownPresenter.RenderToFlowDocument(TranslationRichBox.Document, session.TranslatedText, Application.Current?.Resources ?? Resources,
-                resultActionsEnabled: session.IsCleanCompletion);
+            TranslationRichBox.Document.Blocks.Clear();
             TranslationRichBox.Visibility = Visibility.Visible;
             TranslationTextBox.Visibility = Visibility.Collapsed;
         }
-        catch
+        else
         {
-            TranslationTextBox.Text = session.TranslatedText;
-            TranslationTextBox.Visibility = Visibility.Visible;
-            TranslationRichBox.Visibility = Visibility.Collapsed;
+            try
+            {
+                MarkdownPresenter.RenderToFlowDocument(TranslationRichBox.Document, session.TranslatedText, Application.Current?.Resources ?? Resources,
+                    resultActionsEnabled: session.IsCleanCompletion);
+                TranslationRichBox.Visibility = Visibility.Visible;
+                TranslationTextBox.Visibility = Visibility.Collapsed;
+            }
+            catch
+            {
+                TranslationTextBox.Text = session.TranslatedText;
+                TranslationTextBox.Visibility = Visibility.Visible;
+                TranslationRichBox.Visibility = Visibility.Collapsed;
+            }
         }
 
         SetResultActionsEnabled(true);
@@ -2617,7 +2641,17 @@ public partial class TranslationPanelWindow : Window
             RefreshRouteSelection();
             RefreshSingleEngineBrandVisual();
             TranslationStyleMenu.ApplyTo(StyleSelectorButton);
+            if (!StyleSelectorButton.IsEnabled &&
+                CompactWebUiHost.HasAnyAiComparisonRoute(GetEffectiveComparisonSettings()))
+            {
+                StyleSelectorButton.IsEnabled = true;
+                StyleSelectorButton.Visibility = Visibility.Visible;
+                var active = TranslationStyleMenu.TryGetActiveTemplate();
+                var styleName = active is not null ? TranslationStyleMenu.ShortLabel(active) : "准确";
+                StyleSelectorButton.ToolTip = $"当前风格：{styleName}\n点击选择风格 ({InterfaceKeys.StyleHotkey.DisplayName})";
+            }
             StyleSelectorLabel.Text = TranslationStyleMenu.ActiveLabel();
+            PushWebUiSnapshot();
         }
         catch (Exception)
         {
@@ -2632,7 +2666,7 @@ public partial class TranslationPanelWindow : Window
             return;
         }
         var key = ResolveCurrentSingleBrandKey();
-        var visual = ServicesSection.ResolveBrandVisual(key);
+        var visual = BrandVisualCatalog.Resolve(key);
         SingleBrandBadge.SetResourceReference(Border.BackgroundProperty, "CpSubtleBrush");
         SingleBrandIcon.Data = ResolveCompactBrandGeometry(key, visual.Icon);
         SingleBrandIcon.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "CpFgMutedBrush");
@@ -2658,6 +2692,7 @@ public partial class TranslationPanelWindow : Window
                 RouteSelectorLabel.Text = $"{routes.Count} 路";
                 RouteSelectorButton.ToolTip = $"多引擎同时翻译：{names}\n点击切换线路或关闭对比 ({InterfaceKeys.ModelHotkey.DisplayName})";
                 RouteSelectorButton.IsEnabled = !_switchingRoute;
+                PushWebUiSnapshot();
                 return;
             }
             if (RouteSelectorIcon is not null && TryFindResource("IconProvider") is Geometry providerGeo)
@@ -2758,6 +2793,7 @@ public partial class TranslationPanelWindow : Window
                 _adHocComparisonSettings = null;
                 CancelComparisonWork(collapseTabs: true);
                 StatusText.Text = "已切换模型";
+                PostWebUiToast("已切换模型");
                 if (_screenshot is { Length: > 0 } screenshot && !_userEditedRecognizedSource)
                 {
                     if (_sourceKind == "取字")
@@ -2783,11 +2819,13 @@ public partial class TranslationPanelWindow : Window
             else
             {
                 StatusText.Text = result.Error;
+                PostWebUiToast(result.Error);
             }
         }
         catch (Exception exception)
         {
             StatusText.Text = $"切换失败：{exception.Message}";
+            PostWebUiToast(StatusText.Text);
         }
         finally
         {
@@ -2855,12 +2893,17 @@ public partial class TranslationPanelWindow : Window
         var applied = await TranslationStyleMenu.ChooseStyleAsync(
             template,
             StyleSelectorLabel,
-            message => StatusText.Text = message,
+            message =>
+            {
+                StatusText.Text = message;
+                PostWebUiToast(message);
+            },
             () => SourceInputBox.Text?.Trim(),
             RetranslateCurrentTextAsync);
+        RefreshStyleSelector();
         if (!applied)
         {
-            RefreshStyleSelector();
+            PushWebUiSnapshot();
         }
     }
 
@@ -3147,7 +3190,7 @@ public partial class TranslationPanelWindow : Window
     // Shared clipboard entry with the other surfaces (quick search, workbench,
     // library): one hardened writer, one place to audit or substitute.
     private static Task<bool> TrySetClipboardAsync(string text)
-        => Helpers.CopyToClipboardAsync(text);
+        => UiHelpers.CopyToClipboardAsync(text);
 
     /// <summary>
     /// Single writer for the footer's right slot: route/timing facts when a
@@ -3296,11 +3339,17 @@ public partial class TranslationPanelWindow : Window
         {
             case InterfaceAction.Model when RouteSelectorButton.IsEnabled:
                 e.Handled = true;
-                RouteSelector_Click(RouteSelectorButton, new RoutedEventArgs());
+                if (!TryOpenWebUiPopover("route"))
+                {
+                    RouteSelector_Click(RouteSelectorButton, new RoutedEventArgs());
+                }
                 return;
             case InterfaceAction.Style when StyleSelectorButton.IsEnabled:
                 e.Handled = true;
-                StyleSelector_Click(StyleSelectorButton, new RoutedEventArgs());
+                if (!TryOpenWebUiPopover("style"))
+                {
+                    StyleSelector_Click(StyleSelectorButton, new RoutedEventArgs());
+                }
                 return;
             case InterfaceAction.Swap when SwapLangButton.IsEnabled:
                 e.Handled = true;

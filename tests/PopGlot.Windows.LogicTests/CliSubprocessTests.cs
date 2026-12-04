@@ -2,7 +2,6 @@ using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
-using PopGlot.Windows.Sections;
 using PopGlot.Windows.Services;
 using PopGlot.Windows.Services.AiConnections;
 
@@ -283,46 +282,6 @@ internal static class CliSubprocessTests
             rejected = true;
         }
         True(rejected, "a freed job handle is rejected, never silently reused");
-    }
-
-    public static void ConnectionPanelStaysHonestWithoutSpawning()
-    {
-        Program.EnsureApplication();
-        var section = new ServicesSection();
-        using var releaseScan = new ManualResetEventSlim();
-        using var enteredScan = new ManualResetEventSlim();
-        var uiThread = Environment.CurrentManagedThreadId;
-        var scanThread = uiThread;
-        section.DiscoverCliTools = (toolId, ct) =>
-        {
-            scanThread = Environment.CurrentManagedThreadId;
-            enteredScan.Set();
-            if (!releaseScan.Wait(TimeSpan.FromSeconds(5))) throw new InvalidOperationException("scan fixture timed out");
-            ct.ThrowIfCancellationRequested();
-            return [];
-        };
-        // Discovery may inspect entries, but must neither block the dispatcher nor launch a tool.
-        True(section.PresetsPanel.Visibility == Visibility.Visible,
-            "the unified sidebar always keeps curated presets accessible");
-        var codexPreset = section.PresetsPanel.Children.OfType<Button>().First(b => Equals(b.Tag, "codex"));
-        codexPreset.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        section.DetectCliToolsButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        True(!section.CliTestButton.IsEnabled && !section.CliSaveUseButton.IsEnabled,
-            "detection does not claim a connection or enable requests");
-        True(enteredScan.Wait(TimeSpan.FromSeconds(5)) && scanThread != uiThread,
-            "discovery runs on a background thread");
-        True(!section.DetectCliToolsButton.IsEnabled && section.CancelCliDetectButton.Visibility == Visibility.Visible,
-            "discovery exposes a cancellable busy state");
-        section.CancelCliDetectButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        True(section.DetectCliToolsButton.IsEnabled && !section.CliTestButton.IsEnabled,
-            "cancelling discovery releases UI without claiming a connection");
-        releaseScan.Set();
-        // Returning to overview restores the active route/engine cleanly.
-        section.ShowOverview();
-        True(section.CliConnectionsPanel.Visibility == Visibility.Collapsed,
-            "returning from the panel restores the active inspector");
-        True(section.AddEngineHeaderButton.Visibility == Visibility.Visible,
-            "the unified add entry is reachable again");
     }
 
     private static long? ReadId(string line)

@@ -2077,6 +2077,7 @@ public partial class QuickSearchWindow : Window
             if (!result.Ok)
             {
                 _state.PostPendingNotice(result.Error, error: true);
+                PostWebUiToast(result.Error);
                 SyncUiWithState();
                 return;
             }
@@ -2084,11 +2085,13 @@ public partial class QuickSearchWindow : Window
             {
                 // The switch owns only the config save. Translation has its
                 // own cancellation/epoch fence and must remain switchable.
+                PostWebUiToast("已切换模型");
                 _ = PerformTranslateAsync();
             }
             else
             {
                 _state.PostPendingNotice("已切换模型");
+                PostWebUiToast("已切换模型");
                 SyncUiWithState();
             }
         }
@@ -2096,7 +2099,9 @@ public partial class QuickSearchWindow : Window
         {
             if (!_isClosed)
             {
-                _state.PostPendingNotice($"切换失败：{exception.Message}", error: true);
+                var msg = $"切换失败：{exception.Message}";
+                _state.PostPendingNotice(msg, error: true);
+                PostWebUiToast(msg);
                 SyncUiWithState();
             }
         }
@@ -2298,12 +2303,17 @@ public partial class QuickSearchWindow : Window
         var applied = await TranslationStyleMenu.ChooseStyleAsync(
             template,
             StyleSelectorLabel,
-            message => FooterStatus.Text = message,
+            message =>
+            {
+                FooterStatus.Text = message;
+                PostWebUiToast(message);
+            },
             () => SearchBox.Text,
             () => !_isClosed && IsVisible ? PerformTranslateAsync() : Task.CompletedTask);
-        if (!applied)
+        RefreshStyleSelector();
+        if (!applied || string.IsNullOrWhiteSpace(SearchBox.Text))
         {
-            RefreshStyleSelector();
+            PushWebUiSnapshot();
         }
     }
 
@@ -2400,7 +2410,7 @@ public partial class QuickSearchWindow : Window
 
             // the whole window while another app holds the clipboard open.
 
-            FooterStatus.Text = await PopGlot.Windows.Sections.Helpers.CopyToClipboardAsync(clean)
+            FooterStatus.Text = await UiHelpers.CopyToClipboardAsync(clean)
 
                 ? "已复制译文到剪贴板"
 
@@ -2416,7 +2426,7 @@ public partial class QuickSearchWindow : Window
         var text = SearchBox.Text;
         if (string.IsNullOrWhiteSpace(text)) return;
         _currentResultAutoTriggered = false;
-        FooterStatus.Text = await PopGlot.Windows.Sections.Helpers.CopyToClipboardAsync(text)
+        FooterStatus.Text = await UiHelpers.CopyToClipboardAsync(text)
             ? "已复制原文到剪贴板"
             : "剪贴板被其他应用占用，未复制";
     }
@@ -2578,11 +2588,17 @@ public partial class QuickSearchWindow : Window
         {
             case InterfaceAction.Model when RouteSelectorButton.IsEnabled:
                 e.Handled = true;
-                RouteSelector_Click(RouteSelectorButton, new RoutedEventArgs());
+                if (!TryOpenWebUiPopover("route"))
+                {
+                    RouteSelector_Click(RouteSelectorButton, new RoutedEventArgs());
+                }
                 break;
             case InterfaceAction.Style when StyleSelectorButton.Visibility == Visibility.Visible && StyleSelectorButton.IsEnabled:
                 e.Handled = true;
-                StyleSelector_Click(StyleSelectorButton, new RoutedEventArgs());
+                if (!TryOpenWebUiPopover("style"))
+                {
+                    StyleSelector_Click(StyleSelectorButton, new RoutedEventArgs());
+                }
                 break;
             case InterfaceAction.Swap when LangBadgeButton.IsEnabled:
                 e.Handled = true;
@@ -3011,7 +3027,8 @@ public partial class QuickSearchWindow : Window
         string? query,
         string? rawText,
         string? phoneticFallback,
-        out NativeDictEntry entry)
+        out NativeDictEntry entry,
+        bool preserveInlineMarkdown = false)
     {
         entry = new NativeDictEntry(null, [], null, []);
         if (string.IsNullOrWhiteSpace(rawText))
@@ -3035,7 +3052,7 @@ public partial class QuickSearchWindow : Window
 
         foreach (var rawLine in lines)
         {
-            var line = CleanMarkdownDecorations(rawLine);
+            var line = CleanMarkdownDecorations(rawLine, preserveInlineMarkdown);
             if (string.IsNullOrWhiteSpace(line))
             {
                 continue;
@@ -3139,7 +3156,7 @@ public partial class QuickSearchWindow : Window
         entry = new NativeDictEntry(phonetic, senses, formsLine, examples);
         return entry.Senses.Count > 0;
 
-        static string CleanMarkdownDecorations(string raw)
+        static string CleanMarkdownDecorations(string raw, bool keepInlineMarkdown)
         {
             var s = raw.Trim();
             while (s.StartsWith('#')) s = s[1..].TrimStart();
@@ -3153,9 +3170,12 @@ public partial class QuickSearchWindow : Window
             {
                 s = s[2..].TrimStart();
             }
-            return s.Replace("**", string.Empty, StringComparison.Ordinal)
-                    .Replace("`", string.Empty, StringComparison.Ordinal)
-                    .Trim();
+            if (!keepInlineMarkdown)
+            {
+                s = s.Replace("**", string.Empty, StringComparison.Ordinal)
+                     .Replace("`", string.Empty, StringComparison.Ordinal);
+            }
+            return s.Trim();
         }
 
         static bool IsSectionHeader(string line, out int sec, out string remainder)

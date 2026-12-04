@@ -58,11 +58,12 @@
   }
 
   let lastReportedHeight = 0;
+  let popoverMinHeight = 0;
   let layoutRafId = 0;
   function reportLayoutHeight() {
     if (!UI.IS_WPF_HOST || currentSnapshot?.mode === 'expanded') return;
     const rect = rootEl.getBoundingClientRect();
-    const h = Math.ceil(rect.height);
+    const h = Math.max(Math.ceil(rect.height), popoverMinHeight);
     if (h > 0 && h !== lastReportedHeight) {
       lastReportedHeight = h;
       UI.postToHost({ type: 'layoutHeight', height: h });
@@ -74,6 +75,107 @@
     layoutRafId = requestAnimationFrame(() => {
       layoutRafId = 0;
       reportLayoutHeight();
+    });
+  }
+
+  const popovers = UI.createPopoverManager({
+    maxSurfaceHeight: () => (currentSnapshot?.mode === 'expanded'
+      ? Math.max(window.innerHeight || 480, 320)
+      : 380),
+    onHeightNeedChange: (needed) => {
+      popoverMinHeight = needed > 0 ? needed : 0;
+      reportLayoutHeight();
+    },
+    onOpenChange: (open) => {
+      UI.postToHost({ type: 'popoverState', open: Boolean(open) });
+    },
+  });
+
+  function openRoutePopover() {
+    if (engineBtn.disabled) return;
+    const routeMenu = currentSnapshot?.routeMenu;
+    if (!routeMenu) {
+      UI.postToHost({ type: 'openRouteMenu', rect: UI.elementRectPayload(engineBtn) });
+      return;
+    }
+    popovers.open({
+      kind: 'route',
+      anchorEl: engineBtn,
+      ariaLabel: '选择查词引擎',
+      minWidth: 214,
+      maxWidth: 286,
+      buildContent: (menuEl, close) => {
+        UI.populateRoutePopover(menuEl, routeMenu, {
+          onSelectRoute: (item) => {
+            close(false);
+            if (!item.active) {
+              UI.postToHost({ type: 'selectRoute', kind: item.kind, id: item.id });
+            }
+            qsInput.focus();
+          },
+          onManageEngines: () => {
+            close(false);
+            UI.postToHost({ type: 'openSettings', page: 'Provider' });
+          },
+        });
+      },
+    });
+  }
+
+  function openStylePopover() {
+    if (currentSnapshot?.mode !== 'expanded' || styleBtn.hidden || styleBtn.disabled) return;
+    const styleMenu = currentSnapshot?.styleMenu;
+    if (!styleMenu) {
+      UI.postToHost({ type: 'openStyleMenu', rect: UI.elementRectPayload(styleBtn) });
+      return;
+    }
+    popovers.open({
+      kind: 'style',
+      anchorEl: styleBtn,
+      ariaLabel: '选择译文风格',
+      minWidth: 168,
+      maxWidth: 248,
+      buildContent: (menuEl, close) => {
+        UI.populateStylePopover(menuEl, styleMenu, {
+          onSelectStyle: (item) => {
+            close(false);
+            if (!item.active) {
+              UI.postToHost({ type: 'selectStyle', templateId: item.id });
+            }
+            qsInput.focus();
+          },
+          onManageStyles: () => {
+            close(false);
+            UI.postToHost({ type: 'openSettings', page: 'Prompt' });
+          },
+        });
+      },
+    });
+  }
+
+  function openLanguagePopover(isSource) {
+    const anchorEl = isSource ? expSrcLangBtn : expTgtLangBtn;
+    const options = isSource ? currentSnapshot?.languageMenu?.sources : currentSnapshot?.languageMenu?.targets;
+    if (!Array.isArray(options) || options.length === 0) {
+      UI.postToHost({ type: isSource ? 'openSourceLangMenu' : 'openTargetLangMenu', rect: UI.elementRectPayload(anchorEl) });
+      return;
+    }
+    const currentTag = isSource ? currentSnapshot?.sourceLang?.tag : currentSnapshot?.targetLang?.tag;
+    popovers.open({
+      kind: isSource ? 'sourceLang' : 'targetLang',
+      anchorEl,
+      ariaLabel: isSource ? '选择源语言' : '选择目标语言',
+      minWidth: 136,
+      maxWidth: 190,
+      buildContent: (menuEl, close) => {
+        UI.populateLanguagePopover(menuEl, options, currentTag, {
+          onSelectLanguage: (opt) => {
+            close(false);
+            UI.postToHost({ type: isSource ? 'setSourceLang' : 'setTargetLang', tag: opt.tag });
+            qsInput.focus();
+          },
+        });
+      },
     });
   }
 
@@ -118,8 +220,14 @@
     expandedBar.hidden = mode !== 'expanded';
     expSrcLangBtn.textContent = snap.sourceLang?.short || '自动';
     expTgtLangBtn.textContent = snap.targetLang?.short || '简中';
-    styleBtn.disabled = !snap.styleEnabled;
-    styleBtn.title = snap.styleTooltip || `译文风格：${snap.styleLabel || '准确'}`;
+    const styleVisible = snap.styleMenu ? Boolean(snap.styleMenu.visible) : Boolean(snap.styleEnabled);
+    const styleEnabled = snap.styleMenu ? Boolean(snap.styleMenu.enabled) : Boolean(snap.styleEnabled);
+    styleBtn.hidden = !styleVisible;
+    styleBtn.disabled = !styleVisible || !styleEnabled;
+    styleBtn.title = snap.styleMenu?.tooltip || snap.styleTooltip || `译文风格：${snap.styleLabel || '准确'}`;
+    if ((mode !== 'expanded' || !styleVisible) && popovers.isOpen('style')) {
+      popovers.close(false);
+    }
 
     const modeIcon = mode === 'expanded' ? 'ic-collapse' : 'ic-expand';
     if (modeBtn.dataset.modeIcon !== modeIcon) {
@@ -253,6 +361,14 @@
       textCol.style.flex = '1';
       textCol.style.minWidth = '0';
 
+      if (snap.isIncompleteBadgeVisible) {
+        const cls = snap.incompleteTone === 'danger' ? 'qs-badge-pill qs-badge-danger' : 'qs-badge-pill qs-badge-warn';
+        const badge = UI.el('span', cls, snap.incompleteBadgeText || '未完成');
+        badge.style.marginBottom = '4px';
+        badge.style.display = 'inline-flex';
+        textCol.appendChild(badge);
+      }
+
       if (snap.isStreamLayerVisible) {
         const streamBox = UI.el('div', 'trans-text md-stream');
         streamBox.style.fontSize = '14px';
@@ -355,7 +471,7 @@
             const row = UI.el('div', 'qs-sense-row');
             row.appendChild(UI.el('span', 'qs-pos', s.pos));
             const defSpan = document.createElement('span');
-            UI.renderRichContent(defSpan, s.meaning, false, snap.glossaryHits);
+            UI.renderInlineMarkdown(defSpan, s.meaning, snap.glossaryHits);
             defSpan.className = '';
             row.appendChild(defSpan);
             sensesEl.appendChild(row);
@@ -395,10 +511,14 @@
         toggleBtn.addEventListener('click', () => UI.postToHost({ type: 'toggleExplanation' }));
         qsBody.appendChild(toggleBtn);
         if (snap.explanationExpanded) {
-          qsBody.appendChild(UI.el('div', 'inline-note', snap.explanation));
+          const noteEl = UI.el('div', 'inline-note');
+          UI.renderRichContent(noteEl, snap.explanation, true, snap.glossaryHits);
+          qsBody.appendChild(noteEl);
         }
       } else {
-        qsBody.appendChild(UI.el('div', 'inline-note', snap.explanation));
+        const noteEl = UI.el('div', 'inline-note');
+        UI.renderRichContent(noteEl, snap.explanation, true, snap.glossaryHits);
+        qsBody.appendChild(noteEl);
       }
     }
 
@@ -427,7 +547,10 @@
     }
   }
 
-  engineBtn.addEventListener('click', () => UI.postToHost({ type: 'openRouteMenu', rect: UI.elementRectPayload(engineBtn) }));
+  engineBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    openRoutePopover();
+  });
   langDirBtn.addEventListener('click', () => UI.postToHost({ type: 'swapLang' }));
   enterBtn.addEventListener('click', () => UI.postToHost({ type: 'submitTranslate', text: qsInput.value }));
   clearBtn.addEventListener('click', () => {
@@ -440,10 +563,19 @@
   pinBtn.addEventListener('click', () => UI.postToHost({ type: 'togglePin' }));
   closeBtn.addEventListener('click', () => UI.postToHost({ type: 'closeWindow' }));
 
-  expSrcLangBtn.addEventListener('click', () => UI.postToHost({ type: 'openSourceLangMenu', rect: UI.elementRectPayload(expSrcLangBtn) }));
+  expSrcLangBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    openLanguagePopover(true);
+  });
   expSwapBtn.addEventListener('click', () => UI.postToHost({ type: 'swapLang' }));
-  expTgtLangBtn.addEventListener('click', () => UI.postToHost({ type: 'openTargetLangMenu', rect: UI.elementRectPayload(expTgtLangBtn) }));
-  styleBtn.addEventListener('click', () => UI.postToHost({ type: 'openStyleMenu', rect: UI.elementRectPayload(styleBtn) }));
+  expTgtLangBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    openLanguagePopover(false);
+  });
+  styleBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    openStylePopover();
+  });
   copySourceBtn.addEventListener('click', () => UI.postToHost({ type: 'copySource' }));
   openMainBtn.addEventListener('click', () => UI.postToHost({ type: 'openInMain' }));
   settingsBtn.addEventListener('click', () => UI.postToHost({ type: 'openSettings', page: null }));
@@ -468,6 +600,11 @@
   document.addEventListener('keydown', (e) => {
     if (UI.isImeComposing(e)) return;
     if (e.key === 'Escape') {
+      if (popovers.isOpen()) {
+        e.preventDefault();
+        popovers.close(true);
+        return;
+      }
       e.preventDefault();
       UI.postToHost({ type: 'escape' });
       return;
@@ -498,9 +635,9 @@
       e.preventDefault();
       if (!e.repeat) {
         if (action === 'model') {
-          UI.postToHost({ type: 'hotkey', action, rect: UI.elementRectPayload(engineBtn) });
+          openRoutePopover();
         } else if (action === 'style') {
-          UI.postToHost({ type: 'hotkey', action, rect: UI.elementRectPayload(styleBtn) });
+          openStylePopover();
         } else if (action === 'translate') {
           UI.postToHost({ type: 'hotkey', action, text: qsInput.value });
         } else {
@@ -558,6 +695,11 @@
         if (msg.selectAll) {
           qsInput.select();
         }
+      } else if (msg.type === 'openPopover') {
+        if (msg.kind === 'route') openRoutePopover();
+        else if (msg.kind === 'style') openStylePopover();
+      } else if (msg.type === 'closePopover') {
+        popovers.close(false);
       }
     });
     UI.postToHost({ type: 'ready' });

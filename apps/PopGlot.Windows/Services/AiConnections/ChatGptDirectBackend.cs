@@ -12,8 +12,10 @@ internal sealed class ChatGptDirectBackend(DirectConnectionSettings connection, 
     private static readonly string UserAgent = "PopGlot/" +
         typeof(ChatGptDirectBackend).Assembly.GetName().Version?.ToString(3);
     private readonly CancellationTokenSource _lifetime = new();
+    private CliBackendRunDiagnostics? _lastDiagnostics;
     public ushort LastStatusCode { get; private set; }
-    private static bool SupportsNoneEffort(string? modelId)
+    public CliBackendRunDiagnostics? LastRunDiagnostics => _lastDiagnostics;
+    internal static bool SupportsNoneEffort(string? modelId)
     {
         if (string.IsNullOrWhiteSpace(modelId)) return false;
         var model = modelId.Trim().ToLowerInvariant();
@@ -25,13 +27,20 @@ internal sealed class ChatGptDirectBackend(DirectConnectionSettings connection, 
         return int.TryParse(minorSpan, out var minor) && minor >= 1;
     }
 
-    private string ResolveEffort() => ServiceDraftCoordinator.NormalizeReasoningLevel(reasoningLevel) switch
+    private string? ResolveEffort()
     {
-        "off" => SupportsNoneEffort(connection.ModelId) ? "none" : "minimal",
-        "medium" => "medium",
-        "high" => "high",
-        _ => "low",
-    };
+        var normalized = ServiceDraftCoordinator.NormalizeReasoningLevel(reasoningLevel);
+        return normalized switch
+        {
+            "auto" => null,
+            "off" => SupportsNoneEffort(connection.ModelId)
+                ? "none"
+                : throw new InvalidOperationException(
+                    $"模型 {connection.ModelId} 不支持关闭思考（none）；请改用自动或 low/medium/high，不会静默降为 minimal。"),
+            "low" or "medium" or "high" => normalized,
+            _ => null,
+        };
+    }
     private async Task<HttpRequestMessage> RequestAsync(HttpMethod method, string path, CancellationToken ct)
     {
         DirectHttp.RequirePolicy();
@@ -86,31 +95,50 @@ internal sealed class ChatGptDirectBackend(DirectConnectionSettings connection, 
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetime.Token);
         using var request = await RequestAsync(HttpMethod.Post, "/responses", linked.Token).ConfigureAwait(false);
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(new
+        var effort = ResolveEffort();
+        var bodyMap = new Dictionary<string, object?>
         {
-            model = connection.ModelId, instructions, input = new[] { new { role = "user", content = payload } },
-            store = false, stream = true, reasoning = new { effort = ResolveEffort() },
-        });
+            ["model"] = connection.ModelId,
+            ["instructions"] = instructions,
+            ["input"] = new[] { new { role = "user", content = payload } },
+            ["store"] = false,
+            ["stream"] = true,
+        };
+        if (effort is not null)
+        {
+            bodyMap["reasoning"] = new { effort };
+        }
+        var effectiveReasoningLabel = effort is null ? "omitted/follow-service" : $"reasoning.effort={effort}";
+        _lastDiagnostics = new CliBackendRunDiagnostics(null, effectiveReasoningLabel, false, false);
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(bodyMap);
         if (bytes.Length > 12 * 1024 * 1024) throw new InvalidOperationException("请求内容超过上限。");
         request.Content = new ByteArrayContent(bytes); request.Content.Headers.ContentType = new("application/json");
-        DirectHttp.RequirePolicy(); promptSubmitted?.Invoke();
+        DirectHttp.RequirePolicy();
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        promptSubmitted?.Invoke();
         using var response = await DirectHttp.Client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, linked.Token).ConfigureAwait(false);
+        var headersMs = (ulong)watch.ElapsedMilliseconds;
         LastStatusCode = (ushort)response.StatusCode;
         if (!response.IsSuccessStatusCode) throw new InvalidOperationException(response.StatusCode == System.Net.HttpStatusCode.TooManyRequests
             ? "ChatGPT 计划额度不足或请求限流，请稍后重试。" : "ChatGPT 未接受请求，请检查授权、模型和额度。");
         using var stream = await response.Content.ReadAsStreamAsync(linked.Token).ConfigureAwait(false);
         var buffer = new byte[8192]; using var frame = new MemoryStream(); var data = new StringBuilder(); long total = 0;
-        bool receivedText = false; string? responseId = null;
+        bool receivedText = false; string? responseId = null; ulong? firstWireMs = null;
         bool Dispatch()
         {
             if (data.Length == 0) return false;
             var text = data.ToString(); data.Clear();
+            firstWireMs ??= (ulong)watch.ElapsedMilliseconds;
             if (text == "[DONE]") throw new InvalidOperationException("直连响应缺少完成事件。");
             using var document = JsonDocument.Parse(text); var root = document.RootElement; var type = root.GetProperty("type").GetString();
             if (type == "response.created") responseId = root.GetProperty("response").GetProperty("id").GetString();
             if (root.TryGetProperty("response_id", out var id) && responseId is not null && id.GetString() != responseId)
                 throw new InvalidOperationException("直连响应身份不匹配。");
-            if (type is "response.failed" or "response.incomplete" or "error") throw new InvalidOperationException("ChatGPT 未完成请求，请检查额度、模型权限或网络后重试。");
+            if (type is "response.failed" or "response.incomplete" or "error")
+            {
+                _lastDiagnostics = new CliBackendRunDiagnostics(type, effectiveReasoningLabel, false, receivedText, headersMs, firstWireMs);
+                throw new InvalidOperationException("ChatGPT 未完成请求，请检查额度、模型权限或网络后重试。");
+            }
             if (type is "response.function_call_arguments.delta" or "response.custom_tool_call_input.delta")
                 throw new InvalidOperationException("翻译通道收到了工具调用，已停止请求。");
             if (type is "response.output_item.added" or "response.output_item.done")
@@ -121,13 +149,18 @@ internal sealed class ChatGptDirectBackend(DirectConnectionSettings connection, 
             if (type == "response.output_text.delta") { receivedText = true; delta(root.GetProperty("delta").GetString() ?? ""); }
             if (type != "response.completed") return false;
             var completed = root.GetProperty("response");
-            if (completed.GetProperty("status").GetString() != "completed" || responseId is not null && completed.GetProperty("id").GetString() != responseId)
+            var completedStatus = completed.GetProperty("status").GetString();
+            if (completedStatus != "completed" || responseId is not null && completed.GetProperty("id").GetString() != responseId)
+            {
+                _lastDiagnostics = new CliBackendRunDiagnostics(completedStatus ?? "incomplete", effectiveReasoningLabel, false, receivedText, headersMs, firstWireMs);
                 throw new InvalidOperationException("ChatGPT 请求没有完成。");
+            }
             if (!receivedText && completed.TryGetProperty("output", out var output))
                 foreach (var item in output.EnumerateArray())
                     if (item.GetProperty("type").GetString() == "message")
                         foreach (var content in item.GetProperty("content").EnumerateArray())
                             if (content.GetProperty("type").GetString() == "output_text") { receivedText = true; delta(content.GetProperty("text").GetString() ?? ""); }
+            _lastDiagnostics = new CliBackendRunDiagnostics("completed", effectiveReasoningLabel, true, receivedText, headersMs, firstWireMs);
             if (!receivedText) throw new InvalidOperationException("ChatGPT 没有返回文字。");
             return true;
         }

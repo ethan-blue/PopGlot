@@ -32,11 +32,15 @@ internal static class FreeEndpointCatalog
     private const string MyMemoryEncoded =
         "Mi4uKilgdXU7KjN0NyM3Pzc1KCN0Lig7NCk2Oy4/PnQ0Py51PT8u";
 
-    private const string YoudaoDictEncoded =
-        "Mi4uKilgdXU+MzkudCM1Lz47NXQ5NTd1MCk1NDsqM2UrZyErJw==";
 
     private const string BingTranslateEncoded =
         "Mi4uKilgdXU/Pj0/dDczOSg1KTU8LnQ5NTd1Lig7NCk2Oy4/dS4oOzQpNjsuPy4/Ii4=";
+
+    private const string TencentTranslateEncoded =
+        "Mi4uKilgdXUuKDs0KTc7KC50Kyt0OTU3dTsqM3UzNy4=";
+
+    private const string VolcengineTranslateEncoded =
+        "Mi4uKilgdXUuKDs0KTY7Lj90LDU2OT80PTM0P3Q5NTd1OSgidS4oOzQpNjsuP3Usa3U=";
 
     /// <summary>
     /// 还原一条 URL 模板。模板里的 {sl} / {tl} / {q} 由调用方替换。
@@ -62,9 +66,12 @@ internal static class FreeEndpointCatalog
 
     public static string MyMemoryUrl => Reveal(MyMemoryEncoded);
 
-    public static string YoudaoDictUrl => Reveal(YoudaoDictEncoded);
 
     public static string BingTranslateUrl => Reveal(BingTranslateEncoded);
+
+    public static string TencentTranslateUrl => Reveal(TencentTranslateEncoded);
+
+    public static string VolcengineTranslateUrl => Reveal(VolcengineTranslateEncoded);
 
     /// <summary>
     /// Test/invariant seam: every template must stay a well-formed https URL
@@ -77,8 +84,9 @@ internal static class FreeEndpointCatalog
         GtxSingleUrl,
         DictChromeExUrl,
         MyMemoryUrl,
-        YoudaoDictUrl,
         BingTranslateUrl,
+        TencentTranslateUrl,
+        VolcengineTranslateUrl,
     ];
 
     internal static string HostOf(string url) => new Uri(url).Host;

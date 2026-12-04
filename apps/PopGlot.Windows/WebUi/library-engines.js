@@ -9,7 +9,7 @@
     'openai', 'claude', 'deepseek', 'gemini', 'qwen', 'kimi', 'doubao',
     'deepl', 'bing', 'ollama', 'mistral', 'grok', 'caiyun', 'google',
     'zhipu', 'siliconflow', 'groq', 'openrouter', 'lm-studio', 'litellm',
-    'codex', 'omp', 'youdao', 'mymemory', 'yandex', 'auto', 'custom',
+    'codex', 'omp', 'youdao', 'mymemory', 'yandex', 'tencent', 'volcengine', 'auto', 'custom',
   ]);
 
   const GALLERY_AI_PRIMARY = [
@@ -37,9 +37,11 @@
   const GALLERY_API_ITEMS = [
     { kind: 'free', key: 'google', freeId: 'Google', label: 'Google 翻译' },
     { kind: 'free', key: 'bing', freeId: 'Bing', label: 'Bing 翻译' },
-    { kind: 'free', key: 'youdao', freeId: 'Youdao', label: '有道词典' },
+
     { kind: 'free', key: 'mymemory', freeId: 'MyMemory', label: 'MyMemory' },
     { kind: 'free', key: 'yandex', freeId: 'Yandex', label: 'Yandex' },
+    { kind: 'free', key: 'tencent', freeId: 'Tencent', label: '腾讯翻译' },
+    { kind: 'free', key: 'volcengine', freeId: 'Volcengine', label: '火山翻译' },
     { kind: 'custom-api', key: 'deepl', presetId: 'deeplx', brandAdd: 'deepl', label: 'DeepLX' },
     { kind: 'custom-api', key: 'deepl', presetId: 'deepl-api', label: 'DeepL API' },
     { kind: 'custom-api', key: 'caiyun', presetId: 'caiyun', label: '彩云小译' },
@@ -106,6 +108,8 @@
     profileDrafts: {},
     customDrafts: {},
     managedModelDrafts: {},
+    managedReasoningDrafts: {},
+    assessmentByView: {},
     formErrorsByView: {},
     testFeedbackByKey: {},
     testingKeys: new Set(),
@@ -123,6 +127,9 @@
     confirmDeleteCustomId: null,
     confirmDeleteRowKey: null,
     formError: null,
+    legacyCredentialNotice: null,
+    undo: null,
+    undoTimer: null,
 
     // Inline Settings
     setTab: 'general',
@@ -154,6 +161,7 @@
   const pendingTestRequests = new Map();
   const pendingTestStateRequests = new Map();
   const pendingEngineSaves = new Map();
+  const latestAssessRequestByView = new Map();
   const pendingLibraryRequests = new Map();
   const pendingSettingsRequests = new Map();
   let pendingPromptSaveRequestId = null;
@@ -804,6 +812,75 @@
     `;
   }
 
+  // ---- Library undo bar (one in-memory ticket per delete/clear, 20s window) ----
+  function currentUndoTicket() {
+    const t = state.undo;
+    return t && Number.isFinite(t.expiresAtMs) && t.expiresAtMs > Date.now() ? t : null;
+  }
+
+  function applyUndoTicket(data) {
+    const id = typeof data.undoTicketId === 'string' ? data.undoTicketId : '';
+    const expiresAtMs = typeof data.undoExpiresUtc === 'string' ? Date.parse(data.undoExpiresUtc) : NaN;
+    const live = Boolean(id) && Number.isFinite(expiresAtMs) && expiresAtMs > Date.now();
+    const prev = state.undo;
+    // Only the ticket's identity + deadline decide whether the countdown is
+    // replaced. A routine refresh that re-announces the same live ticket must
+    // leave the existing expiry timer alone, or the bar would outlive the ticket.
+    const changed = live
+      ? (!prev || prev.id !== id || prev.expiresAtMs !== expiresAtMs)
+      : Boolean(prev);
+    if (!live) {
+      if (changed) clearTimeout(state.undoTimer);
+      state.undo = null;
+      return;
+    }
+    if (changed) {
+      clearTimeout(state.undoTimer);
+      state.undoTimer = setTimeout(() => {
+        state.undo = null;
+        renderLibrary();
+      }, expiresAtMs - Date.now() + 50);
+    }
+    state.undo = { id, expiresAtMs, label: typeof data.undoLabel === 'string' ? data.undoLabel : '' };
+  }
+
+  function renderUndoBar(pane, wrap) {
+    let bar = $('#libUndoBar', pane);
+    const ticket = currentUndoTicket();
+    if (!ticket) {
+      if (bar) bar.remove();
+      return;
+    }
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.id = 'libUndoBar';
+      bar.className = 'le-banner le-banner-warn';
+      bar.setAttribute('role', 'status');
+      wrap.parentNode.insertBefore(bar, wrap);
+    }
+    const remain = Math.max(0, Math.ceil((ticket.expiresAtMs - Date.now()) / 1000));
+    bar.innerHTML = `<span>${esc(ticket.label || '已删除')} · <span class="dim">${remain}s 内可撤销</span></span>` +
+      '<button class="btn btn-xs btn-primary" id="libUndoBtn" type="button">撤销</button>';
+    // The bar sits beside #libTableWrap, not inside it, so the list's delegated
+    // click handler never sees it: bind the button directly.
+    $('#libUndoBtn', bar)?.addEventListener('click', performUndo);
+  }
+
+  function performUndo() {
+    const ticket = currentUndoTicket();
+    clearTimeout(state.undoTimer);
+    state.undo = null;
+    renderLibrary();
+    if (!ticket) return;
+    const reqId = nextRequestId('lib-undo');
+    pendingLibraryRequests.set(reqId, { kind: 'undo', tab: 'all' });
+    postToHost({
+      action: 'library:undo',
+      requestId: reqId,
+      ticketId: ticket.id,
+    });
+  }
+
   function renderLibrary() {
     const pane = $('#pane-library');
     if (!pane) return;
@@ -832,6 +909,7 @@
 
     const wrap = $('#libTableWrap', pane);
     if (!wrap) return;
+    renderUndoBar(pane, wrap);
     const q = state.libFilter.trim().toLowerCase();
     if (state.lastRenderedLibTab !== state.libTab || state.lastRenderedFilter !== q) {
       wrap.scrollTop = 0;
@@ -1449,6 +1527,7 @@
       <div class="eh-overview-head">
         <span class="eh-overview-summary muted">${activeName ? `默认：<strong>${esc(activeName)}</strong>` : '服务列表'}</span>
       </div>
+      ${state.legacyCredentialNotice ? `<p class="le-form-msg is-error" role="alert">${esc(state.legacyCredentialNotice)}</p>` : ''}
 
       <div class="le-section-title">AI 模型</div>
       ${state.profiles.length
@@ -1718,6 +1797,122 @@
     });
   }
 
+  function tryNormalizeUrlOrigin(rawUrl) {
+    if (!rawUrl || !String(rawUrl).trim()) return '';
+    try {
+      let s = String(rawUrl).trim();
+      if (!s.includes('://')) {
+        if (/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/i.test(s)) s = 'http://' + s;
+        else return '';
+      }
+      const u = new URL(s);
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+      if (u.username || u.password) return '';
+      const port = u.port || (u.protocol === 'https:' ? '443' : '80');
+      const host = (u.hostname || '').replace(/\.+$/, '').toLowerCase();
+      return host ? `${u.protocol}//${host}:${port}` : '';
+    } catch {
+      return '';
+    }
+  }
+
+  function isSameOriginUrl(a, b) {
+    const oa = tryNormalizeUrlOrigin(a);
+    const ob = tryNormalizeUrlOrigin(b);
+    return Boolean(oa && ob && oa === ob);
+  }
+
+  function isLocalUrlDraft(rawUrl) {
+    const o = tryNormalizeUrlOrigin(rawUrl);
+    if (!o) return false;
+    try {
+      const h = new URL(o).hostname.replace(/^\[|\]$/g, '').toLowerCase();
+      return h === 'localhost' || h === '127.0.0.1' || h === '::1';
+    } catch {
+      return false;
+    }
+  }
+
+  function buildCapabilityHintHtml(cap) {
+    if (!cap) return '';
+    const cls = cap.isValid === false ? 'le-form-msg is-error' : 'le-form-msg is-info';
+    const notesHtml = Array.isArray(cap.notes) && cap.notes.length > 0
+      ? `<div style="margin-top:4px;opacity:0.9">${cap.notes.map((n) => esc(n)).join('<br>')}</div>`
+      : '';
+    const conflictHtml = cap.conflictReason
+      ? `<div style="margin-top:4px;font-weight:600">${esc(cap.conflictReason)}</div>`
+      : '';
+    return `<div class="${cls}" id="ehCapHintBox" style="font-size:11.5px;line-height:1.45">
+      <div><strong>${esc(cap.capabilityLabel || '')}</strong> · ${esc(cap.effectiveLevelLabel || '')} · <code>${esc(cap.wireControlPreview || '')}</code></div>
+      ${conflictHtml}${notesHtml}
+    </div>`;
+  }
+
+  function buildReasoningOptionsHtml(currentVal, cap) {
+    const normalizedCurrent = String(currentVal || 'auto').trim().toLowerCase() || 'auto';
+    const isToggle = cap?.effectiveCapabilityMode === 'Toggle';
+    const levelLabel = (lvl) => {
+      switch (lvl) {
+        case 'auto': return '跟随服务（默认）';
+        case 'off': return isToggle ? '关闭思考' : '关闭';
+        case 'low': return isToggle ? '开启思考（低）' : '低';
+        case 'medium': return isToggle ? '开启思考（中）' : '中';
+        case 'high': return isToggle ? '开启思考' : '高';
+        default: return lvl;
+      }
+    };
+
+    const rawSupported = Array.isArray(cap?.supportedLevels) && cap.supportedLevels.length > 0
+      ? cap.supportedLevels
+      : ['auto'];
+    let levels = [];
+    for (const entry of rawSupported) {
+      const norm = String(entry || '').trim().toLowerCase();
+      if (norm && !levels.includes(norm)) levels.push(norm);
+    }
+    if (!levels.includes('auto')) levels.unshift('auto');
+    if (isToggle) {
+      // Toggle models treat low/medium/high identically as "enabled". Present true toggle choices
+      // (auto / off / high) while keeping low/medium only if currently selected on an existing profile.
+      const collapsed = levels.filter((lvl) => lvl === 'auto' || lvl === 'off' || lvl === 'high' || lvl === normalizedCurrent);
+      if (collapsed.includes('off') || collapsed.includes('high')) {
+        levels = collapsed;
+      }
+    }
+
+    const currentSupported = levels.includes(normalizedCurrent);
+    const opts = levels.map((lvl) => {
+      const isSelected = lvl === normalizedCurrent;
+      const markedInvalid = isSelected && cap?.isValid === false;
+      const suffix = markedInvalid ? '（当前配置无效）' : '';
+      return `<option value="${esc(lvl)}" ${isSelected ? 'selected' : ''} ${markedInvalid ? 'data-invalid-level="true"' : ''}>${esc(levelLabel(lvl) + suffix)}</option>`;
+    });
+
+    if (!currentSupported) {
+      const suffix = cap ? '（当前设置不支持，请切换）' : '（待确认）';
+      opts.push(`<option value="${esc(normalizedCurrent)}" selected data-invalid-level="${cap ? 'true' : 'pending'}">${esc(levelLabel(normalizedCurrent) + suffix)}</option>`);
+    }
+
+    return opts.join('');
+  }
+
+  function applyAssessmentToDom(cap) {
+    const slot = $('#ehCapHintSlot');
+    if (slot) {
+      slot.innerHTML = buildCapabilityHintHtml(cap);
+    }
+    const sel = $('#ehManagedReasoningSel') || $('#ehReasoningSel');
+    if (sel) {
+      const prevVal = String(sel.value || 'auto').trim().toLowerCase() || 'auto';
+      sel.innerHTML = buildReasoningOptionsHtml(prevVal, cap);
+      sel.value = prevVal;
+      const selectedOpt = sel.selectedOptions?.[0];
+      const invalid = Boolean(selectedOpt?.dataset?.invalidLevel === 'true' || cap?.isValid === false);
+      sel.classList.toggle('is-invalid', invalid);
+      sel.setAttribute('aria-invalid', invalid ? 'true' : 'false');
+    }
+  }
+
   function renderProfileEditor(content, profile, preset) {
     const isNew = !profile;
     const isManaged = Boolean(profile?.isManagedExecution);
@@ -1732,6 +1927,8 @@
     const visionEndpoint = savedDraft ? savedDraft.visionEndpoint : (profile ? (profile.visionEndpoint || endpoint) : endpoint);
     const supportsVision = savedDraft ? Boolean(savedDraft.supportsVision) : Boolean(profile?.supportsVision);
     const reasoningLevel = savedDraft ? (savedDraft.reasoningLevel || 'auto') : (profile?.reasoningLevel || 'auto');
+    const capabilityMode = savedDraft ? (savedDraft.capabilityMode || 'FollowModel') : (profile?.capabilityMode || 'FollowModel');
+    const compatibleModelId = savedDraft ? (savedDraft.compatibleModelId || '') : (profile?.compatibleModelId || '');
     const contextTokens = savedDraft ? (savedDraft.contextTokens || 0) : (profile?.contextTokens || 0);
     const outputTokens = savedDraft ? (savedDraft.outputTokens || 0) : (profile?.outputTokens || 0);
     const allowLan = savedDraft ? Boolean(savedDraft.allowLanEndpoints) : Boolean(profile?.allowLanEndpoints);
@@ -1748,6 +1945,27 @@
     const isSaving = isViewSaving(viewKey);
     const viewError = state.formErrorsByView[viewKey] || null;
     const testFeedback = state.testFeedbackByKey[viewKey] || null;
+    const activeAssessment = state.assessmentByView[viewKey] || profile?.capability || null;
+
+    const renderCapabilityHintHtml = (cap) => buildCapabilityHintHtml(cap);
+
+    const postAssessDraft = (overrideDraft) => {
+      const reqId = nextRequestId('eng-assess');
+      latestAssessRequestByView.set(viewKey, reqId);
+      postToHost({
+        action: 'engines:assessDraft',
+        requestId: reqId,
+        viewKey,
+        id: profile ? profile.id : null,
+        providerType: overrideDraft.providerType,
+        textModel: overrideDraft.textModel,
+        reasoningLevel: overrideDraft.reasoningLevel,
+        contextTokens: overrideDraft.contextTokens || 0,
+        outputTokens: overrideDraft.outputTokens || 0,
+        capabilityMode: overrideDraft.capabilityMode || 'FollowModel',
+        compatibleModelId: overrideDraft.compatibleModelId || '',
+      });
+    };
 
     let dotClass = 'dot-dim';
     let statusLabel = isNew ? '新建' : profile.statusText;
@@ -1763,6 +1981,9 @@
       const managedModelValue = Object.prototype.hasOwnProperty.call(state.managedModelDrafts, profile.id)
         ? state.managedModelDrafts[profile.id]
         : model;
+      const managedReasoningValue = Object.prototype.hasOwnProperty.call(state.managedReasoningDrafts, profile.id)
+        ? state.managedReasoningDrafts[profile.id]
+        : (profile?.reasoningLevel || 'auto');
       content.innerHTML = `
         <div class="eh-detail-bar">
           <button class="btn btn-xs" id="ehDetailBackBtn" type="button">← 返回服务列表</button>
@@ -1774,18 +1995,31 @@
         </div>
         <div class="set-card" style="padding:12px;display:flex;flex-direction:column;gap:10px">
           ${viewError ? `<div class="le-form-msg is-error" role="alert">${esc(viewError)}</div>` : ''}
-          <div class="row">
-            <input class="input-compact mono" id="ehManagedModelInput" type="text" value="${esc(managedModelValue)}" placeholder="模型名称" aria-label="托管连接模型名称" />
-            <button class="btn" id="ehSaveManagedModelBtn" type="button" ${isSaving ? 'disabled' : ''}>${isSaving ? '更新中…' : '更新'}</button>
+          ${testFeedback?.detail ? `<div class="le-form-msg ${testFeedback.ok ? 'is-ok' : 'is-error'}">${esc(testFeedback.detail)}</div>` : ''}
+          <div class="form-grid">
+            <div>
+              <label class="field-label" for="ehManagedModelInput">模型名称</label>
+              <input class="input-compact mono" id="ehManagedModelInput" type="text" value="${esc(managedModelValue)}" placeholder="模型名称" aria-label="托管连接模型名称" />
+            </div>
+            <div>
+              <label class="field-label" for="ehManagedReasoningSel">思考强度</label>
+              <select class="select-compact ${activeAssessment?.isValid === false ? 'is-invalid' : ''}" id="ehManagedReasoningSel" style="width:100%" aria-invalid="${activeAssessment?.isValid === false ? 'true' : 'false'}">
+                ${buildReasoningOptionsHtml(managedReasoningValue, activeAssessment)}
+              </select>
+            </div>
           </div>
-          <label class="le-check-label" style="font-size:12px">
-            <input type="checkbox" id="ehEnabledChk" ${isEnabled ? 'checked' : ''} />
-            <span>启用</span>
-          </label>
+          <div id="ehCapHintSlot">${renderCapabilityHintHtml(activeAssessment)}</div>
+          <div class="row-between">
+            <label class="le-check-label" style="font-size:12px">
+              <input type="checkbox" id="ehEnabledChk" ${isEnabled ? 'checked' : ''} />
+              <span>启用</span>
+            </label>
+            <button class="btn" id="ehSaveManagedModelBtn" type="button" ${isSaving ? 'disabled' : ''}>${isSaving ? '保存中…' : '保存模型与思考设置'}</button>
+          </div>
           <div class="row-between" style="padding-top:6px;border-top:1px solid var(--border)">
             <button class="btn btn-danger" id="ehDelBtn" type="button" ${isSaving ? 'disabled' : ''}>${delArmed ? '确认删除？' : '删除'}</button>
             <div class="row">
-              <button class="btn" id="ehTestBtn" type="button" ${isTesting ? 'disabled' : ''}>${isTesting ? '测试中…' : '测试连接'}</button>
+              <button class="btn" id="ehTestBtn" type="button" ${isTesting ? 'disabled' : ''}>${isTesting ? '测试中…' : '测试连接（草稿）'}</button>
               <button class="btn btn-primary" id="ehSetPrimaryBtn" type="button" ${profile.isActive || isSaving ? 'disabled' : ''}>${profile.isActive ? '当前默认' : '设为默认'}</button>
             </div>
           </div>
@@ -1797,18 +2031,27 @@
         state.confirmDeleteProfileId = null;
         renderEngines();
       });
-      $('#ehManagedModelInput', content)?.addEventListener('input', (e) => {
-        state.managedModelDrafts[profile.id] = e.target.value;
-      });
+      const syncManagedDraftAndAssess = () => {
+        const curModel = ($('#ehManagedModelInput', content)?.value || '').trim();
+        const curReasoning = $('#ehManagedReasoningSel', content)?.value || 'auto';
+        state.managedModelDrafts[profile.id] = curModel;
+        state.managedReasoningDrafts[profile.id] = curReasoning;
+        postAssessDraft({ providerType: profile.providerType, textModel: curModel, reasoningLevel: curReasoning });
+      };
+      $('#ehManagedModelInput', content)?.addEventListener('input', syncManagedDraftAndAssess);
+      $('#ehManagedReasoningSel', content)?.addEventListener('change', syncManagedDraftAndAssess);
+      postAssessDraft({ providerType: profile.providerType, textModel: managedModelValue, reasoningLevel: managedReasoningValue });
       $('#ehSaveManagedModelBtn', content)?.addEventListener('click', () => {
         if (isViewSaving(viewKey)) return;
         const modelId = ($('#ehManagedModelInput', content)?.value || '').trim();
+        const reasoningVal = $('#ehManagedReasoningSel', content)?.value || 'auto';
         state.managedModelDrafts[profile.id] = modelId;
+        state.managedReasoningDrafts[profile.id] = reasoningVal;
         const reqId = nextRequestId('eng-mgd-model');
         pendingEngineSaves.set(reqId, { viewKey, type: 'managed', profileId: profile.id });
         delete state.formErrorsByView[viewKey];
         renderEngines();
-        if (!postToHost({ action: 'engines:updateManagedModel', requestId: reqId, id: profile.id, modelId })) {
+        if (!postToHost({ action: 'engines:updateManagedModel', requestId: reqId, id: profile.id, modelId, reasoningLevel: reasoningVal })) {
           pendingEngineSaves.delete(reqId);
           renderEngines();
         }
@@ -1820,13 +2063,22 @@
       });
       $('#ehTestBtn', content)?.addEventListener('click', () => {
         if (state.testingKeys.has(viewKey)) return;
+        const modelId = ($('#ehManagedModelInput', content)?.value || '').trim();
+        const reasoningVal = $('#ehManagedReasoningSel', content)?.value || 'auto';
         const reqId = nextRequestId('eng-test');
         pendingTestRequests.set(reqId, viewKey);
         pendingTestStateRequests.set(reqId, viewKey);
         state.testingKeys.add(viewKey);
         state.testingKey = viewKey;
         renderEngines();
-        if (!postToHost({ action: 'engines:testProfile', requestId: reqId, id: profile.id, name: profile.name })) {
+        if (!postToHost({
+          action: 'engines:testProfile',
+          requestId: reqId,
+          id: profile.id,
+          name: profile.name,
+          textModel: modelId,
+          reasoningLevel: reasoningVal,
+        })) {
           pendingTestRequests.delete(reqId);
           pendingTestStateRequests.delete(reqId);
           state.testingKeys.delete(viewKey);
@@ -1853,8 +2105,32 @@
     }
 
     const delArmed = profile && state.confirmDeleteProfileId === profile.id;
-    const keyPlaceholder = clearKeyRequested ? '保存时清除密钥' : isLocal ? '本地服务可留空' : (hasKey ? '已保存密钥（留空不变）' : 'API Key');
-    const hasAdvancedValues = Boolean(savedDraft?.advancedOpen) || Boolean(visionModel) || allowLan || reasoningLevel !== 'auto' || contextTokens > 0 || outputTokens > 0;
+    const savedOriginSource = profile ? (profile.credentialOrigin || profile.apiBaseUrl) : '';
+    const computeKeyPlaceholder = (isClear, urlVal) => {
+      if (isClear) return '保存时清除密钥';
+      const urlLocal = urlVal ? isLocalUrlDraft(urlVal) : isLocal;
+      if (urlLocal) return '本地服务可留空';
+      if (profile && hasKey) {
+        return isSameOriginUrl(savedOriginSource, urlVal)
+          ? '已保存密钥（留空不变）'
+          : '接口地址已更换源，请重新输入新密钥';
+      }
+      return 'API Key';
+    };
+    const computeKeyHintText = (isClear, urlVal) => {
+      if (!hasKey) return '';
+      if (isClear) return '已标记清除。';
+      const urlLocal = urlVal ? isLocalUrlDraft(urlVal) : isLocal;
+      if (!isSameOriginUrl(savedOriginSource, urlVal)) {
+        return urlLocal
+          ? '目标已切为本地服务，不会复用原密钥。'
+          : '目标地址已换源，测试或保存需填写新密钥。';
+      }
+      return '密钥已加密存储。';
+    };
+    const keyPlaceholder = computeKeyPlaceholder(clearKeyRequested, baseUrl);
+    const keyHintText = computeKeyHintText(clearKeyRequested, baseUrl);
+    const hasAdvancedValues = Boolean(savedDraft?.advancedOpen) || Boolean(visionModel) || allowLan || reasoningLevel !== 'auto' || capabilityMode !== 'FollowModel' || Boolean(compatibleModelId) || contextTokens > 0 || outputTokens > 0;
 
     content.innerHTML = `
       <div class="eh-detail-bar">
@@ -1867,6 +2143,7 @@
       </div>
       <div class="set-card" style="padding:12px;display:flex;flex-direction:column;gap:9px">
         ${viewError ? `<div class="le-form-msg is-error" role="alert">${esc(viewError)}</div>` : ''}
+        ${testFeedback?.detail ? `<div class="le-form-msg ${testFeedback.ok ? 'is-ok' : 'is-error'}">${esc(testFeedback.detail)}</div>` : ''}
 
         <div class="form-grid">
           <div>
@@ -1890,7 +2167,7 @@
             <input class="input-compact" id="ehKeyInput" type="password" value="${esc(typedApiKey)}" autocomplete="off" placeholder="${esc(keyPlaceholder)}" />
             <button class="btn" id="ehTestBtn" type="button" ${isTesting ? 'disabled' : ''}>${isTesting ? '测试中…' : '测试连接'}</button>
           </div>
-          ${hasKey ? `<div class="le-field-hint">${clearKeyRequested ? '已标记清除。' : '密钥已加密存储。'}<button type="button" class="le-footer-link" id="ehClearKeyBtn">清除密钥</button></div>` : ''}
+          ${hasKey ? `<div class="le-field-hint"><span id="ehKeyHintText">${esc(keyHintText)}</span><button type="button" class="le-footer-link" id="ehClearKeyBtn">清除密钥</button></div>` : ''}
         </div>
 
         <div class="le-toggle-row">
@@ -1937,12 +2214,8 @@
             <div class="form-grid">
               <div>
                 <label class="field-label" for="ehReasoningSel">思考强度</label>
-                <select class="select-compact" id="ehReasoningSel" style="width:100%">
-                  <option value="auto" ${reasoningLevel === 'auto' ? 'selected' : ''}>自动</option>
-                  <option value="off" ${reasoningLevel === 'off' ? 'selected' : ''}>关闭</option>
-                  <option value="low" ${reasoningLevel === 'low' ? 'selected' : ''}>低</option>
-                  <option value="medium" ${reasoningLevel === 'medium' ? 'selected' : ''}>中</option>
-                  <option value="high" ${reasoningLevel === 'high' ? 'selected' : ''}>高</option>
+                <select class="select-compact ${activeAssessment?.isValid === false ? 'is-invalid' : ''}" id="ehReasoningSel" style="width:100%" aria-invalid="${activeAssessment?.isValid === false ? 'true' : 'false'}">
+                  ${buildReasoningOptionsHtml(reasoningLevel, activeAssessment)}
                 </select>
               </div>
               <div class="form-grid">
@@ -1956,6 +2229,26 @@
                 </div>
               </div>
             </div>
+            <div class="form-grid">
+              <div>
+                <label class="field-label" for="ehCapabilityModeSel">高级能力覆盖</label>
+                <select class="select-compact" id="ehCapabilityModeSel" style="width:100%">
+                  <option value="FollowModel" ${capabilityMode === 'FollowModel' ? 'selected' : ''}>按模型识别（默认）</option>
+                  <option value="None" ${capabilityMode === 'None' ? 'selected' : ''}>无思考控制</option>
+                  <option value="Effort" ${capabilityMode === 'Effort' ? 'selected' : ''}>OpenAI Effort (low/med/high)</option>
+                  <option value="EffortWithNone" ${capabilityMode === 'EffortWithNone' ? 'selected' : ''}>OpenAI Effort (含 none 关闭)</option>
+                  <option value="Toggle" ${capabilityMode === 'Toggle' ? 'selected' : ''}>仅开关 (enabled / disabled)</option>
+                  <option value="ManualBudget" ${capabilityMode === 'ManualBudget' ? 'selected' : ''}>手动 Token 预算</option>
+                  <option value="AdaptiveEffort" ${capabilityMode === 'AdaptiveEffort' ? 'selected' : ''}>Claude 自适应 (adaptive)</option>
+                  <option value="ThinkingLevel" ${capabilityMode === 'ThinkingLevel' ? 'selected' : ''}>Gemini thinkingLevel</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-label" for="ehCompatibleModelInput">兼容模型识别（不改请求体模型名）</label>
+                <input class="input-compact mono" id="ehCompatibleModelInput" type="text" value="${esc(compatibleModelId)}" placeholder="如 gpt-5 / glm-4.7 / claude-sonnet-4-5" />
+              </div>
+            </div>
+            <div id="ehCapHintSlot">${renderCapabilityHintHtml(activeAssessment)}</div>
             <div class="le-toggle-row">
               <label class="le-check-label"><input type="checkbox" id="ehSupportsVisionChk" ${supportsVision ? 'checked' : ''} /><span>允许视觉直译</span></label>
               <label class="le-check-label"><input type="checkbox" id="ehAllowLanChk" ${allowLan ? 'checked' : ''} /><span>允许局域网地址</span></label>
@@ -1989,6 +2282,8 @@
         visionEndpoint: ($('#ehVisionEndpointInput', content)?.value || '').trim(),
         supportsVision: $('#ehSupportsVisionChk', content)?.checked ?? false,
         reasoningLevel: $('#ehReasoningSel', content)?.value || 'auto',
+        capabilityMode: $('#ehCapabilityModeSel', content)?.value || 'FollowModel',
+        compatibleModelId: ($('#ehCompatibleModelInput', content)?.value || '').trim(),
         contextTokens: Number.isFinite(ctxVal) && ctxVal >= 0 ? ctxVal : 0,
         outputTokens: Number.isFinite(outVal) && outVal >= 0 ? outVal : 0,
         allowLanEndpoints: $('#ehAllowLanChk', content)?.checked ?? false,
@@ -2001,10 +2296,30 @@
     };
 
     const persistProfileDraft = () => { state.profileDrafts[viewKey] = readFormDraft(); };
+    const syncKeyOriginHint = () => {
+      const keyInp = $('#ehKeyInput', content);
+      const urlVal = $('#ehBaseUrlInput', content)?.value || '';
+      if (keyInp) keyInp.placeholder = computeKeyPlaceholder(clearKeyRequested, urlVal);
+      const hintEl = $('#ehKeyHintText', content);
+      if (hintEl) hintEl.textContent = computeKeyHintText(clearKeyRequested, urlVal);
+    };
+    const assessInputs = new Set(['ehModelInput', 'ehProviderTypeSel', 'ehReasoningSel', 'ehCapabilityModeSel', 'ehCompatibleModelInput', 'ehCtxTokensInput', 'ehOutTokensInput']);
     $$('input, select', content).forEach((f) => {
-      f.addEventListener('input', persistProfileDraft);
-      f.addEventListener('change', persistProfileDraft);
+      const onUpdate = () => {
+        if (f.id === 'ehKeyInput' && (f.value || '').trim()) {
+          clearKeyRequested = false;
+          syncKeyOriginHint();
+        } else if (f.id === 'ehBaseUrlInput') {
+          syncKeyOriginHint();
+        }
+        const d = readFormDraft();
+        state.profileDrafts[viewKey] = d;
+        if (assessInputs.has(f.id)) postAssessDraft(d);
+      };
+      f.addEventListener('input', onUpdate);
+      f.addEventListener('change', onUpdate);
     });
+    postAssessDraft(readFormDraft());
     $('#ehAdvancedDetails', content)?.addEventListener('toggle', persistProfileDraft);
 
     $('#ehProviderTypeSel', content)?.addEventListener('change', (e) => {
@@ -2026,13 +2341,16 @@
     $('#ehClearKeyBtn', content)?.addEventListener('click', () => {
       clearKeyRequested = true;
       const keyInp = $('#ehKeyInput', content);
-      if (keyInp) { keyInp.value = ''; keyInp.placeholder = '保存时清除密钥'; }
+      if (keyInp) keyInp.value = '';
+      syncKeyOriginHint();
       persistProfileDraft();
     });
 
     $('#ehDetailBackBtn', content)?.addEventListener('click', () => {
       if (isNew) {
         delete state.profileDrafts[viewKey];
+        delete state.assessmentByView[viewKey];
+        latestAssessRequestByView.delete(viewKey);
         delete state.formErrorsByView[viewKey];
         state.ehView = 'gallery';
         state.draftPreset = null;
@@ -2045,6 +2363,8 @@
 
     $('#ehBackGalleryBtn', content)?.addEventListener('click', () => {
       delete state.profileDrafts[viewKey];
+      delete state.assessmentByView[viewKey];
+      latestAssessRequestByView.delete(viewKey);
       delete state.formErrorsByView[viewKey];
       state.ehView = 'gallery';
       state.draftPreset = null;
@@ -2081,6 +2401,11 @@
         apiKey: draft.apiKey,
         clearKey: draft.clearKey,
         allowLanEndpoints: draft.allowLanEndpoints,
+        reasoningLevel: draft.reasoningLevel,
+        contextTokens: draft.contextTokens,
+        outputTokens: draft.outputTokens,
+        capabilityMode: draft.capabilityMode,
+        compatibleModelId: draft.compatibleModelId,
       })) {
         pendingTestRequests.delete(reqId);
         pendingTestStateRequests.delete(reqId);
@@ -3365,6 +3690,7 @@
         state.vocabularyReadOnly = Boolean(data.vocabularyReadOnly);
         state.vocabularyNotice = data.vocabularyNotice || null;
         state.historyEnabled = data.historyEnabled !== false;
+        applyUndoTicket(data);
 
         if (wasAddSuccess) {
           const srcInp = $('#glNewSrc');
@@ -3425,6 +3751,22 @@
         break;
       }
 
+      case 'engines:assessment': {
+        const cap = data.capability || null;
+        const reqId = typeof data.requestId === 'string' ? data.requestId : '';
+        const vk = typeof data.viewKey === 'string' && data.viewKey ? data.viewKey : null;
+        if (!vk || !cap) break;
+        const latestReqId = latestAssessRequestByView.get(vk);
+        if (reqId && latestReqId && reqId !== latestReqId) {
+          break;
+        }
+        state.assessmentByView[vk] = cap;
+        if (vk === state.ehView) {
+          applyAssessmentToDom(cap);
+        }
+        break;
+      }
+
       case 'engines:test-result': {
         const reqId = typeof data.requestId === 'string' ? data.requestId : '';
         const trackedKey = reqId && pendingTestRequests.has(reqId) ? pendingTestRequests.get(reqId) : null;
@@ -3440,6 +3782,7 @@
           key,
           ok: Boolean(data.ok),
           text: data.ok ? (data.latencyMs != null ? `${data.latencyMs}ms` : '连通') : (data.message || '未通过'),
+          detail: data.detail || data.message || null,
         };
         if (key) state.testFeedbackByKey[key] = msgObj;
         state.lastTestMessage = msgObj;
@@ -3469,6 +3812,9 @@
           state.comparison = data.comparison || (pendingSave?.type === 'comparison' && !data.ok ? pendingSave.prevComparison : null);
         }
         state.tray = data.tray || null;
+        state.legacyCredentialNotice = typeof data.legacyCredentialNotice === 'string' && data.legacyCredentialNotice
+          ? data.legacyCredentialNotice
+          : null;
 
         const originView = pendingSave?.viewKey || null;
 
@@ -3485,19 +3831,33 @@
           state.formError = null;
           if (data.ok && pendingSave?.type === 'managed' && pendingSave.profileId) {
             delete state.managedModelDrafts[pendingSave.profileId];
+            delete state.managedReasoningDrafts[pendingSave.profileId];
+            delete state.assessmentByView[`profile:${pendingSave.profileId}`];
+            latestAssessRequestByView.delete(`profile:${pendingSave.profileId}`);
           }
           if (data.ok && pendingSave?.type === 'delete' && pendingSave.profileId) {
             delete state.profileDrafts[`profile:${pendingSave.profileId}`];
             delete state.managedModelDrafts[pendingSave.profileId];
+            delete state.managedReasoningDrafts[pendingSave.profileId];
+            delete state.assessmentByView[`profile:${pendingSave.profileId}`];
+            latestAssessRequestByView.delete(`profile:${pendingSave.profileId}`);
           }
           if (data.ok && pendingSave?.type === 'delete-custom' && pendingSave.customId) {
             delete state.customDrafts[`custom:${pendingSave.customId}`];
           }
           if (data.ok && (pendingSave?.type === 'profile' || reqId.startsWith('eng-save'))) {
             const draftKey = originView || state.ehView;
-            if (draftKey) delete state.profileDrafts[draftKey];
+            if (draftKey) {
+              delete state.profileDrafts[draftKey];
+              delete state.assessmentByView[draftKey];
+              latestAssessRequestByView.delete(draftKey);
+            }
             const affectedId = typeof data.affectedId === 'string' && data.affectedId ? data.affectedId : null;
-            if (affectedId) delete state.profileDrafts[`profile:${affectedId}`];
+            if (affectedId) {
+              delete state.profileDrafts[`profile:${affectedId}`];
+              delete state.assessmentByView[`profile:${affectedId}`];
+              latestAssessRequestByView.delete(`profile:${affectedId}`);
+            }
             if (draftKey?.startsWith('new:') && state.ehView === draftKey && state.profiles.length > 0) {
               const target = (affectedId && state.profiles.find((p) => p.id === affectedId)) || state.profiles[state.profiles.length - 1];
               state.ehView = `profile:${target.id}`;

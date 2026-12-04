@@ -48,6 +48,9 @@ internal static partial class CoreBridge
         [LibraryImport(LibraryName, EntryPoint = "popglot_delete_prompt_template", StringMarshalling = StringMarshalling.Utf8)]
         internal static partial nint DeletePromptTemplate(string templateId);
 
+        [LibraryImport(LibraryName, EntryPoint = "popglot_replace_prompt_templates", StringMarshalling = StringMarshalling.Utf8)]
+        internal static partial nint ReplacePromptTemplates(string templatesJson);
+
         [LibraryImport(LibraryName, EntryPoint = "popglot_compile_prompt", StringMarshalling = StringMarshalling.Utf8)]
         internal static partial nint CompilePrompt(string templateJson, string variablesJson);
 
@@ -194,6 +197,9 @@ internal static partial class CoreBridge
 
         [LibraryImport(LibraryName, EntryPoint = "popglot_session_char_budget")]
         internal static partial nint SessionCharBudget(uint contextTokens, uint outputTokens, uint reasoningLevel);
+
+        [LibraryImport(LibraryName, EntryPoint = "popglot_assess_generation_policy", StringMarshalling = StringMarshalling.Utf8)]
+        internal static partial nint AssessGenerationPolicy(string settingsJson, byte forVision);
 
         [LibraryImport(LibraryName, EntryPoint = "popglot_cancel_active_request")]
         internal static partial int CancelActiveRequest();

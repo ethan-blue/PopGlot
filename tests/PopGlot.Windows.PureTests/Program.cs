@@ -134,8 +134,11 @@ internal static partial class Program
         await RunAsync("concurrent exports keep the original bytes", ConcurrentExportsKeepOriginalBytes);
         Run("failed export removes the partial file", FailedExportRemovesPartialFile);
         Run("library undo restores only the removed rows", LibraryUndoRestoresOnlyRemovedRows);
-        Run("library row summaries are computed once and stay one line", LibraryRowSummariesAreComputedOnce);
         Run("library undo is not offered when the write fails", LibraryUndoIsNotOfferedWhenWriteFails);
+        Run("library undo round-trips through the WebView2 adapter (clear, delete, vocab, expiry)", () => LibraryAndEnginesAdapterTests.LibraryUndoRoundTripsThroughAdapter(root));
+        Run("engine row status uses the short outcome label and reads offline as offline", () => LibraryAndEnginesAdapterTests.EngineRowStatusUsesShortOutcomeLabel(root));
+        Run("connection test diagnostics: typed core kinds, offline/permission refusals, text fallbacks, labels and detail", ConnectionDiagnosticsTests.ClassifyUsesTypedKindsAndPolicyRefusals);
+        await RunAsync("re-test failures replace recorded success, cancel does not, HTTP 200 empty records parse", () => LibraryAndEnginesAdapterTests.RetestFailuresReplaceRecordedSuccessAsync(root));
         Run("long history search records size and elapsed time", LongHistorySearchRecordsSizeAndElapsedTime);
         Run("first-show centres inside the cursor monitor, never unconditional primary", FirstShowCentresOnCursorMonitor);
         Run("first-show keeps a declared position on a secondary monitor", FirstShowKeepsDeclaredPositionOnSecondary);
@@ -157,6 +160,8 @@ internal static partial class Program
         await RunAsync("engines adapter: profile advanced/vision round-trip, draft LAN test, and managed model update", () => LibraryAndEnginesAdapterTests.SaveAndTestProfileRoundTripsAdvancedFieldsAndManagedModelAsync(root));
         Run("library adapter: glossary CSV import handles empty, malformed, formula cells, and skip/overwrite duplicates", () => LibraryAndEnginesAdapterTests.ImportGlossaryCsvTextHandlesDuplicatesMalformedAndFormulas(root));
         Run("compact UI: 27-brand icon mapping and custom API engines view routing", LibraryAndEnginesAdapterTests.BrandKeyMappingAndCustomApiEnginesViewRouting);
+        await RunAsync("engines adapter: origin-bound credential reuse prevents cross-origin leaks, handles masks, ClearKey, and keyless local", () => LibraryAndEnginesAdapterTests.CredentialOriginBindingPreventsCrossOriginReuseAndSupportsKeylessLocalAsync(root));
+        await RunAsync("engines cap: unified Codex/OMP capability metadata across discovery, display, save, scope, and model switch", () => LibraryAndEnginesAdapterTests.ManagedCapabilityMetadataUnifiesDiscoveryDisplaySaveAndModelSwitchAsync(root));
         Run("perf: glossary store caches loads, bumps revisions, and invalidates on external change", () => PerformanceOptimizationTests.GlossaryStoreCacheAndRevision(root));
         Run("perf: custom translation API store caches loads, bumps revisions, and invalidates on external change", () => PerformanceOptimizationTests.CustomTranslationApiCacheAndRevision(root));
         await RunAsync("perf: OCR bitmap pool decodes once and caches scaled SoftwareBitmaps", PerformanceOptimizationTests.OcrBitmapPoolSingleDecodeAndScaleCacheAsync);
@@ -165,6 +170,27 @@ internal static partial class Program
         Run("perf & lifecycle: ThemeService idempotence and WebView2 auto-enable isolation policy", PerformanceOptimizationTests.ThemeIdempotenceAndWebUiAutoEnablePolicy);
         Run("perf-pacing: wake measure args parsing and disabled WebView2 policy", WakeAndDictionaryPacingTests.WakeMeasureArgsAndDisabledWebView2Policy);
         Run("perf-pacing: isolated 10k vocabulary and 1k glossary store/adapter pacing", () => WakeAndDictionaryPacingTests.IsolatedBigDictionaryStoreAndAdapterPacing(root));
+        Run("summary: incomplete formatting decouples partial truncation from empty body", SummaryIncompleteMessageDecouplesPartialFromEmpty);
+        Run("quicksearch: structured dict keeps inline markdown when requested", QuickSearchDictionaryPreservesInlineMarkdownWhenRequested);
+        Run("diagnostics: snake_case phase timings deserialize and populate InteractionTrace", ProviderDiagnosticsDeserializesRustPhaseLatenciesIntoTrace);
+        await RunAsync("dsh free routes: Tencent & Volcengine wire protocol, mappings, and bad payloads", DshTencentAndVolcengineWireProtocolAndMappingsAsync);
+        Run("dsh free routes: echo guard rejects prose echoes and preserves code/proper nouns", DshEchoGuardRejectsProseEchoAndPreservesCodeAndProperNouns);
+        await RunAsync("dsh free routes: pipeline honors echo, timeout, cancel, consent, adapter, and no implicit forwarding", () => DshPipelineHonorsEchoTimeoutCancelConsentAndNoImplicitForwardingAsync(root));
+        Run("review 01/09/16: history lock quarantine guard, rollback, and extended sensitive filter", () => ReviewItems_01_09_16_HistoryLockQuarantineRollbackAndSecretFilter(root));
+        Run("review 03: legacy global credential migration moves once to owner only", () => ReviewItem_03_LegacyCredentialMigrationAndIsolation(root));
+        Run("review 03a: legacy credential never migrates to active B when original A differs", () => ReviewItem_03_LegacyMigrationActiveBDiffersFromOriginalA(root));
+        Run("review 03b: legacy credential skips migration when A already has dedicated key", () => ReviewItem_03_LegacyMigrationSkippedWhenAAlreadyHasDedicatedKey(root));
+        Run("review 03c: legacy credential skips migration and prompts rebind without original origin", () => ReviewItem_03_LegacyMigrationSkippedAndPromptsRebindWithoutOriginalOrigin(root));
+        Run("review 03d: deleting A leaving only B refuses provider-settings echo on actual Load", () => ReviewItem_03d_DeletedProfileALeavingOnlyBRefusesEchoOnLoad(root));
+        Run("review 01/16b: history TryAdd timeout cancels queued writes and compensates in-flight writes", () => ReviewItem_HistoryTryAddTimeoutAndPostTimeoutQueueConsistency(root));
+        Run("review 04: backup import sanitizes credentials, CLI paths, and ChatGPT state", () => ReviewItem_04_BackupSanitizationBlocksCredentialsCliAndChatGpt(root));
+        Run("review 05: profile TLS and LAN flags never inherit true from global settings", ReviewItem_05_TlsAndLanFlagsNeverInheritGlobalTrue);
+        Run("review 06: free Auto respects concrete route toggles and empty fallback", () => ReviewItem_06_FreeAutoRespectsRouteTogglesAndFallback(root));
+        Run("review 07/08: backup strict export, null vs empty diff, and export redaction", () => ReviewItems_07_08_BackupStrictExportDiffAndRedaction(root));
+        await RunAsync("review 10: custom API test with clearKey never falls back to stored vault key", () => ReviewItem_10_CustomApiClearKeyNeverFallsBackToStoredSecretAsync(root));
+        Run("review 12/13: Volcengine maps Latin auto to auto and echo guard uses dominant script", ReviewItems_12_13_VolcengineLatinAutoAndMixedEchoGuard);
+        await RunAsync("review 17: incremental stream drain/coalescing avoids full-text copies across parallel lanes", ReviewItem_17_IncrementalStreamBufferCoalescerAndParallelLatencyAsync);
+        Run("review 18: ReadingModeState summary cache enforces count and byte LRU bounds", ReviewItem_18_BoundedLruSummaryCacheAndMemoryStability);
 
         Console.WriteLine($"\nPopGlot pure tests: {_passed} passed, {_failed} failed, " +
                           $"{Interlocked.Read(ref refusedSends)} send attempts refused.");
@@ -1261,15 +1287,16 @@ internal static partial class Program
     private static void FreeEndpointCatalogRevealsAtRuntimeOnly()
     {
         var urls = FreeEndpointCatalog.AllUrls;
-        Equal(7, urls.Length, "seven built-in endpoints must be catalogued");
+        Equal(8, urls.Length, "eight built-in endpoints must be catalogued");
         var expectedHosts = new[]
         {
             "translate.google.com",
             "translate.yandex.net",
+            "transmart.qq.com",
+            "translate.volcengine.com",
             "translate.googleapis.com",
             "clients5.google.com",
             "api.mymemory.translated.net",
-            "dict.youdao.com",
             "edge.microsoft.com",
         };
         foreach (var url in urls)
@@ -3186,6 +3213,119 @@ internal static string FindProjectRoot()
         var raw = System.Text.Encoding.UTF8.GetBytes(text);
         Array.Copy(raw, bytes, Math.Min(raw.Length, bytes.Length));
         return new Guid(bytes);
+    }
+
+    private static void SummaryIncompleteMessageDecouplesPartialFromEmpty()
+    {
+        var partialMsg = SummaryLifecycleCoordinator.BuildIncompleteSummaryMessage(new TranslationResult(
+            TranslatedText: "**闭环**：部分生成内容",
+            Transcription: "",
+            Explanation: "",
+            ProtectedTerms: [],
+            Warnings: ["模型输出达到长度上限，译文可能被截断。"],
+            IsPartial: true));
+        True(partialMsg.Contains("要点未完整返回", StringComparison.Ordinal) &&
+             partialMsg.Contains("长度上限", StringComparison.Ordinal) &&
+             partialMsg.Contains("不会保存为成功结果", StringComparison.Ordinal),
+            $"unexpected partial summary message: {partialMsg}");
+
+        var partialEmptyMsg = SummaryLifecycleCoordinator.BuildIncompleteSummaryMessage(new TranslationResult(
+            TranslatedText: "",
+            Transcription: "",
+            Explanation: "",
+            ProtectedTerms: [],
+            Warnings: ["SSE 流在协议完成事件前正常结束；译文可能不完整。"],
+            IsPartial: true));
+        True(partialEmptyMsg.Contains("未返回有效内容", StringComparison.Ordinal) &&
+             partialEmptyMsg.Contains("SSE 流在协议完成事件前正常结束", StringComparison.Ordinal),
+            $"unexpected partial-empty summary message: {partialEmptyMsg}");
+
+        var completeEmptyMsg = SummaryLifecycleCoordinator.BuildIncompleteSummaryMessage(new TranslationResult(
+            TranslatedText: "   ",
+            Transcription: "",
+            Explanation: "",
+            ProtectedTerms: [],
+            Warnings: [],
+            IsPartial: false));
+        True(completeEmptyMsg.Contains("模型未返回有效要点内容", StringComparison.Ordinal) &&
+             !completeEmptyMsg.Contains("要点未完整返回", StringComparison.Ordinal),
+            $"empty non-partial response must not mimic truncation: {completeEmptyMsg}");
+    }
+
+    private static void QuickSearchDictionaryPreservesInlineMarkdownWhenRequested()
+    {
+        const string sample = """
+                              音标：/kləʊzd luːp/
+                              释义：
+                              - n. **闭环控制**，带有 `feedback` 反馈链路
+                              例句：
+                              - Closed loop keeps output steady.
+                              闭环使输出保持稳定。
+                              """;
+
+        True(QuickSearchWindow.TryParseNativeDictionaryEntry("Closed loop", sample, null, out var stripped, preserveInlineMarkdown: false), "stripped dictionary parse should succeed");
+        Equal("**闭环控制**，带有 `feedback` 反馈链路".Replace("**", "").Replace("`", ""), stripped.Senses[0].Meaning);
+
+        True(QuickSearchWindow.TryParseNativeDictionaryEntry("Closed loop", sample, null, out var webUiEntry, preserveInlineMarkdown: true), "webUi dictionary parse should succeed");
+        Equal("**闭环控制**，带有 `feedback` 反馈链路", webUiEntry.Senses[0].Meaning);
+    }
+
+    private static void ProviderDiagnosticsDeserializesRustPhaseLatenciesIntoTrace()
+    {
+        var json = """
+                   {
+                     "result": {
+                       "translated_text": "**闭环**",
+                       "transcription": "",
+                       "explanation": "",
+                       "protected_terms": [],
+                       "warnings": [],
+                       "phonetic": "",
+                       "is_partial": false
+                     },
+                     "diagnostics": {
+                       "request_id": "trace-1",
+                       "provider_type": "OpenAiCompatible",
+                       "endpoint": "/chat/completions",
+                       "attempts": 2,
+                       "status_code": 200,
+                       "elapsed_ms": 640,
+                       "response_headers_ms": 180,
+                       "first_wire_event_ms": 240,
+                       "first_delta_ms": 255,
+                       "retry_delay_ms": 25
+                     }
+                   }
+                   """;
+        var opts = new System.Text.Json.JsonSerializerOptions
+        {
+            PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.SnakeCaseLower,
+            PropertyNameCaseInsensitive = true,
+            Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter() },
+        };
+        var parsed = System.Text.Json.JsonSerializer.Deserialize<TranslationResponse>(json, opts)!;
+        Equal((byte)2, parsed.Diagnostics!.Attempts);
+        Equal((ulong)180, parsed.Diagnostics.ResponseHeadersMs);
+        Equal((ulong?)240, parsed.Diagnostics.FirstWireEventMs);
+        Equal((ulong?)255, parsed.Diagnostics.FirstDeltaMs);
+        Equal((ulong)25, parsed.Diagnostics.RetryDelayMs);
+
+        var trace = new InteractionTrace("phase-test");
+        trace.RecordExternalPhaseMs(nameof(TracePoint.ResponseHeaders), parsed.Diagnostics.ResponseHeadersMs);
+        trace.RecordExternalPhaseMs(nameof(TracePoint.FirstWireEvent), parsed.Diagnostics.FirstWireEventMs!.Value);
+        trace.RecordMetadata("protocol", "OpenAiCompatible");
+        trace.RecordMetadata("finishReason", "stop");
+        trace.RecordMetadata("upstreamConfirmed", "true");
+        trace.RecordMetadata("apiKey", "sk-secret-must-not-appear");
+        trace.RecordMetadata("sourceText", "private user text");
+        True(trace.Milliseconds(TracePoint.ResponseHeaders) is null, "unmeasured local point stays null");
+        True(trace.Metadata.TryGetValue("protocol", out var proto) && proto == "OpenAiCompatible", "allowlisted metadata kept");
+        True(trace.Metadata.TryGetValue("finishReason", out var reason) && reason == "stop", "finishReason kept");
+        True(!trace.Metadata.ContainsKey("apiKey") && !trace.Metadata.ContainsKey("sourceText"),
+            "non-allowlisted secret/user text metadata dropped");
+        var shape = trace.ToDiagnosticShape();
+        True(shape.ContainsKey("externalPhasesMs"), "trace shape must serialize externalPhasesMs");
+        True(shape.ContainsKey("metadata"), "trace shape must serialize allowlisted metadata");
     }
 }
 

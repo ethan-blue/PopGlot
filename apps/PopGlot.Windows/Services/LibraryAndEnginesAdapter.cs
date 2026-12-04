@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using PopGlot.Windows.Sections;
 using PopGlot.Windows.Services.AiConnections;
 
 namespace PopGlot.Windows.Services;
@@ -70,7 +69,10 @@ internal sealed record LibraryStatePayload(
     int? TotalMatched = null,
     bool HasMore = false,
     bool Append = false,
-    string? Query = null);
+    string? Query = null,
+    Guid? UndoTicketId = null,
+    DateTime? UndoExpiresUtc = null,
+    string? UndoLabel = null);
 
 internal sealed record LibraryExportPayload(
     string Type,
@@ -93,6 +95,31 @@ internal sealed record EngineTemplateDto(
     string DefaultModel,
     bool IsLocal,
     string? Hint);
+
+internal sealed record EngineCapabilitySummaryDto(
+    string EffectiveCapabilityMode,
+    string CapabilitySource,
+    string CapabilityLabel,
+    bool SupportsThinkingControl,
+    bool SupportsOff,
+    IReadOnlyList<string> SupportedLevels,
+    bool OmitsReasoningControl,
+    string EffectiveLevelLabel,
+    string WireControlPreview,
+    string OutputCapField,
+    bool SharesOutputBudget,
+    bool UsesManualBudget,
+    uint ManualThinkingBudget,
+    uint MinRequiredOutputTokens,
+    bool IsValid,
+    string? ConflictReason,
+    IReadOnlyList<string> Notes);
+
+internal sealed record EnginesAssessmentPayload(
+    string Type,
+    string? RequestId,
+    string? ViewKey,
+    EngineCapabilitySummaryDto Capability);
 
 internal sealed record EngineProfileDto(
     string Id,
@@ -123,7 +150,11 @@ internal sealed record EngineProfileDto(
     string StatusText,
     string StatusTone,
     bool InComparison,
-    bool ComparisonAutoExpand);
+    bool ComparisonAutoExpand,
+    string CapabilityMode = "FollowModel",
+    string CompatibleModelId = "",
+    EngineCapabilitySummaryDto? Capability = null,
+    string CredentialOrigin = "");
 
 internal sealed record EngineFreeRouteDto(
     string Id,
@@ -215,7 +246,8 @@ internal sealed record EnginesStatePayload(
     IReadOnlyList<EngineCustomApiDto> CustomApis,
     ComparisonConfigDto Comparison,
     TrayPreviewDto Tray,
-    string? AffectedId = null);
+    string? AffectedId = null,
+    string? LegacyCredentialNotice = null);
 
 internal sealed record EngineTestResultPayload(
     string Type,
@@ -224,7 +256,15 @@ internal sealed record EngineTestResultPayload(
     bool Ok,
     string Outcome,
     long? LatencyMs,
-    string Message);
+    string Message,
+    string? ProtocolLabel = null,
+    string? ModelId = null,
+    string? EffectiveReasoning = null,
+    bool? HasResponseBody = null,
+    bool? UpstreamConfirmed = null,
+    string? FinishReason = null,
+    ushort? StatusCode = null,
+    string? Detail = null);
 
 internal sealed record SaveEngineProfileCommand(
     string? Id,
@@ -244,7 +284,9 @@ internal sealed record SaveEngineProfileCommand(
     bool? SupportsVision = null,
     string? ReasoningLevel = null,
     uint? ContextTokens = null,
-    uint? OutputTokens = null);
+    uint? OutputTokens = null,
+    string? CapabilityMode = null,
+    string? CompatibleModelId = null);
 
 internal sealed record SaveCustomApiCommand(
     string? Id,
@@ -288,10 +330,28 @@ internal sealed record TestEngineProfileCommand(
     string TextModel,
     string? ApiKey,
     bool? AllowLanEndpoints = null,
-    bool ClearKey = false);
+    bool ClearKey = false,
+    string? ReasoningLevel = null,
+    uint? ContextTokens = null,
+    uint? OutputTokens = null,
+    string? CapabilityMode = null,
+    string? CompatibleModelId = null,
+    bool? AllowInsecureTls = null);
+
+internal sealed record AssessEngineDraftCommand(
+    string? ViewKey,
+    string? Id,
+    string? ProviderType,
+    string? TextModel,
+    string? ReasoningLevel,
+    uint? ContextTokens,
+    uint? OutputTokens,
+    string? CapabilityMode,
+    string? CompatibleModelId);
 
 internal sealed class LibraryAndEnginesDependencies
 {
+    public Func<ProviderSettings, bool, GenerationPolicyAssessmentDto>? AssessGenerationPolicy { get; init; }
     public Func<CoreProductConfig> LoadConfig { get; init; } = ProfileManager.Load;
     public Func<ProviderProfile, string?, CoreProductConfig> SaveApiProfile { get; init; } = ProfileManager.SaveApiProfile;
     public Func<string, bool, CoreProductConfig> SetProfileEnabled { get; init; } = ProfileManager.SetProfileEnabled;
@@ -321,6 +381,7 @@ internal sealed class LibraryAndEnginesDependencies
     public Action<string, string> SaveApiKey { get; init; } = (key, target) => CredentialStore.SaveApiKey(key, target);
     public Action<string> DeleteApiKey { get; init; } = target => CredentialStore.DeleteApiKey(target);
     public Func<IReadOnlyList<GlossaryEntry>> LoadGlossary { get; init; } = GlossaryStore.Load;
+    public Func<string?> GetLegacyCredentialNotice { get; init; } = ProfileManager.GetLegacyCredentialRebindNotice;
     public Func<IEnumerable<GlossaryEntry>, IReadOnlyList<GlossaryEntry>> SaveGlossary { get; init; } = GlossaryStore.Save;
     public Func<GlossaryEntry, IReadOnlyList<GlossaryEntry>> UpsertGlossary { get; init; } = GlossaryStore.Upsert;
     public Func<string, bool> RemoveGlossary { get; init; } = GlossaryStore.Remove;
@@ -330,7 +391,10 @@ internal sealed class LibraryAndEnginesDependencies
     public Func<string, CustomTranslationApiStore> DeleteCustomApi { get; init; } = CustomTranslationApi.DeleteEntry;
     public Func<string?, CustomTranslationApiOptions> LoadActiveCustomApi { get; init; } = CustomTranslationApi.LoadActive;
     public Func<CustomTranslationApiOptions, string?, FreeEngineAuthorization, CancellationToken, Task<TranslationResponse>> TestCustomApiAsync { get; init; } =
-        (options, key, auth, ct) => CustomTranslationApi.TranslateAsync("Hello world", "en", "zh", auth, ct, options, key);
+        (options, key, auth, ct) => CustomTranslationApi.TranslateAsync(
+            "Hello world", "en", "zh", auth, ct, options,
+            keyOverride: key ?? string.Empty,
+            clearKey: key is null);
 }
 
 internal sealed class LibraryAndEnginesAdapter
@@ -388,18 +452,22 @@ internal sealed class LibraryAndEnginesAdapter
         FreeEngineProvider.Auto,
         FreeEngineProvider.Google,
         FreeEngineProvider.Bing,
-        FreeEngineProvider.Youdao,
+
         FreeEngineProvider.MyMemory,
         FreeEngineProvider.Yandex,
+        FreeEngineProvider.Tencent,
+        FreeEngineProvider.Volcengine,
     ];
 
     private static readonly FreeEngineProvider[] ConcreteFreeProviders =
     [
         FreeEngineProvider.Google,
         FreeEngineProvider.Bing,
-        FreeEngineProvider.Youdao,
+
         FreeEngineProvider.MyMemory,
         FreeEngineProvider.Yandex,
+        FreeEngineProvider.Tencent,
+        FreeEngineProvider.Volcengine,
     ];
 
     private readonly IHistoryRepository _history;
@@ -642,6 +710,8 @@ internal sealed class LibraryAndEnginesAdapter
             };
         }
 
+        var undo = LibraryUndoJournal.Current(DateTime.UtcNow);
+
         return new LibraryStatePayload(
             Type: "library:state",
             RequestId: requestId,
@@ -654,6 +724,9 @@ internal sealed class LibraryAndEnginesAdapter
             VocabularyReadOnly: vocabReadOnly,
             VocabularyNotice: vocabNotice,
             HistoryEnabled: shell.HistoryEnabled,
+            UndoTicketId: undo?.Id,
+            UndoExpiresUtc: undo?.ExpiresUtc,
+            UndoLabel: undo is null ? null : DescribeUndo(undo),
             IncludedTab: normalizedTab,
             Offset: offset,
             Limit: limit,
@@ -708,7 +781,21 @@ internal sealed class LibraryAndEnginesAdapter
         {
             return GetLibraryState(requestId, ok: false, message: "无效的历史记录 ID。", options: options);
         }
-        var removed = _history.Remove(guid);
+
+        bool removed;
+        if (_history is HistoryStore hs)
+        {
+            removed = hs.TryRemove(guid, out var entry);
+            if (removed && entry is not null)
+            {
+                LibraryUndoJournal.OfferHistory([entry], DateTime.UtcNow);
+            }
+        }
+        else
+        {
+            removed = _history.Remove(guid);
+        }
+
         return GetLibraryState(
             requestId,
             ok: removed,
@@ -724,6 +811,10 @@ internal sealed class LibraryAndEnginesAdapter
         {
             cleared = hs.TryClear(out var removed);
             clearedCount = removed.Count;
+            if (cleared && clearedCount > 0)
+            {
+                LibraryUndoJournal.OfferHistory(removed, DateTime.UtcNow);
+            }
         }
         else
         {
@@ -742,17 +833,109 @@ internal sealed class LibraryAndEnginesAdapter
             options: options);
     }
 
+    /// <summary>
+    /// Restores the entries of the active undo ticket. A failed or partial
+    /// write re-offers what is still missing so the user can retry; an expired
+    /// ticket is reported honestly instead of claiming success.
+    /// </summary>
+    public LibraryStatePayload UndoLibrary(string? ticketId, string? requestId = null, LibraryQueryOptions? options = null)
+    {
+        if (!Guid.TryParse(ticketId, out var guid))
+        {
+            return GetLibraryState(requestId, ok: false, message: "无效的撤销凭据。", options: options);
+        }
+
+        var ticket = LibraryUndoJournal.Take(guid, DateTime.UtcNow);
+        if (ticket is null)
+        {
+            return GetLibraryState(requestId, ok: false, message: "撤销已失效，无法恢复。", options: options);
+        }
+
+        if (ticket.Surface == LibrarySurface.History)
+        {
+            if (_history is not HistoryStore hs)
+            {
+                return GetLibraryState(requestId, ok: false, message: "当前历史存储不支持撤销。", options: options);
+            }
+            if (!hs.InsertMissing(ticket.HistoryItems, out var inserted, out var remaining))
+            {
+                LibraryUndoJournal.OfferHistory(ticket.HistoryItems, DateTime.UtcNow);
+                return GetLibraryState(requestId, ok: false, message: "撤销没有写回。请确认历史文件可写后重试。", options: options);
+            }
+            if (remaining.Count > 0)
+            {
+                LibraryUndoJournal.OfferHistory(remaining, DateTime.UtcNow);
+                return GetLibraryState(
+                    requestId,
+                    ok: true,
+                    message: $"已恢复 {inserted} 条，{remaining.Count} 条因容量或内容限制未恢复。",
+                    options: options);
+            }
+            return GetLibraryState(
+                requestId,
+                ok: true,
+                message: inserted == 0 ? "这些条目已在历史中。" : $"已恢复 {inserted} 条历史记录。",
+                options: options);
+        }
+
+        if (_vocabulary is not VocabularyStore vs ||
+            !vs.InsertMissing(ticket.VocabularyItems, out var restored, out var vocabRemaining))
+        {
+            LibraryUndoJournal.OfferVocabulary(ticket.VocabularyItems, DateTime.UtcNow);
+            return GetLibraryState(requestId, ok: false, message: "撤销没有写回。请确认生词本文件可写后重试。", options: options);
+        }
+        if (vocabRemaining.Count > 0)
+        {
+            LibraryUndoJournal.OfferVocabulary(vocabRemaining, DateTime.UtcNow);
+            return GetLibraryState(
+                requestId,
+                ok: true,
+                message: $"已恢复 {restored} 条，{vocabRemaining.Count} 条因容量或内容限制未恢复。",
+                options: options);
+        }
+        return GetLibraryState(
+            requestId,
+            ok: true,
+            message: restored == 0 ? "这些词条已在生词本中。" : $"已恢复 {restored} 条词条。",
+            options: options);
+    }
+
+    private static string DescribeUndo(LibraryUndoTicket ticket) => ticket.Surface switch
+    {
+        LibrarySurface.History => ticket.HistoryItems.Count == 1
+            ? "已删除 1 条历史记录"
+            : $"已删除 {ticket.HistoryItems.Count} 条历史记录",
+        LibrarySurface.Vocabulary => ticket.VocabularyItems.Count == 1
+            ? "已移出 1 个词条"
+            : $"已移出 {ticket.VocabularyItems.Count} 个词条",
+        _ => "已删除",
+    };
+
     public LibraryStatePayload DeleteVocab(string? id, string? requestId = null, LibraryQueryOptions? options = null)
     {
         if (!Guid.TryParse(id, out var guid))
         {
             return GetLibraryState(requestId, ok: false, message: "无效的生词记录 ID。", options: options);
         }
-        if (_vocabulary is VocabularyStore vs && vs.LoadState != VocabularyLoadState.Ok)
+        if (_vocabulary is VocabularyStore readOnlyCheck && readOnlyCheck.LoadState != VocabularyLoadState.Ok)
         {
             return GetLibraryState(requestId, ok: false, message: "生词本当前处于只读保护，未删除任何词条。", options: options);
         }
-        var removed = _vocabulary.Remove(guid);
+
+        bool removed;
+        if (_vocabulary is VocabularyStore vs)
+        {
+            removed = vs.TryTake(guid, out var word);
+            if (removed && word is not null)
+            {
+                LibraryUndoJournal.OfferVocabulary([word], DateTime.UtcNow);
+            }
+        }
+        else
+        {
+            removed = _vocabulary.Remove(guid);
+        }
+
         return GetLibraryState(
             requestId,
             ok: removed,
@@ -777,7 +960,7 @@ internal sealed class LibraryAndEnginesAdapter
     public LibraryStatePayload AddGlossary(string? sourceTerm, string? targetTerm, bool keepOriginal, string? requestId = null, LibraryQueryOptions? options = null)
     {
         var current = _deps.LoadGlossary();
-        var validationError = LibrarySection.ValidateGlossaryDraft(
+        var validationError = GlossaryCsvCodec.ValidateGlossaryDraft(
             sourceTerm,
             targetTerm,
             keepOriginal,
@@ -826,7 +1009,7 @@ internal sealed class LibraryAndEnginesAdapter
             return GetLibraryState(requestId, ok: false, message: "该术语已不存在，请刷新列表。", options: options);
         }
 
-        var validationError = LibrarySection.ValidateGlossaryDraft(
+        var validationError = GlossaryCsvCodec.ValidateGlossaryDraft(
             sourceTerm,
             targetTerm,
             keepOriginal,
@@ -944,7 +1127,7 @@ internal sealed class LibraryAndEnginesAdapter
         var glossary = _deps.LoadGlossary();
         var (glContent, glFile) = normalizedFmt switch
         {
-            "csv" => (LibrarySection.BuildGlossaryCsv(glossary), "PopGlot_Glossary.csv"),
+            "csv" => (GlossaryCsvCodec.BuildGlossaryCsv(glossary), "PopGlot_Glossary.csv"),
             _ => (System.Text.Json.JsonSerializer.Serialize(glossary, ExportJsonOptions), "PopGlot_Glossary.json"),
         };
         return new LibraryExportPayload("library:export", requestId, true, $"已生成 {glossary.Count} 条术语导出内容。", "glossary", normalizedFmt, glContent, glFile, glossary.Count);
@@ -952,7 +1135,7 @@ internal sealed class LibraryAndEnginesAdapter
 
     public LibraryStatePayload ImportGlossaryCsvText(string csvText, bool overwriteExisting, string? requestId = null, LibraryQueryOptions? options = null)
     {
-        var parsed = LibrarySection.ParseGlossaryCsv(csvText);
+        var parsed = GlossaryCsvCodec.ParseGlossaryCsv(csvText);
         if (!parsed.Ok || parsed.ValidEntries.Count == 0)
         {
             var reason = string.IsNullOrWhiteSpace(parsed.ErrorDetail)
@@ -1087,7 +1270,20 @@ internal sealed class LibraryAndEnginesAdapter
             CustomApis: customDtos,
             Comparison: comparisonDto,
             Tray: tray,
-            AffectedId: affectedId);
+            AffectedId: affectedId,
+            LegacyCredentialNotice: SafeGetLegacyCredentialNotice());
+    }
+
+    private string? SafeGetLegacyCredentialNotice()
+    {
+        try
+        {
+            return _deps.GetLegacyCredentialNotice();
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private ComparisonConfigDto BuildComparisonConfig(
@@ -1124,7 +1320,7 @@ internal sealed class LibraryAndEnginesAdapter
             }
         }
 
-        foreach (var fp in new[] { FreeEngineProvider.Auto, FreeEngineProvider.Google, FreeEngineProvider.Bing, FreeEngineProvider.Youdao, FreeEngineProvider.MyMemory, FreeEngineProvider.Yandex })
+        foreach (var fp in new[] { FreeEngineProvider.Auto, FreeEngineProvider.Google, FreeEngineProvider.Bing, FreeEngineProvider.MyMemory, FreeEngineProvider.Yandex, FreeEngineProvider.Tencent, FreeEngineProvider.Volcengine })
         {
             if (shell.IsFreeRouteDisabled(fp)) continue;
             var r = ComparisonEngineRef.ForFreeProvider(fp);
@@ -1266,7 +1462,7 @@ internal sealed class LibraryAndEnginesAdapter
         }
         else if (!string.IsNullOrWhiteSpace(outcome))
         {
-            statusText = ConnectionTestRunner.DescribeFailureOutcome(outcome);
+            statusText = ConnectionTestDiagnostics.ShortLabel(outcome);
             statusTone = "danger";
         }
         else if (compEntry is { AutoExpand: false })
@@ -1309,7 +1505,83 @@ internal sealed class LibraryAndEnginesAdapter
             StatusText: statusText,
             StatusTone: statusTone,
             InComparison: compEntry is not null,
-            ComparisonAutoExpand: compEntry?.AutoExpand ?? true);
+            ComparisonAutoExpand: compEntry?.AutoExpand ?? true,
+            CapabilityMode: profile.CapabilityMode.ToString(),
+            CompatibleModelId: profile.CompatibleModelId ?? string.Empty,
+            Capability: SafeAssessProfileSummary(profile),
+            CredentialOrigin: CredentialOriginBinding.GetBoundOrigin(profile));
+    }
+
+    private EngineCapabilitySummaryDto? SafeAssessProfileSummary(ProviderProfile profile)
+    {
+        try
+        {
+            var assessed = GenerationCapabilityCoordinator.AssessProfile(
+                profile,
+                _deps.GetCoreSettings(),
+                _deps.AssessGenerationPolicy);
+            return GenerationCapabilityCoordinator.ToCapabilitySummary(assessed);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public EnginesAssessmentPayload AssessDraft(AssessEngineDraftCommand cmd, string? requestId = null)
+    {
+        ArgumentNullException.ThrowIfNull(cmd);
+        var config = _deps.LoadConfig();
+        var existing = !string.IsNullOrWhiteSpace(cmd.Id)
+            ? config.Profiles.FirstOrDefault(p => string.Equals(p.Id, cmd.Id.Trim(), StringComparison.Ordinal))
+            : null;
+        var probe = existing is not null ? existing.Clone() : new ProviderProfile();
+        if (!string.IsNullOrWhiteSpace(cmd.ProviderType) &&
+            Enum.TryParse<ProviderType>(cmd.ProviderType, ignoreCase: true, out var pt))
+        {
+            probe.ProviderType = pt;
+        }
+        if (cmd.TextModel is not null)
+        {
+            var trimmedModel = cmd.TextModel.Trim();
+            probe.TextModel = trimmedModel;
+            if (probe.ResolvedExecutionKind == AiConnections.EngineExecutionKind.ChatGptDirect && probe.DirectConnection is not null)
+            {
+                probe.DirectConnection.ModelId = trimmedModel;
+            }
+            else if (probe.CliConnection is not null)
+            {
+                probe.CliConnection.ModelId = trimmedModel;
+                probe.CliConnection.ModelCapability = ManagedModelCapabilityCatalog.ResolveForModelChange(
+                    probe.ResolvedExecutionKind,
+                    probe.CliConnection,
+                    trimmedModel);
+            }
+        }
+        if (cmd.ReasoningLevel is not null)
+        {
+            probe.ReasoningLevel = ServiceDraftCoordinator.NormalizeReasoningLevel(cmd.ReasoningLevel);
+        }
+        if (cmd.ContextTokens is { } ctx) probe.ContextTokens = ctx;
+        if (cmd.OutputTokens is { } outTok) probe.OutputTokens = outTok;
+        if (!string.IsNullOrWhiteSpace(cmd.CapabilityMode) &&
+            Enum.TryParse<GenerationCapabilityMode>(cmd.CapabilityMode, ignoreCase: true, out var capMode))
+        {
+            probe.CapabilityMode = capMode;
+        }
+        if (cmd.CompatibleModelId is not null)
+        {
+            probe.CompatibleModelId = cmd.CompatibleModelId.Trim();
+        }
+        var assessment = GenerationCapabilityCoordinator.AssessProfile(
+            probe,
+            _deps.GetCoreSettings(),
+            _deps.AssessGenerationPolicy);
+        return new EnginesAssessmentPayload(
+            "engines:assessment",
+            requestId,
+            cmd.ViewKey,
+            GenerationCapabilityCoordinator.ToCapabilitySummary(assessment));
     }
 
     private TrayPreviewDto BuildTrayPreview(
@@ -1340,6 +1612,12 @@ internal sealed class LibraryAndEnginesAdapter
                 activeDetail = $"{activeProfile.Name} · {TextRouteMenu.ModelName(activeProfile)}";
                 activeTone = IsProfileExecutableWithDeps(activeProfile, config, out _) ? "ok" : "warn";
             }
+            else if (!config.PreferFreeEngine)
+            {
+                activeLabel = "未选择引擎";
+                activeDetail = "当前仅剩手动线路，请手动选择";
+                activeTone = "warn";
+            }
             else if (shell.FreeEngineProvider == FreeEngineProvider.Custom)
             {
                 var custom = _deps.LoadActiveCustomApi(shell.ActiveCustomTranslationApiId);
@@ -1357,7 +1635,7 @@ internal sealed class LibraryAndEnginesAdapter
 
         var quick = new List<TrayEngineOptionDto>(4);
         var currentProfileId = !config.PreferFreeEngine ? config.TryGetActiveProfile()?.Id : null;
-        if (currentProfileId is null)
+        if (currentProfileId is null && config.PreferFreeEngine)
         {
             quick.Add(new TrayEngineOptionDto(
                 Kind: shell.FreeEngineProvider == FreeEngineProvider.Custom ? "custom" : "free",
@@ -1386,7 +1664,7 @@ internal sealed class LibraryAndEnginesAdapter
 
         if (quick.Count == 0)
         {
-            foreach (var free in new[] { FreeEngineProvider.Google, FreeEngineProvider.Bing, FreeEngineProvider.Youdao })
+            foreach (var free in new[] { FreeEngineProvider.Google, FreeEngineProvider.Bing })
             {
                 if (shell.IsFreeRouteDisabled(free)) continue;
                 quick.Add(new TrayEngineOptionDto(
@@ -1471,6 +1749,21 @@ internal sealed class LibraryAndEnginesAdapter
             return GetEnginesState(requestId, ok: false, message: "无法读取已保存的密钥。请检查凭据库后重试。");
         }
 
+        var isLocal = ProviderSettings.IsLocalBaseUrl(baseUrl);
+        var sameOrigin = existing is not null && CredentialOriginBinding.CanReuseStoredCredential(existing, baseUrl);
+        var hadStoredKeyForOldOrigin = existing is not null && !string.IsNullOrEmpty(SafeLoadProfileKey(existing, config));
+        if (!CredentialOriginBinding.ValidateOriginChangeForSave(
+                existing,
+                baseUrl,
+                typedKey,
+                cmd.ClearKey,
+                isLocal,
+                hadStoredKeyForOldOrigin,
+                out var originChangeError))
+        {
+            return GetEnginesState(requestId, ok: false, message: originChangeError);
+        }
+
         var keyChanged = false;
         var keyWritten = false;
         if (cmd.ClearKey)
@@ -1488,7 +1781,6 @@ internal sealed class LibraryAndEnginesAdapter
             keyChanged = true;
         }
 
-        var isLocal = ProviderSettings.IsLocalBaseUrl(baseUrl);
         var draft = existing is not null ? existing.Clone() : new ProviderProfile();
         draft.Id = profileId;
         draft.Name = name;
@@ -1527,7 +1819,47 @@ internal sealed class LibraryAndEnginesAdapter
         {
             draft.OutputTokens = outTokens;
         }
+        if (cmd.CapabilityMode is not null)
+        {
+            draft.CapabilityMode = Enum.TryParse<GenerationCapabilityMode>(cmd.CapabilityMode, ignoreCase: true, out var parsedMode)
+                ? parsedMode
+                : GenerationCapabilityMode.FollowModel;
+        }
+        if (cmd.CompatibleModelId is not null)
+        {
+            draft.CompatibleModelId = cmd.CompatibleModelId.Trim();
+        }
+        try
+        {
+            var assessment = GenerationCapabilityCoordinator.AssessProfile(
+                draft,
+                _deps.GetCoreSettings(),
+                _deps.AssessGenerationPolicy);
+            if (!assessment.IsValid)
+            {
+                if (keyChanged)
+                {
+                    TryRestoreCredential(credentialTarget, previousKey, hadPreviousKey);
+                }
+                return GetEnginesState(requestId, ok: false, message: assessment.ConflictReason ?? "当前生成参数或思考级别配置存在冲突，请调整后再保存。");
+            }
+        }
+        catch (Exception ex) when (ex is InvalidOperationException)
+        {
+            if (keyChanged)
+            {
+                TryRestoreCredential(credentialTarget, previousKey, hadPreviousKey);
+            }
+            return GetEnginesState(requestId, ok: false, message: ex.Message);
+        }
         draft.CredentialTarget = credentialTarget;
+        draft.CredentialOrigin = CredentialOriginBinding.ResolveSaveCredentialOrigin(
+            existing,
+            baseUrl,
+            keyWritten,
+            cmd.ClearKey,
+            hadPreviousKey || hadStoredKeyForOldOrigin);
+        draft.CredentialCleared = cmd.ClearKey || (!keyWritten && (existing?.CredentialCleared == true));
         draft.IsLocal = isLocal;
         draft.IsEnabled = cmd.IsEnabled;
         if (cmd.AllowLanEndpoints is { } allowLan)
@@ -1536,7 +1868,7 @@ internal sealed class LibraryAndEnginesAdapter
         }
         draft.CredentialRevision = (existing?.CredentialRevision ?? 0) + (keyChanged ? 1 : 0);
 
-        var credentialAvailable = isLocal || keyWritten || (!cmd.ClearKey && hadPreviousKey);
+        var credentialAvailable = isLocal || keyWritten || (sameOrigin && !cmd.ClearKey && hadStoredKeyForOldOrigin);
         var evidence = ProfileVerification.Decide(
             pending: null,
             pendingOutcome: null,
@@ -1624,6 +1956,7 @@ internal sealed class LibraryAndEnginesAdapter
             return GetEnginesState(requestId, ok: false, message: "该引擎已不存在，请刷新列表。");
         }
 
+        var manualSelectionRequired = false;
         if (!enabled && wasActive)
         {
             var activeAfter = !updated.PreferFreeEngine
@@ -1635,14 +1968,17 @@ internal sealed class LibraryAndEnginesAdapter
                 : null;
             if (activeAfter is null)
             {
-                SwitchToFallbackActiveEngine(excludedProfileId: trimmedId);
+                manualSelectionRequired = !SwitchToFallbackActiveEngine(excludedProfileId: trimmedId);
             }
         }
 
+        var msg = manualSelectionRequired
+            ? $"「{profile.Name}」已停用；剩余线路仅支持手动选择，请在下方手动选择要使用的线路。"
+            : $"「{profile.Name}」{(enabled ? "已启用" : "已停用")}。";
         return GetEnginesState(
             requestId,
             ok: true,
-            message: $"「{profile.Name}」{(enabled ? "已启用" : "已停用")}。");
+            message: msg);
     }
 
     public EnginesStatePayload ActivateEngine(string? kind, string? id, string? requestId = null)
@@ -1717,11 +2053,12 @@ internal sealed class LibraryAndEnginesAdapter
             _sessionProfileLatencies.Remove(trimmedId);
         }
 
+        var manualSelectionRequired = false;
         if (wasTextDefault)
         {
             if (config.PreferFreeEngine || config.TryGetActiveProfile() is null)
             {
-                SwitchToFallbackActiveEngine(excludedProfileId: trimmedId);
+                manualSelectionRequired = !SwitchToFallbackActiveEngine(excludedProfileId: trimmedId);
             }
             try
             {
@@ -1732,7 +2069,12 @@ internal sealed class LibraryAndEnginesAdapter
             }
         }
 
-        return GetEnginesState(requestId, ok: true, message: $"已移除引擎「{deleted.Name}」。");
+        return GetEnginesState(
+            requestId,
+            ok: true,
+            message: manualSelectionRequired
+                ? $"已移除引擎「{deleted.Name}」；剩余线路仅支持手动选择，请在下方手动选择要使用的线路。"
+                : $"已移除引擎「{deleted.Name}」。");
     }
 
     public async Task<(EngineTestResultPayload Result, EnginesStatePayload State)> TestProfileAsync(
@@ -1759,30 +2101,98 @@ internal sealed class LibraryAndEnginesAdapter
 
             if (existing is not null && existing.ExecutionFacts.IsManagedExecution)
             {
+                var managedDraft = existing.Clone();
+                if (!string.IsNullOrWhiteSpace(cmd.TextModel))
+                {
+                    var draftModel = cmd.TextModel.Trim();
+                    managedDraft.TextModel = draftModel;
+                    if (managedDraft.ResolvedExecutionKind == AiConnections.EngineExecutionKind.ChatGptDirect && managedDraft.DirectConnection is not null)
+                    {
+                        managedDraft.DirectConnection.ModelId = draftModel;
+                    }
+                    else if (managedDraft.CliConnection is not null)
+                    {
+                        managedDraft.CliConnection.ModelId = draftModel;
+                        managedDraft.CliConnection.ModelCapability = ManagedModelCapabilityCatalog.ResolveForModelChange(
+                            managedDraft.ResolvedExecutionKind,
+                            managedDraft.CliConnection,
+                            draftModel);
+                    }
+                }
+                if (cmd.ReasoningLevel is not null)
+                {
+                    managedDraft.ReasoningLevel = ServiceDraftCoordinator.NormalizeReasoningLevel(cmd.ReasoningLevel);
+                }
+                var managedAssessment = GenerationCapabilityCoordinator.AssessManaged(managedDraft);
+                if (!managedAssessment.IsValid)
+                {
+                    var conflict = managedAssessment.ConflictReason ?? "思考配置不受支持。";
+                    return (new EngineTestResultPayload("engines:test-result", requestId, existing.Id, false, "policy", null, conflict,
+                        ProtocolLabel: GenerationCapabilityCoordinator.DescribeProtocolName(ProviderType.OpenAiResponses, managedDraft.ResolvedExecutionKind),
+                        ModelId: TextRouteMenu.ModelName(managedDraft),
+                        EffectiveReasoning: managedAssessment.WireControlPreview,
+                        HasResponseBody: false,
+                        UpstreamConfirmed: false,
+                        Detail: conflict),
+                        GetEnginesState(requestId, ok: false, message: conflict));
+                }
+
+                var draftMatchesSaved = string.Equals(
+                    ProfileVerification.EvidenceFingerprint(managedDraft, false),
+                    ProfileVerification.EvidenceFingerprint(existing, false),
+                    StringComparison.Ordinal);
                 var sw = Stopwatch.StartNew();
                 try
                 {
-                    var response = await _deps.TestManagedProfileAsync(existing.Clone(), cancellationToken).ConfigureAwait(false);
+                    var response = await _deps.TestManagedProfileAsync(managedDraft, cancellationToken).ConfigureAwait(false);
                     sw.Stop();
+                    var summary = GenerationCapabilityCoordinator.SummarizeTestOutcome(managedDraft, null, response);
                     if (response.Result.IsPartial || string.IsNullOrWhiteSpace(response.Result.TranslatedText))
                     {
                         var failMsg = TranslationStatusText.FailureReason(response.Result.Warnings) ?? "连接测试未完整返回";
-                        var failRes = new EngineTestResultPayload("engines:test-result", requestId, existing.Id, false, "fail", sw.ElapsedMilliseconds, failMsg);
+                        // A saved configuration that now answers incompletely must not keep its old success mark.
+                        if (draftMatchesSaved)
+                        {
+                            var lease = ProfileVerification.Capture(existing, false);
+                            ProfileManager.TryPatchVerification(lease, "fail", DateTime.UtcNow);
+                        }
+                        var failRes = new EngineTestResultPayload("engines:test-result", requestId, existing.Id, false, "fail", sw.ElapsedMilliseconds, failMsg,
+                            summary.ProtocolLabel, summary.ModelId, summary.EffectiveReasoning, summary.HasBody, summary.UpstreamConfirmed, summary.FinishReason, summary.StatusCode, summary.Detail);
                         return (failRes, GetEnginesState(requestId, ok: false, message: failMsg));
                     }
-                    lock (_latencyGate) { _sessionProfileLatencies[existing.Id] = sw.ElapsedMilliseconds; }
-                    var lease = ProfileVerification.Capture(existing, false);
-                    ProfileManager.TryPatchVerification(lease, "ok", DateTime.UtcNow);
-                    var okMsg = $"{existing.Name} 连接正常（{TranslationElapsedText.ForMilliseconds(sw.ElapsedMilliseconds)}）";
-                    return (new EngineTestResultPayload("engines:test-result", requestId, existing.Id, true, "ok", sw.ElapsedMilliseconds, okMsg),
+                    if (draftMatchesSaved)
+                    {
+                        lock (_latencyGate) { _sessionProfileLatencies[existing.Id] = sw.ElapsedMilliseconds; }
+                        var lease = ProfileVerification.Capture(existing, false);
+                        ProfileManager.TryPatchVerification(lease, "ok", DateTime.UtcNow);
+                    }
+                    var okMsg = draftMatchesSaved
+                        ? $"{managedDraft.Name} 连接正常（{TranslationElapsedText.ForMilliseconds(sw.ElapsedMilliseconds)}）"
+                        : $"{managedDraft.Name}（未保存草稿）测试通过（{TranslationElapsedText.ForMilliseconds(sw.ElapsedMilliseconds)}）";
+                    return (new EngineTestResultPayload("engines:test-result", requestId, existing.Id, true, "ok", sw.ElapsedMilliseconds, okMsg,
+                        summary.ProtocolLabel, summary.ModelId, summary.EffectiveReasoning, summary.HasBody, summary.UpstreamConfirmed, summary.FinishReason, summary.StatusCode, summary.Detail),
                         GetEnginesState(requestId, ok: true, message: okMsg));
                 }
                 catch (Exception ex)
                 {
                     sw.Stop();
                     var outcome = ConnectionTestDiagnostics.Classify(ex);
-                    var msg = $"{existing.Name} · {ConnectionTestRunner.DescribeFailureOutcome(outcome)}";
-                    return (new EngineTestResultPayload("engines:test-result", requestId, existing.Id, false, outcome, sw.ElapsedMilliseconds, msg),
+                    // Same contract as the HTTP path: a failed re-test of the saved configuration
+                    // replaces the recorded evidence, except for a cancel, which proves nothing.
+                    if (draftMatchesSaved && ConnectionTestDiagnostics.ShouldRecordEvidence(outcome))
+                    {
+                        var lease = ProfileVerification.Capture(existing, false);
+                        ProfileManager.TryPatchVerification(lease, outcome, DateTime.UtcNow);
+                    }
+                    var detail = ConnectionTestDiagnostics.DescribeBackendDetail(ex, outcome);
+                    var msg = $"{managedDraft.Name} · {ConnectionTestDiagnostics.DescribeBackendSummary(ex, outcome)}";
+                    return (new EngineTestResultPayload("engines:test-result", requestId, existing.Id, false, outcome, sw.ElapsedMilliseconds, msg,
+                        ProtocolLabel: GenerationCapabilityCoordinator.DescribeProtocolName(ProviderType.OpenAiResponses, managedDraft.ResolvedExecutionKind),
+                        ModelId: TextRouteMenu.ModelName(managedDraft),
+                        EffectiveReasoning: managedAssessment.WireControlPreview,
+                        HasResponseBody: false,
+                        UpstreamConfirmed: false,
+                        Detail: detail),
                         GetEnginesState(requestId, ok: false, message: msg));
                 }
             }
@@ -1796,15 +2206,33 @@ internal sealed class LibraryAndEnginesAdapter
             {
                 providerType = existing?.ProviderType ?? ProviderType.OpenAiCompatible;
             }
+            var draftReasoning = cmd.ReasoningLevel is not null
+                ? ServiceDraftCoordinator.NormalizeReasoningLevel(cmd.ReasoningLevel)
+                : ServiceDraftCoordinator.NormalizeReasoningLevel(existing?.ReasoningLevel);
+            var draftContext = cmd.ContextTokens ?? existing?.ContextTokens ?? 0;
+            var draftOutput = cmd.OutputTokens ?? existing?.OutputTokens ?? 0;
+            var draftCapMode = cmd.CapabilityMode is not null &&
+                Enum.TryParse<GenerationCapabilityMode>(cmd.CapabilityMode, ignoreCase: true, out var parsedCap)
+                    ? parsedCap
+                    : existing?.CapabilityMode ?? GenerationCapabilityMode.FollowModel;
+            var draftCompatibleModel = cmd.CompatibleModelId is not null
+                ? cmd.CompatibleModelId.Trim()
+                : (existing?.CompatibleModelId ?? string.Empty);
 
             var typedKey = cmd.ApiKey?.Trim();
             if (ProfileVerification.IsMaskNotAKey(typedKey))
             {
-                typedKey = null;
+                const string maskMsg = "占位圆点不是 API Key，请粘贴真实密钥后再试。";
+                return (new EngineTestResultPayload("engines:test-result", requestId, profileId, false, "auth", null, maskMsg),
+                    GetEnginesState(requestId, ok: false, message: maskMsg));
             }
 
-            var storedKey = existing is not null ? SafeLoadProfileKey(existing, config) : null;
-            var effectiveKey = cmd.ClearKey ? null : (!string.IsNullOrEmpty(typedKey) ? typedKey : storedKey);
+            var effectiveKey = CredentialOriginBinding.ResolveDraftApiKey(
+                cmd.ApiKey,
+                cmd.ClearKey,
+                existing,
+                baseUrl,
+                prof => SafeLoadProfileKey(prof, config, baseUrl));
             var isLocal = ProviderSettings.IsLocalBaseUrl(baseUrl);
 
             if (string.IsNullOrWhiteSpace(baseUrl))
@@ -1827,41 +2255,89 @@ internal sealed class LibraryAndEnginesAdapter
             }
 
             var core = _deps.GetCoreSettings();
-            var draftSettings = (existing is not null ? existing.ToProviderSettings(core) : core) with
+            var draftProfile = existing is not null ? existing.Clone() : new ProviderProfile();
+            draftProfile.ProviderType = providerType;
+            draftProfile.ApiBaseUrl = baseUrl;
+            draftProfile.TextEndpoint = textEndpoint;
+            draftProfile.TextModel = textModel;
+            draftProfile.SupportsText = true;
+            draftProfile.AllowLanEndpoints = cmd.AllowLanEndpoints ?? existing?.AllowLanEndpoints ?? false;
+            draftProfile.AllowInsecureTls = cmd.AllowInsecureTls ?? existing?.AllowInsecureTls ?? false;
+            draftProfile.ReasoningLevel = draftReasoning;
+            draftProfile.ContextTokens = draftContext;
+            draftProfile.OutputTokens = draftOutput;
+            draftProfile.CapabilityMode = draftCapMode;
+            draftProfile.CompatibleModelId = draftCompatibleModel;
+
+            var draftSettings = draftProfile.ToProviderSettings(core) with
             {
-                ProviderType = providerType,
-                ApiBaseUrl = baseUrl,
-                TextEndpoint = textEndpoint,
-                TextModel = textModel,
-                SupportsText = true,
-                AllowLanEndpoints = cmd.AllowLanEndpoints ?? existing?.AllowLanEndpoints ?? core.AllowLanEndpoints,
                 ApiKeyConfigured = !string.IsNullOrWhiteSpace(effectiveKey) || isLocal,
             };
+            var preAssessment = _deps.AssessGenerationPolicy is not null || NativeDllAvailableForDraftTest()
+                ? SafeAssessHttp(draftSettings)
+                : null;
+            if (preAssessment is { IsValid: false })
+            {
+                var conflict = preAssessment.ConflictReason ?? "生成策略配置冲突。";
+                return (new EngineTestResultPayload("engines:test-result", requestId, profileId, false, "policy", null, conflict,
+                    ProtocolLabel: GenerationCapabilityCoordinator.DescribeProtocolName(providerType),
+                    ModelId: textModel,
+                    EffectiveReasoning: preAssessment.WireControlPreview,
+                    HasResponseBody: false,
+                    UpstreamConfirmed: false,
+                    Detail: conflict),
+                    GetEnginesState(requestId, ok: false, message: conflict));
+            }
+
+            var credentialAvailable = !string.IsNullOrWhiteSpace(effectiveKey) || isLocal;
+            var draftMatchesSavedHttp = existing is not null &&
+                string.IsNullOrWhiteSpace(typedKey) &&
+                !cmd.ClearKey &&
+                string.Equals(
+                    ProfileVerification.EvidenceFingerprint(draftProfile, credentialAvailable),
+                    ProfileVerification.EvidenceFingerprint(existing, credentialAvailable),
+                    StringComparison.Ordinal);
 
             var watch = Stopwatch.StartNew();
             try
             {
-                _ = await _deps.TestConnectionDraftAsync(
+                var response = await _deps.TestConnectionDraftAsync(
                     draftSettings,
-                    string.IsNullOrWhiteSpace(effectiveKey) ? "local" : effectiveKey).ConfigureAwait(false);
+                    string.IsNullOrWhiteSpace(effectiveKey) ? string.Empty : effectiveKey).ConfigureAwait(false);
                 watch.Stop();
                 var ms = watch.ElapsedMilliseconds;
+                var summary = GenerationCapabilityCoordinator.SummarizeTestOutcome(draftProfile, draftSettings, response);
 
-                if (existing is not null && string.IsNullOrWhiteSpace(typedKey))
+                if (response.Result.IsPartial || string.IsNullOrWhiteSpace(response.Result.TranslatedText))
+                {
+                    var incompleteMsg = TranslationStatusText.FailureReason(response.Result.Warnings)
+                        ?? (string.IsNullOrWhiteSpace(response.Result.TranslatedText)
+                            ? "上游返回了 HTTP 200 但响应正文为空。"
+                            : "上游连接测试返回不完整。");
+                    // HTTP 200 with an unusable body is a failed test of the saved configuration.
+                    if (draftMatchesSavedHttp && existing is not null)
+                    {
+                        var lease = ProfileVerification.Capture(existing, credentialAvailable);
+                        ProfileManager.TryPatchVerification(lease, "parse", DateTime.UtcNow);
+                    }
+                    var incPayload = new EngineTestResultPayload("engines:test-result", requestId, profileId, false, "parse", ms, incompleteMsg,
+                        summary.ProtocolLabel, summary.ModelId, summary.EffectiveReasoning, summary.HasBody, summary.UpstreamConfirmed, summary.FinishReason, summary.StatusCode, summary.Detail);
+                    return (incPayload, GetEnginesState(requestId, ok: false, message: incompleteMsg));
+                }
+
+                if (draftMatchesSavedHttp && existing is not null)
                 {
                     lock (_latencyGate) { _sessionProfileLatencies[existing.Id] = ms; }
-                    if (string.Equals(existing.ApiBaseUrl, baseUrl, StringComparison.OrdinalIgnoreCase) &&
-                        string.Equals(existing.TextModel, textModel, StringComparison.Ordinal) &&
-                        existing.ProviderType == providerType)
-                    {
-                        var lease = ProfileVerification.Capture(existing, !string.IsNullOrWhiteSpace(effectiveKey) || isLocal);
-                        ProfileManager.TryPatchVerification(lease, "ok", DateTime.UtcNow);
-                    }
+                    var lease = ProfileVerification.Capture(existing, credentialAvailable);
+                    ProfileManager.TryPatchVerification(lease, "ok", DateTime.UtcNow);
                 }
 
                 var displayName = string.IsNullOrWhiteSpace(cmd.Name) ? (existing?.Name ?? "引擎") : cmd.Name.Trim();
-                var okMsg = $"{displayName} 测速正常（{TranslationElapsedText.ForMilliseconds(ms)}）";
-                return (new EngineTestResultPayload("engines:test-result", requestId, profileId, true, "ok", ms, okMsg),
+                var okMsg = existing is not null && !draftMatchesSavedHttp
+                    ? $"{displayName}（未保存草稿）测试正常（{TranslationElapsedText.ForMilliseconds(ms)}）"
+                    : $"{displayName} 测速正常（{TranslationElapsedText.ForMilliseconds(ms)}）";
+                return (new EngineTestResultPayload("engines:test-result", requestId, profileId, true, "ok", ms, okMsg,
+                    summary.ProtocolLabel, summary.ModelId, summary.EffectiveReasoning, summary.HasBody, summary.UpstreamConfirmed, summary.FinishReason, summary.StatusCode, summary.Detail),
                     GetEnginesState(requestId, ok: true, message: okMsg));
             }
             catch (Exception ex)
@@ -1869,19 +2345,21 @@ internal sealed class LibraryAndEnginesAdapter
                 watch.Stop();
                 var outcome = ConnectionTestDiagnostics.Classify(ex);
                 var ms = watch.ElapsedMilliseconds;
-                if (existing is not null &&
-                    string.IsNullOrWhiteSpace(typedKey) &&
-                    string.Equals(existing.ApiBaseUrl, baseUrl, StringComparison.OrdinalIgnoreCase) &&
-                    string.Equals(existing.TextModel, textModel, StringComparison.Ordinal) &&
-                    existing.ProviderType == providerType)
+                if (draftMatchesSavedHttp && existing is not null && ConnectionTestDiagnostics.ShouldRecordEvidence(outcome))
                 {
-                    var lease = ProfileVerification.Capture(existing, !string.IsNullOrWhiteSpace(effectiveKey) || isLocal);
+                    var lease = ProfileVerification.Capture(existing, credentialAvailable);
                     ProfileManager.TryPatchVerification(lease, outcome, DateTime.UtcNow);
                 }
-                var detail = ConnectionTestRunner.DescribeFailureOutcome(outcome);
+                var detail = ConnectionTestDiagnostics.DescribeDetail(ex, outcome);
                 var displayName = string.IsNullOrWhiteSpace(cmd.Name) ? (existing?.Name ?? "引擎") : cmd.Name.Trim();
                 var errMsg = $"{displayName} · {detail}";
-                return (new EngineTestResultPayload("engines:test-result", requestId, profileId, false, outcome, ms, errMsg),
+                return (new EngineTestResultPayload("engines:test-result", requestId, profileId, false, outcome, ms, errMsg,
+                    ProtocolLabel: GenerationCapabilityCoordinator.DescribeProtocolName(providerType),
+                    ModelId: textModel,
+                    EffectiveReasoning: preAssessment?.WireControlPreview ?? draftReasoning,
+                    HasResponseBody: false,
+                    UpstreamConfirmed: false,
+                    Detail: detail),
                     GetEnginesState(requestId, ok: false, message: errMsg));
             }
         }
@@ -1914,20 +2392,22 @@ internal sealed class LibraryAndEnginesAdapter
         var wasActive = config.PreferFreeEngine && shell.FreeEngineProvider == provider;
         var updatedShell = _deps.UpdateShellSettings(s => s.WithFreeRouteEnabled(provider, enabled));
 
+        var manualSelectionRequired = false;
         if (!enabled)
         {
-            var anyConcreteFreeLeft = updatedShell.FreeEngineConsent != FreeEngineConsent.Denied &&
-                ConcreteFreeProviders.Any(fp => !updatedShell.IsFreeRouteDisabled(fp));
-            if (wasActive || (config.PreferFreeEngine && updatedShell.FreeEngineProvider == FreeEngineProvider.Auto && !anyConcreteFreeLeft))
+            var anyAutoFreeLeft = updatedShell.HasAnyAutoFreeRouteEnabled();
+            if (wasActive || (config.PreferFreeEngine && updatedShell.FreeEngineProvider == FreeEngineProvider.Auto && !anyAutoFreeLeft))
             {
-                SwitchToFallbackActiveEngine(excludedFreeProvider: provider);
+                manualSelectionRequired = !SwitchToFallbackActiveEngine(excludedFreeProvider: provider);
             }
         }
 
         return GetEnginesState(
             requestId,
             ok: true,
-            message: $"公共线路「{EngineWording.NameFor(provider)}」{(enabled ? "已启用" : "已停用")}。");
+            message: manualSelectionRequired
+                ? $"公共线路「{EngineWording.NameFor(provider)}」已停用；剩余线路仅支持手动选择，请在下方手动选择要使用的线路。"
+                : $"公共线路「{EngineWording.NameFor(provider)}」{(enabled ? "已启用" : "已停用")}。");
     }
 
     public async Task<(EngineTestResultPayload Result, EnginesStatePayload State)> ProbeFreeRouteAsync(
@@ -2142,7 +2622,11 @@ internal sealed class LibraryAndEnginesAdapter
         return GetEnginesState(requestId, ok: true, message: msg);
     }
 
-    public async Task<EnginesStatePayload> UpdateManagedProfileModelAsync(string? id, string? modelId, string? requestId = null)
+    public async Task<EnginesStatePayload> UpdateManagedProfileModelAsync(
+        string? id,
+        string? modelId,
+        string? requestId = null,
+        string? reasoningLevel = null)
     {
         if (string.IsNullOrWhiteSpace(id))
         {
@@ -2163,6 +2647,35 @@ internal sealed class LibraryAndEnginesAdapter
             return GetEnginesState(requestId, ok: false, message: "该引擎已不存在，请刷新列表。");
         }
 
+        var preview = existing.Clone();
+        if (preview.ResolvedExecutionKind == EngineExecutionKind.ChatGptDirect && preview.DirectConnection is not null)
+        {
+            preview.DirectConnection.ModelId = trimmedModel;
+            preview.TextModel = trimmedModel;
+        }
+        else if (preview.CliConnection is not null)
+        {
+            preview.CliConnection.ModelId = trimmedModel;
+            preview.CliConnection.ModelCapability = ManagedModelCapabilityCatalog.ResolveForModelChange(
+                preview.ResolvedExecutionKind,
+                preview.CliConnection,
+                trimmedModel);
+            preview.TextModel = trimmedModel;
+        }
+        else
+        {
+            return GetEnginesState(requestId, ok: false, message: "此托管连接不支持修改模型。");
+        }
+        if (reasoningLevel is not null)
+        {
+            preview.ReasoningLevel = ServiceDraftCoordinator.NormalizeReasoningLevel(reasoningLevel);
+        }
+        var assessed = GenerationCapabilityCoordinator.AssessManaged(preview);
+        if (!assessed.IsValid)
+        {
+            return GetEnginesState(requestId, ok: false, message: assessed.ConflictReason ?? "思考配置不受支持。");
+        }
+
         if (existing.ResolvedExecutionKind == EngineExecutionKind.ChatGptDirect && existing.DirectConnection is not null)
         {
             existing.DirectConnection.ModelId = trimmedModel;
@@ -2170,15 +2683,34 @@ internal sealed class LibraryAndEnginesAdapter
         else if (existing.CliConnection is not null)
         {
             existing.CliConnection.ModelId = trimmedModel;
+            existing.CliConnection.ModelCapability = ManagedModelCapabilityCatalog.ResolveForModelChange(
+                existing.ResolvedExecutionKind,
+                existing.CliConnection,
+                trimmedModel);
         }
-        else
+        existing.TextModel = trimmedModel;
+        if (reasoningLevel is not null)
         {
-            return GetEnginesState(requestId, ok: false, message: "此托管连接不支持修改模型。");
+            existing.ReasoningLevel = ServiceDraftCoordinator.NormalizeReasoningLevel(reasoningLevel);
         }
 
         await _deps.SaveConfigAsync(config).ConfigureAwait(false);
-        return GetEnginesState(requestId, ok: true, message: $"已更新「{existing.Name}」模型为 {trimmedModel}。");
+        return GetEnginesState(requestId, ok: true, message: $"已更新「{existing.Name}」配置（模型 {trimmedModel} · 思考 {existing.ReasoningLevel}）。");
     }
+
+    private GenerationPolicyAssessmentDto? SafeAssessHttp(ProviderSettings settings)
+    {
+        try
+        {
+            return GenerationCapabilityCoordinator.AssessHttp(settings, _deps.AssessGenerationPolicy);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static bool NativeDllAvailableForDraftTest() => true;
 
     public EnginesStatePayload ToggleCustomApi(string? id, bool enabled, string? requestId = null)
     {
@@ -2209,12 +2741,18 @@ internal sealed class LibraryAndEnginesAdapter
 
         _deps.SetCustomApiEnabled(trimmedId, enabled);
 
+        var manualSelectionRequired = false;
         if (!enabled && wasActive)
         {
-            SwitchToFallbackActiveEngine(excludedCustomApiId: trimmedId);
+            manualSelectionRequired = !SwitchToFallbackActiveEngine(excludedCustomApiId: trimmedId);
         }
 
-        return GetEnginesState(requestId, ok: true, message: enabled ? "已启用自定义翻译 API。" : "已停用自定义翻译 API。");
+        return GetEnginesState(
+            requestId,
+            ok: true,
+            message: manualSelectionRequired
+                ? "已停用自定义翻译 API；剩余线路仅支持手动选择，请在下方手动选择要使用的线路。"
+                : (enabled ? "已启用自定义翻译 API。" : "已停用自定义翻译 API。"));
     }
 
     public EnginesStatePayload DeleteCustomApi(string? id, string? requestId = null)
@@ -2239,11 +2777,17 @@ internal sealed class LibraryAndEnginesAdapter
         {
             try { DeleteCustomApiCredentials(existing); } catch { }
         }
+        var manualSelectionRequired = false;
         if (wasActive)
         {
-            SwitchToFallbackActiveEngine(excludedCustomApiId: trimmedId);
+            manualSelectionRequired = !SwitchToFallbackActiveEngine(excludedCustomApiId: trimmedId);
         }
-        return GetEnginesState(requestId, ok: true, message: "已删除自定义翻译 API。");
+        return GetEnginesState(
+            requestId,
+            ok: true,
+            message: manualSelectionRequired
+                ? "已删除自定义翻译 API；剩余线路仅支持手动选择，请在下方手动选择要使用的线路。"
+                : "已删除自定义翻译 API。");
     }
 
     public async Task<EnginesStatePayload> ToggleOfflineModeAsync(string? requestId = null)
@@ -2277,7 +2821,7 @@ internal sealed class LibraryAndEnginesAdapter
         return count;
     }
 
-    private void SwitchToFallbackActiveEngine(
+    private bool SwitchToFallbackActiveEngine(
         string? excludedProfileId = null,
         string? excludedCustomApiId = null,
         FreeEngineProvider? excludedFreeProvider = null)
@@ -2291,7 +2835,7 @@ internal sealed class LibraryAndEnginesAdapter
             if (!profile.IsEnabled || !profile.SupportsText) continue;
             if (excludedProfileId is not null && string.Equals(profile.Id, excludedProfileId, StringComparison.Ordinal)) continue;
             var (ok, _) = _deps.SwitchActiveProfile(profile.Id);
-            if (ok) return;
+            if (ok) return true;
         }
 
         foreach (var custom in customApis)
@@ -2299,19 +2843,37 @@ internal sealed class LibraryAndEnginesAdapter
             if (!custom.IsEnabled) continue;
             if (excludedCustomApiId is not null && string.Equals(custom.Id, excludedCustomApiId, StringComparison.Ordinal)) continue;
             var (ok, _) = _deps.SwitchToCustomApi(custom.Id);
-            if (ok) return;
+            if (ok) return true;
         }
 
         if (shell.FreeEngineConsent != FreeEngineConsent.Denied)
         {
-            foreach (var fp in ConcreteFreeProviders)
+            foreach (var fp in ShellSettings.AutoEligibleFreeProviders)
             {
                 if (excludedFreeProvider == fp || shell.IsFreeRouteDisabled(fp)) continue;
                 var (ok, _) = _deps.SwitchToFreeEngine(fp);
-                if (ok) return;
+                if (ok) return true;
             }
-            _deps.SwitchToFreeEngine(FreeEngineProvider.Auto);
         }
+
+        if (config.PreferFreeEngine &&
+            (shell.FreeEngineProvider == FreeEngineProvider.Auto ||
+             shell.IsFreeRouteDisabled(shell.FreeEngineProvider) ||
+             excludedFreeProvider == shell.FreeEngineProvider ||
+             (shell.FreeEngineProvider == FreeEngineProvider.Custom && excludedCustomApiId is not null)))
+        {
+            config.PreferFreeEngine = false;
+            config.ActiveProfileId = string.Empty;
+            try
+            {
+                _deps.SaveConfigAsync(config).GetAwaiter().GetResult();
+                _deps.ApplyActiveToCoreAsync(config).GetAwaiter().GetResult();
+            }
+            catch
+            {
+            }
+        }
+        return false;
     }
 
     private void UpdateComparisonStandby(string profileId, bool standby)
@@ -2362,14 +2924,14 @@ internal sealed class LibraryAndEnginesAdapter
     {
         try
         {
+            if (profile.CredentialCleared || !CredentialOriginBinding.CanReuseStoredCredential(profile, profile.ApiBaseUrl))
+            {
+                return false;
+            }
             var target = string.IsNullOrWhiteSpace(profile.CredentialTarget)
                 ? $"PopGlot/provider/{profile.Id}"
                 : profile.CredentialTarget;
-            if (_deps.HasApiKey(target)) return true;
-            var active = config.TryGetActiveProfile();
-            return active is not null &&
-                   string.Equals(active.Id, profile.Id, StringComparison.Ordinal) &&
-                   _deps.HasApiKey(CredentialStore.DefaultTargetName);
+            return _deps.HasApiKey(target);
         }
         catch
         {
@@ -2377,21 +2939,19 @@ internal sealed class LibraryAndEnginesAdapter
         }
     }
 
-    private string? SafeLoadProfileKey(ProviderProfile profile, CoreProductConfig config)
+    private string? SafeLoadProfileKey(ProviderProfile profile, CoreProductConfig config, string? targetBaseUrl = null)
     {
         try
         {
+            if (profile.CredentialCleared || !CredentialOriginBinding.CanReuseStoredCredential(profile, targetBaseUrl ?? profile.ApiBaseUrl))
+            {
+                return null;
+            }
             var target = string.IsNullOrWhiteSpace(profile.CredentialTarget)
                 ? $"PopGlot/provider/{profile.Id}"
                 : profile.CredentialTarget;
             var key = _deps.LoadApiKey(target);
-            if (!string.IsNullOrEmpty(key)) return key;
-            var active = config.TryGetActiveProfile();
-            if (active is not null && string.Equals(active.Id, profile.Id, StringComparison.Ordinal))
-            {
-                return _deps.LoadApiKey(CredentialStore.DefaultTargetName);
-            }
-            return null;
+            return string.IsNullOrEmpty(key) ? null : key;
         }
         catch
         {
@@ -2575,6 +3135,8 @@ internal sealed class LibraryAndEnginesAdapter
         FreeEngineProvider.Youdao => "dict.youdao.com（词典释义与短语）",
         FreeEngineProvider.MyMemory => "api.mymemory.translated.net（≤ 500 字节）",
         FreeEngineProvider.Yandex => "translate.yandex.net（手动句子翻译）",
+        FreeEngineProvider.Tencent => "transmart.qq.com（免费网页接口 · 手动实验线路，非腾讯云 API）",
+        FreeEngineProvider.Volcengine => "translate.volcengine.com（免费网页接口 · 手动实验线路，非豆包/方舟）",
         _ => string.Empty,
     };
 }

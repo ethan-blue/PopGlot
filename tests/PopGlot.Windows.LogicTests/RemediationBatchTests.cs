@@ -4,7 +4,6 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
-using PopGlot.Windows.Sections;
 using PopGlot.Windows.Services;
 using PopGlot.Windows.Services.AiConnections;
 
@@ -15,7 +14,7 @@ namespace PopGlot.Windows.LogicTests;
 /// hidden-panel terminal honesty, panel-scoped auto-copy wording, quick-search
 /// retry/clear affordances, panel Ctrl+S star, and Esc-first menu dismissal.
 /// Offscreen/isolated only; clipboard writes use the sanctioned
-/// <see cref="Helpers.ClipboardWriterOverride"/> hook, never a real send.
+/// <see cref="UiUiHelpers.ClipboardWriterOverride"/> hook, never a real send.
 /// </summary>
 internal static class RemediationBatchTests
 {
@@ -104,8 +103,8 @@ internal static class RemediationBatchTests
     {
         EnsureApp();
         var writes = new List<string>();
-        var originalWriter = Helpers.ClipboardWriterOverride;
-        Helpers.ClipboardWriterOverride = text =>
+        var originalWriter = UiHelpers.ClipboardWriterOverride;
+        UiHelpers.ClipboardWriterOverride = text =>
         {
             lock (writes) { writes.Add(text ?? string.Empty); }
             return Task.FromResult(true);
@@ -129,7 +128,7 @@ internal static class RemediationBatchTests
         }
         finally
         {
-            Helpers.ClipboardWriterOverride = originalWriter;
+            UiHelpers.ClipboardWriterOverride = originalWriter;
             window.Close();
         }
     }
@@ -175,17 +174,6 @@ internal static class RemediationBatchTests
             panel.ForceClose = true;
             try { panel.Close(); } catch { }
         }
-
-        // Workbench: same contract on the restored explanation row.
-        var section = new TranslateSection();
-        section.Initialize(new TranslationCoordinator(IsolatedHistory, IsolatedVocabulary), null);
-        True(section.ExplanationText is TextBoxBase, "the workbench explanation must be a selectable TextBoxBase");
-        True(section.ExplanationText.IsReadOnly, "the workbench explanation must be read-only");
-        section.FocusTranslate("source", "en", "zh-CN", "译文", TranslationSessionState.Completed, explanation: "载入说明");
-        Equal(Visibility.Visible, section.ExplanationBox.Visibility, "a carried workbench note must show");
-        Equal("载入说明", section.ExplanationText.Text, "the workbench note text is restored verbatim");
-        section.FocusTranslate("source", "en", "zh-CN", "译文", TranslationSessionState.Completed, explanation: "");
-        Equal(Visibility.Collapsed, section.ExplanationBox.Visibility, "an empty workbench note must collapse");
     }
 
     // ===================== T9.14 hidden panel keeps its terminal =====================
@@ -194,8 +182,8 @@ internal static class RemediationBatchTests
     {
         EnsureApp();
         var writes = new List<string>();
-        var originalWriter = Helpers.ClipboardWriterOverride;
-        Helpers.ClipboardWriterOverride = text =>
+        var originalWriter = UiHelpers.ClipboardWriterOverride;
+        UiHelpers.ClipboardWriterOverride = text =>
         {
             lock (writes) { writes.Add(text ?? string.Empty); }
             return Task.FromResult(true);
@@ -247,7 +235,7 @@ internal static class RemediationBatchTests
         }
         finally
         {
-            Helpers.ClipboardWriterOverride = originalWriter;
+            UiHelpers.ClipboardWriterOverride = originalWriter;
             panel.ForceClose = true;
             try { panel.Close(); } catch { }
         }
@@ -426,53 +414,6 @@ internal static class RemediationBatchTests
         }
     }
 
-    public static void WorkbenchEscClosesRestoreMenuFirst()
-    {
-        EnsureApp();
-        var store = App.SharedSessionStore;
-        store.Clear();
-        var section = new TranslateSection();
-        section.Initialize(new TranslationCoordinator(IsolatedHistory, IsolatedVocabulary), null);
-        var host = new Window
-        {
-            Content = section, Width = 720, Height = 620,
-            ShowActivated = false, ShowInTaskbar = false, Left = -12000, Top = -12000,
-        };
-        var source = new System.Windows.Interop.HwndSource(
-            new System.Windows.Interop.HwndSourceParameters("popglot-t919w") { Width = 8, Height = 8 });
-        try
-        {
-            store.TryStore(StoredSession.Create(null, SessionOrigin.Workbench, "暂存原文", "en", "zh-CN",
-                null, null, TranslationSessionState.Completed, "暂存译文", null), out _);
-            host.Show();
-            PumpOnce();
-            var restore = (Button)section.FindName("RestoreSessionButton")!;
-            restore.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
-            PumpOnce();
-            var menu = GetPrivate<ContextMenu>(section, "_restoreMenu");
-            True(menu.IsOpen, "setup: the restore menu is open");
-
-            var esc = new KeyEventArgs(Keyboard.PrimaryDevice, source, 0, Key.Escape)
-            {
-                RoutedEvent = Keyboard.PreviewKeyDownEvent,
-            };
-            section.RaiseEvent(esc);
-            PumpOnce();
-            True(!menu.IsOpen, "Esc must close the open restore menu first");
-            True(esc.Handled, "the workbench must handle the menu-dismissing Esc");
-        }
-        finally
-        {
-            source.Dispose();
-            store.Clear();
-            host.Close();
-        }
-    }
-
-
-
-
-
     // ===================== T9.21 mid-stream source editing =====================
 
     public static void PanelSourceStaysEditableMidStreamAndCancelsOldRequest()
@@ -536,8 +477,6 @@ internal static class RemediationBatchTests
         var panel = new TranslationPanelWindow(new Rect(100, 100, 20, 20),
             IsolatedHistory, () => ShellSettings.Default, null, null, IsolatedVocabulary);
         var quick = new QuickSearchWindow(IsolatedHistory, IsolatedVocabulary) { ForceClose = true };
-        var section = new TranslateSection();
-        section.Initialize(new TranslationCoordinator(IsolatedHistory, IsolatedVocabulary), null);
         try
         {
             panel.Show();
@@ -549,24 +488,17 @@ internal static class RemediationBatchTests
                 "the panel copy tooltip must name Ctrl+Shift+C");
             Equal("复制译文 (Ctrl+Shift+C)", quick.CopyButton.ToolTip,
                 "the quick-search copy tooltip must name Ctrl+Shift+C");
-            Equal("复制译文 (Ctrl+Shift+C)", ((Button)section.FindName("TranslateResultCopyButton")!).ToolTip,
-                "the workbench copy tooltip must name Ctrl+Shift+C");
 
             // Star controls all advertise the fixed Ctrl+S on the unstarred frame.
             Equal("收藏到生词本 (Ctrl+S)", panel.StarToggle.ToolTip,
                 "the panel star tooltip must name Ctrl+S");
             Equal("收藏到生词本 (Ctrl+S)", quick.StarButton.ToolTip,
                 "the quick-search star tooltip must name Ctrl+S");
-            Equal("收藏到生词本 (Ctrl+S)", section.StarButton.ToolTip,
-                "the workbench star tooltip must name Ctrl+S");
 
             // The starred (remove) state keeps the same key on every surface.
             InvokePrivate(panel, "UpdateStarIcon", true);
-            InvokePrivate(section, "UpdateStarVisualState", true);
             Equal("从生词本移除 (Ctrl+S)", panel.StarToggle.ToolTip,
                 "the panel remove tooltip must keep Ctrl+S");
-            Equal("从生词本移除 (Ctrl+S)", section.StarButton.ToolTip,
-                "the workbench remove tooltip must keep Ctrl+S");
         }
         finally
         {
@@ -617,164 +549,12 @@ internal static class RemediationBatchTests
         }
     }
 
-    // ===================== T9.26 status hover keeps engine/style detail =====================
-
-    public static void WorkbenchStatusHoverKeepsEngineStyleDetail()
-    {
-        EnsureApp();
-        ProfileManager.ResetForTests();
-        var dir = Path.Combine(Path.GetTempPath(), $"popglot-t926-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(dir);
-        ProfileManager.ConfigPathOverride = Path.Combine(dir, "product-config.json");
-        CoreBridge.Initialize();
-        var section = new TranslateSection();
-        section.Initialize(new TranslationCoordinator(new HistoryStore(Path.Combine(dir, "history.json"))), vocabulary: null);
-        var host = new Window
-        {
-            Content = section, Width = 900, Height = 680,
-            ShowActivated = false, ShowInTaskbar = false, Left = -12000, Top = -12000,
-        };
-        try
-        {
-            host.Show();
-            PumpOnce();
-
-            // Drive a completed translation through the real reducer + ApplyState.
-            var session = new TranslationSession
-            {
-                Stage = TranslationSessionStage.Completed,
-                TranslatedText = "完成的译文",
-                PipelineLabel = "测试引擎",
-                PromptTemplateName = "正式风格",
-            };
-            var started = TranslateSectionReducer.StartTranslation(TranslateUiState.Initial, 1);
-            section.ApplyState(started);
-            section.ApplyState(TranslateSectionReducer.ApplyCompletion(started, session, 1));
-            section.EngineBadge.ToolTip = "引擎：测试引擎\n风格：正式风格";
-            PumpOnce();
-
-            // The status ToolTip must remain the structured object (not a string).
-            var tooltip = section.StatusBlock.ToolTip as ToolTip;
-            True(tooltip is not null, "the status tooltip must stay a structured ToolTip, not a replaced string");
-            tooltip!.IsOpen = true;
-            PumpOnce();
-            var detail = Descendants<TextBlock>(tooltip).FirstOrDefault(b => b.Name == "TranslateStatusDetail");
-            True(detail is not null, "the structured tooltip must contain the detail text block");
-            True(detail!.Text.Contains("测试引擎") && detail.Text.Contains("正式风格"),
-                $"the hover detail must expose the engine and style, got '{detail.Text}'");
-            tooltip.IsOpen = false;
-
-            // A summary error writes the detail block without destroying the
-            // structured tooltip; clearing it restores engine/style reachability.
-            InvokePrivate(section, "SetSummaryStatusDetail", "连接失败原因");
-            True(ReferenceEquals(tooltip, section.StatusBlock.ToolTip),
-                "writing an error detail must not replace the structured ToolTip object");
-            tooltip.IsOpen = true;
-            PumpOnce();
-            detail = Descendants<TextBlock>(tooltip).FirstOrDefault(b => b.Name == "TranslateStatusDetail");
-            True(detail!.Text.Contains("连接失败原因"),
-                $"the error detail must be readable in the structured tooltip, got '{detail.Text}'");
-            tooltip.IsOpen = false;
-
-            InvokePrivate(section, "SetSummaryStatusDetail", new object?[] { null });
-            tooltip.IsOpen = true;
-            PumpOnce();
-            detail = Descendants<TextBlock>(tooltip).FirstOrDefault(b => b.Name == "TranslateStatusDetail");
-            True(detail!.Text.Contains("测试引擎"),
-                $"clearing the detail must restore the engine/style binding, got '{detail.Text}'");
-            tooltip.IsOpen = false;
-        }
-        finally
-        {
-            host.Close();
-            ProfileManager.ResetForTests();
-            try { Directory.Delete(dir, recursive: true); } catch (IOException) { }
-        }
-    }
-
-    // ===================== T9.27 over-budget counter warning tone =====================
-
-    public static void WorkbenchCounterWarnsNearInputBudget()
-    {
-        EnsureApp();
-        var section = new TranslateSection();
-        section.Initialize(new TranslationCoordinator(IsolatedHistory, IsolatedVocabulary), null);
-        var host = new Window
-        {
-            Content = section, Width = 900, Height = 680,
-            ShowActivated = false, ShowInTaskbar = false, Left = -12000, Top = -12000,
-        };
-        try
-        {
-            host.Show();
-            PumpOnce();
-            var counter = (TextBlock)section.FindName("TranslateCounter")!;
-            var warning = section.TryFindResource("WarningBrush");
-            var tertiary = section.TryFindResource("TextTertiaryBrush");
-            // 0.1.42：阈值随引擎级会话预算（Rust 规划器单一事实源），不再
-            // 是硬编码的 800×64；与界面共用 TranslateSection.SessionWarnThreshold。
-            var warnAt = TranslateSection.SessionWarnThreshold();
-
-            // Comfortable usage stays tertiary.
-            section.InputBox.Text = new string('a', 100);
-            PumpOnce();
-            True(ReferenceEquals(counter.Foreground, tertiary),
-                "a short input counter must stay the neutral tertiary tone");
-
-            // At/above the session warn threshold the counter turns warning.
-            section.InputBox.Text = new string('a', (int)warnAt);
-            PumpOnce();
-            True(ReferenceEquals(counter.Foreground, warning),
-                "the counter must turn warning near the single-session input budget");
-
-            // Over the budget stays warning (the request will be rejected).
-            section.InputBox.Text = new string('a', (int)(warnAt / 9 * 10) + 1);
-            PumpOnce();
-            True(ReferenceEquals(counter.Foreground, warning),
-                "an over-budget input counter must keep the warning tone");
-        }
-        finally
-        {
-            host.Close();
-        }
-    }
-
     // ===================== T9.28 new translation resets result scroll =====================
 
     public static void NewTranslationResetsResultScroll()
     {
         EnsureApp();
         var longText = string.Join("\n", Enumerable.Repeat("这是一段较长的译文行。", 120));
-
-        // Workbench: scroll a long result to the bottom, then start a new request.
-        var section = new TranslateSection();
-        section.Initialize(new TranslationCoordinator(IsolatedHistory, IsolatedVocabulary), null);
-        var host = new Window
-        {
-            Content = section, Width = 720, Height = 480,
-            ShowActivated = false, ShowInTaskbar = false, Left = -12000, Top = -12000,
-        };
-        try
-        {
-            host.Show();
-            PumpOnce();
-            var completed = TranslateSectionReducer.ApplyCompletion(
-                TranslateSectionReducer.StartTranslation(TranslateUiState.Initial, 1),
-                new TranslationSession { Stage = TranslationSessionStage.Completed, TranslatedText = longText }, 1);
-            section.ApplyState(completed);
-            PumpOnce();
-            section.ResultScroll.ScrollToEnd();
-            PumpOnce();
-            True(section.ResultScroll.VerticalOffset > 0, "setup: the long workbench result is scrolled down");
-            section.ApplyState(TranslateSectionReducer.StartTranslation(TranslateUiState.Initial, 2));
-            PumpOnce();
-            Equal(0d, section.ResultScroll.VerticalOffset,
-                "a new workbench translation must reset the result scroll to the top");
-        }
-        finally
-        {
-            host.Close();
-        }
 
         // Floating panel: the same reset on the plain result box.
         var panel = new TranslationPanelWindow(new Rect(100, 100, 320, 300),
@@ -904,36 +684,6 @@ internal static class RemediationBatchTests
         }
     }
 
-    // ===================== T9.31 empty-state privacy copy avoids absolutes =====================
-
-    public static void EmptyStatePrivacyCopyAvoidsAbsolutePromise()
-    {
-        EnsureApp();
-        var section = new TranslateSection();
-        section.Initialize(new TranslationCoordinator(IsolatedHistory, IsolatedVocabulary), null);
-        var host = new Window
-        {
-            Content = section, Width = 720, Height = 620,
-            ShowActivated = false, ShowInTaskbar = false, Left = -12000, Top = -12000,
-        };
-        try
-        {
-            host.Show();
-            PumpOnce();
-            section.RefreshAfterSettingsChanged();
-            PumpOnce();
-            var description = (TextBlock)section.FindName("GuideDescription")!;
-            Equal("无需配置即可使用公共直译；仅发送待翻译文本，不发送截图或本地数据。", description.Text,
-                "the empty-state copy must state the concrete data boundary, not an absolute privacy promise");
-            True(!description.Text.Contains("保障隐私安全"),
-                "the absolute privacy promise must be gone");
-        }
-        finally
-        {
-            host.Close();
-        }
-    }
-
     // ===================== T9.32 panel empty-input retry gives a hint =====================
 
     public static void PanelEmptyInputRetryShowsHint()
@@ -1004,60 +754,6 @@ internal static class RemediationBatchTests
             panel.ForceClose = true;
             try { panel.Close(); } catch { }
             App.SharedSessionStore.Clear();
-        }
-    }
-
-    // ===================== T9.35 connection test failure reason =====================
-
-    public static void ConnectionTestFailurePrefersTruncationReason()
-    {
-        EnsureApp();
-        ProfileManager.ResetForTests();
-        ConnectionTestRunner.ResetForTests();
-        var dir = Path.Combine(Path.GetTempPath(), $"popglot-t935-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(dir);
-        ProfileManager.ConfigPathOverride = Path.Combine(dir, "product-config.json");
-        CoreBridge.Initialize();
-        var section = new ServicesSection();
-        var host = new Window { Content = section, Width = 960, Height = 700,
-            ShowActivated = false, Left = -12000, Top = -12000 };
-        try
-        {
-            host.Show();
-            PumpOnce();
-            var profile = new ProviderProfile
-            {
-                Id = "t935-fixture", Name = "T935 fixture",
-                ExecutionKind = EngineExecutionKindNames.ChatGptDirect, TextModel = "saved-model",
-                DirectConnection = new() { AccountId = "isolated-fixture-account", ModelId = "saved-model", Enabled = true },
-            };
-            ProfileManager.Save(new CoreProductConfig { Profiles = [profile] });
-            section.SavedConnectionTestExecutor = (_, _) => Task.FromResult(new TranslationResponse(
-                new TranslationResult("部分译文", "", "", [],
-                    ["中性提示：这是一条建议性说明", "输出达到长度上限，内容不完整"], IsPartial: true),
-                new ProviderDiagnostics("t935-fixture", ProviderType.OpenAiResponses, "isolated-fixture", 1, 200, 1)));
-            string? failureMessage = null;
-            section.StatusChanged += (message, tone) =>
-            {
-                if (tone == StatusTone.Error) failureMessage = message;
-            };
-            var button = new Button { Tag = profile.Id };
-            typeof(ServicesSection).GetMethod("TestProfile_Click", NonPublicInstance)!
-                .Invoke(section, [button, new RoutedEventArgs()]);
-            PumpUntilCondition(() => failureMessage is not null,
-                "the failing connection test must report a status");
-            True(failureMessage!.Contains("输出达到长度上限，内容不完整"),
-                "a truncation-caused test failure must show the truncation reason, not the neutral note");
-            True(!failureMessage.Contains("中性提示"),
-                "the neutral advisory note must not masquerade as the failure reason");
-        }
-        finally
-        {
-            host.Close();
-            ProfileManager.ConfigPathOverride = null;
-            ProfileManager.ResetForTests();
-            ConnectionTestRunner.ResetForTests();
-            try { Directory.Delete(dir, true); } catch (IOException) { }
         }
     }
 

@@ -89,6 +89,19 @@ internal sealed class InteractionTrace
     private readonly long _origin = Stopwatch.GetTimestamp();
     private readonly ConcurrentDictionary<TracePoint, long> _points = new();
     private readonly ConcurrentDictionary<string, double> _externalPhaseMs = new();
+    private readonly ConcurrentDictionary<string, string> _metadata = new();
+
+    private static readonly HashSet<string> AllowedMetadataKeys = new(StringComparer.Ordinal)
+    {
+        "route",
+        "protocol",
+        "finishReason",
+        "effectiveReasoning",
+        "upstreamConfirmed",
+        "hasBody",
+        "model",
+        "statusCode",
+    };
 
     /// <summary>Random correlation id shared across App/windows/Coordinator.</summary>
     public string Id { get; } = Guid.NewGuid().ToString("N");
@@ -110,6 +123,27 @@ internal sealed class InteractionTrace
     public InteractionTrace(string channel) => Channel = channel;
 
     public void SetOutcome(string outcome) => Outcome = outcome;
+
+    /// <summary>
+    /// Records non-sensitive, allowlisted execution metadata (route, protocol,
+    /// finish reason, reasoning mode, confirmation state). User text, URLs, and
+    /// credentials are strictly forbidden and ignored.
+    /// </summary>
+    public void RecordMetadata(string key, string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value) || !AllowedMetadataKeys.Contains(key))
+        {
+            return;
+        }
+        var sanitized = DiagnosticsLog.Sanitize(value.Trim());
+        if (sanitized.Length > 120)
+        {
+            sanitized = sanitized[..120];
+        }
+        _metadata[key] = sanitized;
+    }
+
+    public IReadOnlyDictionary<string, string> Metadata => _metadata;
 
     /// <summary>Stops the origin: subclasses of "entry already observed" reuse this.</summary>
     public long OriginTimestamp => _origin;
@@ -152,16 +186,19 @@ internal sealed class InteractionTrace
             ["outcome"] = Outcome,
             ["points"] = points,
         };
-        if (_externalPhaseMs.IsEmpty)
+        if (!_externalPhaseMs.IsEmpty)
         {
-            return shape;
+            var phases = new Dictionary<string, double>(_externalPhaseMs.Count);
+            foreach (var (phase, ms) in _externalPhaseMs)
+            {
+                phases[phase] = Math.Round(ms, 2);
+            }
+            shape["externalPhasesMs"] = phases;
         }
-        var phases = new Dictionary<string, double>(_externalPhaseMs.Count);
-        foreach (var (phase, ms) in _externalPhaseMs)
+        if (!_metadata.IsEmpty)
         {
-            phases[phase] = Math.Round(ms, 2);
+            shape["metadata"] = new Dictionary<string, string>(_metadata);
         }
-        shape["externalPhasesMs"] = phases;
         return shape;
     }
 }

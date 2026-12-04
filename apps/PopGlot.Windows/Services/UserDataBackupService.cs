@@ -40,7 +40,8 @@ internal sealed record UserDataBackupPackage(
     /// <summary>Custom (non built-in) prompt templates; null in schema v1 packages.</summary>
     [property: JsonPropertyName("prompt_templates")] IReadOnlyList<PromptTemplateDto>? PromptTemplates = null,
     /// <summary>Custom translation API list (metadata only — keys live in the OS credential store); null in schema v1 packages.</summary>
-    [property: JsonPropertyName("custom_translation_apis")] CustomTranslationApiStore? CustomTranslationApis = null);
+    [property: JsonPropertyName("custom_translation_apis")] CustomTranslationApiStore? CustomTranslationApis = null,
+    [property: JsonPropertyName("glossary")] IReadOnlyList<GlossaryEntry>? Glossary = null);
 
 /// <summary>
 /// Structured migration and recovery service for PopGlot user data (R08).
@@ -105,6 +106,7 @@ internal static class UserDataBackupService
         {
             safeSettings = shellSettings with
             {
+                CustomProxyUrl = Uri.TryCreate(shellSettings.CustomProxyUrl, UriKind.Absolute, out var proxy) ? new UriBuilder(proxy) { UserName = string.Empty, Password = string.Empty }.Uri.AbsoluteUri : null,
                 TranslationComparison = ComparisonSettings.NormalizeForPersistence(shellSettings.TranslationComparison),
             };
         }
@@ -129,14 +131,164 @@ internal static class UserDataBackupService
     }
 
     /// <summary>
-    /// Serializes a backup package to JSON string.
+    /// Creates a complete, portable backup package from the live providers,
+    /// failing loudly if any required section cannot be read so an unreadable
+    /// section is never exported as an empty list.
+    /// </summary>
+    public static UserDataBackupPackage ExportPackage(
+        HistoryStore historyStore,
+        VocabularyStore vocabularyStore,
+        Func<ShellSettings> loadShellSettings,
+        Func<CoreProductConfig> loadProductConfig,
+        Func<IReadOnlyList<PromptTemplateDto>> loadPromptTemplates,
+        Func<CustomTranslationApiStore> loadCustomTranslationApis)
+    {
+        ArgumentNullException.ThrowIfNull(historyStore);
+        ArgumentNullException.ThrowIfNull(vocabularyStore);
+        ArgumentNullException.ThrowIfNull(loadShellSettings);
+        ArgumentNullException.ThrowIfNull(loadProductConfig);
+        ArgumentNullException.ThrowIfNull(loadPromptTemplates);
+        ArgumentNullException.ThrowIfNull(loadCustomTranslationApis);
+
+        // Trigger Load() first so any transient lock that already cleared is recovered.
+        _ = historyStore.Load();
+        if (historyStore.LoadState != HistoryLoadState.Ok)
+        {
+            throw new InvalidOperationException("导出失败：翻译历史记录文件当前不可读或已损坏，已中止导出以避免生成残缺备份。");
+        }
+        if (vocabularyStore.LoadState != VocabularyLoadState.Ok)
+        {
+            throw new InvalidOperationException("导出失败：生词本文件当前不可读或已损坏，已中止导出以避免生成残缺备份。");
+        }
+
+        ShellSettings shell;
+        try { shell = loadShellSettings(); }
+        catch (Exception ex) { throw new InvalidOperationException($"导出失败：无法读取常规设置（{ex.Message}）。", ex); }
+
+        CoreProductConfig config;
+        try { config = loadProductConfig(); }
+        catch (Exception ex) { throw new InvalidOperationException($"导出失败：无法读取引擎配置（{ex.Message}）。", ex); }
+
+        IReadOnlyList<PromptTemplateDto> prompts;
+        try { prompts = loadPromptTemplates(); }
+        catch (Exception ex) { throw new InvalidOperationException($"导出失败：无法读取自定义提示词模板（{ex.Message}）。", ex); }
+
+        CustomTranslationApiStore customApis;
+        try { customApis = loadCustomTranslationApis(); }
+        catch (Exception ex) { throw new InvalidOperationException($"导出失败：无法读取自定义翻译 API（{ex.Message}）。", ex); }
+
+        return CreateBackup(historyStore, vocabularyStore, shell, config, prompts, customApis) with { Glossary = GlossaryStore.ReadEntries(strict: true) };
+    }
+
+    /// <summary>
+    /// Serializes a backup package to JSON string, redacting secrets per field
+    /// before serialization so embedded quotes/tokens never corrupt JSON syntax.
     /// </summary>
     public static string SerializeBackup(UserDataBackupPackage package)
     {
         ArgumentNullException.ThrowIfNull(package);
-        // 0.1.35：备份包是会被拷贝到别处的文件，序列化后再过一道脱敏——
-        // 只要里面出现了登记过的密钥原文，落盘的就是掩码。
-        return SecretRedactor.Redact(JsonSerializer.Serialize(package, JsonOptions));
+        var sanitized = RedactPackageForExport(package);
+        var json = JsonSerializer.Serialize(sanitized, JsonOptions);
+        if (Encoding.UTF8.GetByteCount(json) > MaxBackupPackageBytes)
+            throw new InvalidOperationException("备份超过 32 MiB，无法导出。");
+        return json;
+    }
+
+    private static UserDataBackupPackage RedactPackageForExport(UserDataBackupPackage package)
+    {
+        var history = package.History?
+            .Select(e => e with
+            {
+                SourceKind = SecretRedactor.Redact(e.SourceKind),
+                Source = SecretRedactor.Redact(e.Source),
+                Translation = SecretRedactor.Redact(e.Translation),
+                Explanation = SecretRedactor.Redact(e.Explanation),
+                ProtectedTerms = e.ProtectedTerms?.Select(SecretRedactor.Redact).ToArray() ?? [],
+                SourceLanguage = SecretRedactor.Redact(e.SourceLanguage),
+                TargetLanguage = SecretRedactor.Redact(e.TargetLanguage),
+                PromptTemplateId = e.PromptTemplateId is null ? null : SecretRedactor.Redact(e.PromptTemplateId),
+                PromptTemplateName = e.PromptTemplateName is null ? null : SecretRedactor.Redact(e.PromptTemplateName),
+                EngineName = e.EngineName is null ? null : SecretRedactor.Redact(e.EngineName),
+            })
+            .ToList();
+
+        var vocabulary = package.Vocabulary?
+            .Select(w => w with
+            {
+                Word = SecretRedactor.Redact(w.Word),
+                Translation = SecretRedactor.Redact(w.Translation),
+                Phonetic = SecretRedactor.Redact(w.Phonetic),
+                Explanation = SecretRedactor.Redact(w.Explanation),
+                SourceLanguage = SecretRedactor.Redact(w.SourceLanguage),
+                TargetLanguage = SecretRedactor.Redact(w.TargetLanguage),
+                Tags = w.Tags?.Select(SecretRedactor.Redact).ToList() ?? [],
+            })
+            .ToList();
+
+        var prompts = package.PromptTemplates?
+            .Select(p => p with
+            {
+                Id = SecretRedactor.Redact(p.Id),
+                Name = SecretRedactor.Redact(p.Name),
+                Description = SecretRedactor.Redact(p.Description),
+                Instruction = SecretRedactor.Redact(p.Instruction),
+                Domain = SecretRedactor.Redact(p.Domain),
+                Audience = SecretRedactor.Redact(p.Audience),
+            })
+            .ToList();
+
+        var customApis = package.CustomTranslationApis is null
+            ? null
+            : new CustomTranslationApiStore(
+                package.CustomTranslationApis.ActiveId is null ? null : SecretRedactor.Redact(package.CustomTranslationApis.ActiveId),
+                package.CustomTranslationApis.Items
+                    .Select(item => item with
+                    {
+                        Name = SecretRedactor.Redact(item.Name),
+                        Endpoint = SecretRedactor.Redact(item.Endpoint),
+                        RequestTemplate = string.Join("{apiKey}", item.RequestTemplate.Split("{apiKey}").Select(SecretRedactor.Redact)),
+                        ResponsePointer = SecretRedactor.Redact(item.ResponsePointer),
+                        ApiKeyHeader = SecretRedactor.Redact(item.ApiKeyHeader),
+                        ApiKeyPrefix = SecretRedactor.Redact(item.ApiKeyPrefix),
+                        Id = SecretRedactor.Redact(item.Id),
+                    })
+                    .ToList());
+
+        CoreProductConfig? productConfig = null;
+        if (package.ProductConfig is not null)
+        {
+            productConfig = package.ProductConfig.Clone();
+            foreach (var profile in productConfig.Profiles)
+            {
+                profile.Name = SecretRedactor.Redact(profile.Name);
+                profile.ApiBaseUrl = SecretRedactor.Redact(profile.ApiBaseUrl);
+                profile.TextEndpoint = SecretRedactor.Redact(profile.TextEndpoint);
+                profile.VisionEndpoint = SecretRedactor.Redact(profile.VisionEndpoint);
+                profile.TextModel = SecretRedactor.Redact(profile.TextModel);
+                profile.VisionModel = SecretRedactor.Redact(profile.VisionModel);
+                profile.AnthropicVersion = SecretRedactor.Redact(profile.AnthropicVersion);
+                profile.CompatibleModelId = SecretRedactor.Redact(profile.CompatibleModelId);
+                profile.LastTestOutcome = profile.LastTestOutcome is null ? null : SecretRedactor.Redact(profile.LastTestOutcome);
+                if (profile.ExtraHeaders is { Count: > 0 })
+                {
+                    var cleaned = new Dictionary<string, string>(profile.ExtraHeaders.Count, StringComparer.OrdinalIgnoreCase);
+                    foreach (var pair in profile.ExtraHeaders)
+                    {
+                        cleaned[SecretRedactor.Redact(pair.Key)] = SecretRedactor.Redact(pair.Value);
+                    }
+                    profile.ExtraHeaders = cleaned;
+                }
+            }
+        }
+
+        return package with
+        {
+            History = history,
+            Vocabulary = vocabulary,
+            PromptTemplates = prompts,
+            CustomTranslationApis = customApis,
+            ProductConfig = productConfig,
+        };
     }
 
     /// <summary>
@@ -214,8 +366,22 @@ internal static class UserDataBackupService
         var backupVocabCount = package.Vocabulary?.Count ?? 0;
 
         var sb = new StringBuilder();
-        sb.Append($"历史记录: 备份包含 {backupHistoryCount} 条（当前 {currentHistoryCount} 条）；");
-        sb.Append($"生词本: 备份包含 {backupVocabCount} 个词（当前 {currentVocabCount} 词）；");
+        if (package.History is null)
+        {
+            sb.Append($"历史记录: 备份未包含（保留当前 {currentHistoryCount} 条）；");
+        }
+        else
+        {
+            sb.Append($"历史记录: 备份包含 {backupHistoryCount} 条（当前 {currentHistoryCount} 条）；");
+        }
+        if (package.Vocabulary is null)
+        {
+            sb.Append($"生词本: 备份未包含（保留当前 {currentVocabCount} 词）；");
+        }
+        else
+        {
+            sb.Append($"生词本: 备份包含 {backupVocabCount} 个词（当前 {currentVocabCount} 词）；");
+        }
         if (package.ShellSettings is not null)
         {
             sb.Append("包含快捷键与界面外观配置；");
@@ -230,15 +396,32 @@ internal static class UserDataBackupService
         {
             sb.Append($"包含 {package.ProductConfig.Profiles.Count} 个引擎服务配置（不含凭据）；");
         }
-        if (package.PromptTemplates is { Count: > 0 } prompts)
+        if (package.PromptTemplates is null)
         {
-            sb.Append($"包含 {prompts.Count} 个自定义提示词模板；");
+            sb.Append("自定义提示词模板: 备份未包含（保留当前）；");
         }
-        if (package.CustomTranslationApis is { Items.Count: > 0 } customApis)
+        else if (package.PromptTemplates.Count > 0)
         {
-            sb.Append($"包含 {customApis.Items.Count} 个自定义翻译 API（不含密钥）；");
+            sb.Append($"包含 {package.PromptTemplates.Count} 个自定义提示词模板；");
+        }
+        else
+        {
+            sb.Append("包含 0 个自定义提示词模板（恢复后将清空自定义模板）；");
+        }
+        if (package.CustomTranslationApis is null)
+        {
+            sb.Append("自定义翻译 API: 备份未包含（保留当前）；");
+        }
+        else if (package.CustomTranslationApis.Items.Count > 0)
+        {
+            sb.Append($"包含 {package.CustomTranslationApis.Items.Count} 个自定义翻译 API（不含密钥）；");
+        }
+        else
+        {
+            sb.Append("包含 0 个自定义翻译 API（恢复后将清空自定义 API）；");
         }
 
+        if (package.Glossary is not null) sb.Append($"术语表将恢复为 {package.Glossary.Count} 条；");
         return new BackupDiffSummary(
             CurrentHistoryCount: currentHistoryCount,
             BackupHistoryCount: backupHistoryCount,
@@ -258,24 +441,12 @@ internal static class UserDataBackupService
         package?.CustomTranslationApis is not null;
 
     /// <summary>
-    /// Replaces the user-authored prompt templates with <paramref name="templates"/>:
-    /// custom templates absent from the list are deleted, present ones are saved
-    /// with their id preserved. Built-ins are never touched. Returns the custom
-    /// templates that existed before, so a failed restore can put them back.
+    /// Atomically validates and replaces all user-authored prompt templates via
+    /// the native core store. On any validation or I/O failure, existing custom
+    /// templates and active template selection remain untouched.
     /// </summary>
-    internal static async Task<IReadOnlyList<PromptTemplateDto>> ApplyPromptTemplatesAsync(IReadOnlyList<PromptTemplateDto> templates)
-    {
-        var before = CoreBridge.ListPromptTemplates().Where(template => !template.IsBuiltIn).ToList();
-        foreach (var gone in before.Where(template => templates.All(keep => keep.Id != template.Id)))
-        {
-            await CoreBridge.DeletePromptTemplateAsync(gone.Id).ConfigureAwait(false);
-        }
-        foreach (var template in templates.Where(template => !template.IsBuiltIn))
-        {
-            await CoreBridge.SavePromptTemplateAsync(template with { IsBuiltIn = false, PastRevisions = null }).ConfigureAwait(false);
-        }
-        return before;
-    }
+    internal static Task<IReadOnlyList<PromptTemplateDto>> ApplyPromptTemplatesAsync(IReadOnlyList<PromptTemplateDto> templates) =>
+        CoreBridge.ReplacePromptTemplatesAsync(templates);
 
     internal static bool HasEngineConfiguration(CoreProductConfig? config) =>
         config is not null &&
@@ -335,6 +506,8 @@ internal static class UserDataBackupService
         // Snapshot existing in-memory data for rollback
         var oldHistory = historyStore.Load();
         var oldVocab = vocabularyStore.GetAll();
+        var oldGlossary = package.Glossary is null ? null : GlossaryStore.ReadEntries(strict: true);
+        var glossaryApplied = false;
         var oldProductConfig = package.ProductConfig is not null && currentProductConfigProvider is not null
             ? currentProductConfigProvider().Clone()
             : null;
@@ -386,6 +559,7 @@ internal static class UserDataBackupService
         var promptsRollbackConfirmed = true;
         var customApisRollbackConfirmed = true;
         IReadOnlyList<PromptTemplateDto>? oldPrompts = null;
+        string? oldActivePromptId = null;
 
         try
         {
@@ -411,10 +585,13 @@ internal static class UserDataBackupService
             historyStore.Flush();
             vocabularyStore.Flush();
 
-            // Apply product config before shell settings so any UI refresh in applySettings sees updated profiles
+            // Apply product config before shell settings so any UI refresh in applySettings sees updated profiles.
+            // Sanitize against this installation's local state so cross-machine backups never inherit foreign
+            // credential targets/origins, CLI executable paths/enablement, or ChatGPT Direct bindings.
             if (package.ProductConfig is not null && applyProductConfig is not null)
             {
-                applyProductConfig(package.ProductConfig);
+                var sanitizedConfig = ProfileManager.SanitizeImportedConfig(package.ProductConfig, oldProductConfig);
+                applyProductConfig(sanitizedConfig);
                 productConfigApplied = true;
             }
 
@@ -426,10 +603,19 @@ internal static class UserDataBackupService
 
             if (package.PromptTemplates is not null && applyPromptTemplates is not null)
             {
+                if (ReferenceEquals(applyPromptTemplates, (Func<IReadOnlyList<PromptTemplateDto>, Task<IReadOnlyList<PromptTemplateDto>>>)ApplyPromptTemplatesAsync))
+                {
+                    try { oldActivePromptId = CoreBridge.GetActivePromptTemplate().Id; } catch { oldActivePromptId = null; }
+                }
                 oldPrompts = applyPromptTemplates(package.PromptTemplates).GetAwaiter().GetResult();
                 promptsApplied = true;
             }
 
+            if (package.Glossary is not null)
+            {
+                GlossaryStore.Save(package.Glossary);
+                glossaryApplied = true;
+            }
             if (package.ShellSettings is not null && applySettings is not null)
             {
                 applySettings(package.ShellSettings);
@@ -439,6 +625,11 @@ internal static class UserDataBackupService
         {
             // 3. Rollback immediately and record per-item outcomes honestly
             var rollbackFailures = new List<string>();
+            if (glossaryApplied && oldGlossary is not null)
+            {
+                try { GlossaryStore.Save(oldGlossary); }
+                catch (Exception error) { rollbackFailures.Add(error.Message); }
+            }
             var preservedBackups = new List<string>();
 
             if (historyRestored)
@@ -513,6 +704,11 @@ internal static class UserDataBackupService
                 try
                 {
                     applyPromptTemplates(oldPrompts).GetAwaiter().GetResult();
+                    if (!string.IsNullOrWhiteSpace(oldActivePromptId) &&
+                        ReferenceEquals(applyPromptTemplates, (Func<IReadOnlyList<PromptTemplateDto>, Task<IReadOnlyList<PromptTemplateDto>>>)ApplyPromptTemplatesAsync))
+                    {
+                        CoreBridge.SetActivePromptTemplateAsync(oldActivePromptId).GetAwaiter().GetResult();
+                    }
                     promptsRollbackConfirmed = true;
                 }
                 catch (Exception rbEx)

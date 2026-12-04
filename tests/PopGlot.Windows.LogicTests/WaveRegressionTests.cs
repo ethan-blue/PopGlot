@@ -9,7 +9,6 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
 using PopGlot.Windows;
-using PopGlot.Windows.Sections;
 using PopGlot.Windows.Services;
 
 namespace PopGlot.Windows.LogicTests;
@@ -67,7 +66,7 @@ internal static class WaveRegressionTests
     public static void DisabledButtonTooltipsAndLongTextStayReadable()
     {
         EnsureApp();
-        foreach (var key in new object[] { typeof(Button), "NavActionButton", "CaptionButton" })
+        foreach (var key in new object[] { typeof(Button), "CaptionButton" })
         {
             var button = new Button { Style = (Style)Application.Current.FindResource(key), IsEnabled = false };
             True(ToolTipService.GetShowOnDisabled(button), $"{key}: disabled reason must remain available");
@@ -208,103 +207,7 @@ internal static class WaveRegressionTests
 
     // ===================== A: workbench / library honesty =====================
 
-    /// <summary>
-    /// Old bugs this pins: loading a library entry used to write raw state
-    /// over the controls (bypassing the reducer, leaking markdown-raw text,
-    /// persisting the entry's language pair as the global default) and a
-    /// Failed restore opened the full result actions.
-    /// </summary>
-    public static void WorkbenchRestoreHonestyAndLanguageNotPersisted()
-    {
-        EnsureApp();
-        var before = CoreBridge.GetSettings();
-        var section = new TranslateSection();
-        section.Initialize(
-            new TranslationCoordinator(IsolatedHistory, IsolatedVocabulary),
-            null);
 
-        // 1) A Completed library load: markdown stays in the box for the
-        //    result layer, the badge says where it came from, the explanation
-        //    row shows, the empty-state guide retires and the actions open.
-        section.FocusTranslate(
-            initialText: "library source",
-            targetLang: "en",
-            sourceLang: "zh-CN",
-            existingTranslation: "载入的**译文**",
-            storedState: TranslationSessionState.Completed,
-            explanation: "载入说明",
-            badge: "生词本");
-        Equal("生词本", section.CurrentState.BadgeText, "the loaded entry keeps its origin badge");
-        Equal("载入的**译文**", section.ResultBox.Text, "the stored translation is restored verbatim");
-        True(section.CurrentState.AreResultActionsEnabled, "a Completed load opens the result actions");
-        True(section.CurrentState.IsExplanationVisible, "a carried explanation is visible");
-        Equal("载入说明", section.CurrentState.ExplanationText, "the explanation text is restored");
-        Equal(Visibility.Collapsed, section.EmptyStateGuide.Visibility,
-            "an expanded translation must retire the first-use guide");
-        Equal("已载入记录。", section.CurrentState.StatusText, "the status says the entry was loaded, not retranslated");
-
-        // 2) The borrowed dropdown pair is DISPLAY ONLY: the persisted core
-        //    pair must be untouched by the load.
-        Equal("zh-CN", ((LanguageOption)section.SourceLangCombo.SelectedItem!).Tag,
-            "the source dropdown borrows the entry's pair for display");
-        Equal("en", ((LanguageOption)section.TargetLangCombo.SelectedItem!).Tag,
-            "the target dropdown borrows the entry's pair for display");
-        var after = CoreBridge.GetSettings();
-        Equal(before.SourceLanguage, after.SourceLanguage,
-            "loading an entry must never persist its source language as the global default");
-        Equal(before.TargetLanguage, after.TargetLanguage,
-            "loading an entry must never persist its target language as the global default");
-
-        // 3) A Failed restore: text survives, actions stay gated, badge honest.
-        section.FocusTranslate(
-            initialText: "failed source",
-            existingTranslation: "失败残留",
-            storedState: TranslationSessionState.Failed);
-        Equal("失败残留", section.ResultBox.Text, "the failed text is still shown");
-        True(!section.CurrentState.AreResultActionsEnabled,
-            "a Failed restore must keep the full result actions gated");
-        Equal("未完成", section.CurrentState.BadgeText, "a Failed restore is never labelled complete");
-        True(section.CurrentState.IsPartialIncomplete, "a Failed restore stays flagged incomplete");
-        True(!section.StarButton.IsEnabled, "starring must stay gated for a Failed restore");
-
-        // 4) The library copy path and the workbench share one plain-text
-        //    formatter, so the stored raw markdown never leaks as markup.
-        Equal("载入的译文", MarkdownPresenter.ToPlainText("载入的**译文**"),
-            "copy must deliver the agreed plain text");
-    }
-
-    /// <summary>
-    /// The stash-before-overwrite contract: when the session store REFUSES
-    /// the draft (budget exceeded), the overwrite must be blocked and the
-    /// refusal must be visible — silently losing the draft is the bug.
-    /// </summary>
-    public static void RejectedDraftStashBlocksOverwrite()
-    {
-        EnsureApp();
-        var store = App.SharedSessionStore;
-        store.Clear();
-        try
-        {
-            var section = new TranslateSection();
-            section.Initialize(
-                new TranslationCoordinator(IsolatedHistory, IsolatedVocabulary),
-                null);
-
-            var bigDraft = new string('x', 2_100_000); // > the 2 MiB store budget
-            section.InputBox.Text = bigDraft;
-            section.FocusTranslate("新的一段文本");
-
-            Equal(bigDraft, section.InputBox.Text,
-                "a rejected stash must BLOCK the overwrite: the workbench keeps the draft");
-            True(section.TranslateStatus.Text.Contains("未能暂存", StringComparison.Ordinal),
-                $"the refusal must be visible, got '{section.TranslateStatus.Text}'");
-            True(store.GetAll().Count == 0, "the rejected stash must not have entered the store");
-        }
-        finally
-        {
-            store.Clear();
-        }
-    }
 
     // ===================== B: floating panel =====================
 
@@ -598,29 +501,6 @@ internal static class WaveRegressionTests
         profile.OutputTokens = 32768;
         True(originalEvidence != ProfileVerification.EvidenceFingerprint(profile, true),
             "generation changes must invalidate saved connection evidence");
-        var section = new ServicesSection();
-        section.LoadProfileIntoForm(ProviderProfile.CreateOpenAi());
-        InvokePrivate(section, "ShowEditorForm", false);
-        section.ClearEditorDirty();
-        var context = (TextBox)section.FindName("ContextTokensTextBox");
-        var output = (TextBox)section.FindName("OutputTokensTextBox");
-        var reasoning = (ComboBox)section.FindName("ReasoningLevelCombo");
-        context.Text = "131072";
-        True(section.IsEditorDirty, "context-only edits must show the unsaved state");
-        section.ClearEditorDirty();
-        output.Text = "32768";
-        True(section.IsEditorDirty, "output-only edits must show the unsaved state");
-        section.ClearEditorDirty();
-        reasoning.SelectedIndex = 4;
-        True(section.IsEditorDirty, "reasoning-only edits must show the unsaved state");
-        True(ServicesSection.ValidateGenerationSettings("invalid", "") is not null,
-            "invalid input must not silently become auto");
-        True(ServicesSection.ValidateGenerationSettings("4096", "65536") is not null,
-            "an output budget larger than context must be refused");
-        True(ServicesSection.ValidateGenerationSettings("131072", "32768") is null,
-            "valid large budgets must remain usable");
-        True(ServicesSection.ValidateGenerationSettings("", "") is null,
-            "legacy auto defaults must remain usable");
     }
 
     // ===================== C: quick search =====================
@@ -1187,219 +1067,15 @@ internal static class WaveRegressionTests
 
     // ===================== E: prompt section =====================
 
-    /// <summary>
-    /// The UTF-8 byte budgets are enforced exactly at the byte boundary:
-    /// 2730 CJK characters are 8190 bytes (inside the 8192 instruction
-    /// budget) while 2731 are 8193 bytes (over it) — and the char/byte mix
-    /// cannot smuggle an overflow through.
-    /// </summary>
-    public static void PromptValidateDraftByteBudgets()
-    {
-        // Instruction boundary: 2730*3 = 8190 bytes OK; 2731*3 = 8193 rejected.
-        var within = PromptSection.ValidateDraft("名", "", new string('汉', 2730), "", "");
-        True(within is null, "2730 CJK characters (8190 bytes) must stay within the 8192-byte instruction budget");
-        var over = PromptSection.ValidateDraft("名", "", new string('汉', 2731), "", "");
-        True(over is not null && over.Contains("8192", StringComparison.Ordinal) &&
-             over.Contains("8193", StringComparison.Ordinal),
-            $"2731 CJK characters (8193 bytes) must be rejected with the byte counts, got '{over}'");
 
-        // Mixed char/byte: the same char count is legal in ASCII, illegal in CJK.
-        True(PromptSection.ValidateDraft("名", "", new string('a', 8190), "", "") is null,
-            "8190 ASCII bytes still fit");
-        True(PromptSection.ValidateDraft("名", "", new string('a', 8193), "", "") is not null,
-            "8193 ASCII bytes are rejected by the same budget");
-
-        // Name / description char budgets.
-        True(PromptSection.ValidateDraft(new string('名', 64), "", "", "", "") is null, "64-char name fits");
-        True(PromptSection.ValidateDraft(new string('名', 65), "", "", "", "") is not null,
-            "a 65-char name is rejected");
-        True(PromptSection.ValidateDraft("名", new string('x', 256), "", "", "") is null, "256-char description fits");
-        True(PromptSection.ValidateDraft("名", new string('x', 257), "", "", "") is not null,
-            "a 257-char description is rejected");
-
-        // Domain / audience carry BOTH a char and a byte budget — the 256-char
-        // quota mirrors the authoritative Rust MAX_DOMAIN_SCALARS, so the
-        // boundary that binds for CJK input is the char one (any string over
-        // the 1024-byte budget necessarily exceeds 256 chars first).
-        True(PromptSection.ValidateDraft("名", "", "", new string('汉', 256), "") is null,
-            "256 CJK characters (768 bytes) fit both the 256-char and the 1024-byte domain budget");
-        True(PromptSection.ValidateDraft("名", "", "", new string('汉', 257), "") is not null,
-            "a 257-character domain is rejected even though its 771 bytes would fit the 1024-byte budget");
-        True(PromptSection.ValidateDraft("名", "", "", "", new string('a', 257)) is not null,
-            "the 256-char audience limit holds even when the bytes would fit");
-    }
-
-    /// <summary>The counters must show char + UTF-8 byte usage, append
-    /// 「已超出」on overflow, and move from tertiary to warning (>=90%) to
-    /// danger (over).</summary>
-    public static void PromptCountersShowUsageAndOverflow()
-    {
-        EnsureApp();
-        var counterText = typeof(PromptSection).GetMethod("CounterText",
-            NonPublicInstance | BindingFlags.Static)!;
-        var setCounterTone = typeof(PromptSection).GetMethod("SetCounterTone",
-            NonPublicInstance | BindingFlags.Static)!;
-
-        string Counter(int chars, int? charLimit, int? bytes = null, int? byteLimit = null) =>
-            (string)counterText.Invoke(null, new object?[] { chars, charLimit, bytes, byteLimit })!;
-
-        Equal("5/64", Counter(5, 64), "plain char counters stay compact");
-        Equal("2730 字符 · 8190/8192 字节", Counter(2730, null, 8190, 8192),
-            "byte-budgeted counters show both dimensions");
-        True(Counter(2731, null, 8193, 8192).Contains("已超出", StringComparison.Ordinal),
-            "an overflow is stated on the counter itself");
-        True(Counter(257, 256).Contains("已超出", StringComparison.Ordinal),
-            "char-only counters state overflow too");
-
-        var dangerBrush = (System.Windows.Media.Brush)Application.Current!.Resources["DangerBrush"];
-        var warningBrush = (System.Windows.Media.Brush)Application.Current!.Resources["WarningBrush"];
-        var tertiaryBrush = (System.Windows.Media.Brush)Application.Current!.Resources["TextTertiaryBrush"];
-
-        System.Windows.Media.Brush Tone(int? chars = null, int? charLimit = null, int? bytes = null, int? byteLimit = null)
-        {
-            var block = new TextBlock();
-            setCounterTone.Invoke(null, new object?[] { block, chars, charLimit, bytes, byteLimit });
-            return (System.Windows.Media.Brush)block.GetValue(TextBlock.ForegroundProperty);
-        }
-
-        True(ColorsEqual(Tone(chars: 2731, charLimit: null, bytes: 8193, byteLimit: 8192), dangerBrush),
-            "an overflowing counter turns danger");
-        True(ColorsEqual(Tone(chars: 60, charLimit: 64), warningBrush),
-            ">=90% usage turns warning");
-        True(ColorsEqual(Tone(chars: 10, charLimit: 64), tertiaryBrush),
-            "comfortable usage stays tertiary");
-    }
 
     private static bool ColorsEqual(System.Windows.Media.Brush left, System.Windows.Media.Brush right) =>
         left is System.Windows.Media.SolidColorBrush a && right is System.Windows.Media.SolidColorBrush b && a.Color == b.Color;
 
-    /// <summary>While a save is committing the template list must be dead to
-    /// mouse AND keyboard, and the save button must name the in-flight
-    /// work instead of offering a second click.</summary>
-    public static void PromptSavingLocksTemplateList()
-    {
-        EnsureApp();
-        var section = new PromptSection();
-        var saving = section.GetType().GetField("_saving", NonPublicInstance)!;
 
-        saving.SetValue(section, true);
-        InvokePrivate(section, "UpdateInteractivity");
-        True(!section.ListHost.IsEnabled && !section.ListHost.IsHitTestVisible,
-            "saving must lock the list against mouse and keyboard");
-        True(!section.SaveTemplateButton.IsEnabled, "the save must not be re-entered");
-        Equal("正在保存…", (string)section.SaveTemplateButton.Content, "the button names the in-flight save");
-        True(!section.DeleteTemplateButton.IsEnabled, "deletes wait for the save to settle");
 
-        saving.SetValue(section, false);
-        InvokePrivate(section, "UpdateInteractivity");
-        True(section.ListHost.IsEnabled && section.ListHost.IsHitTestVisible,
-            "a settled save hands the list back");
-        Equal("保存", (string)section.SaveTemplateButton.Content, "the button returns to its save wording");
-    }
 
-    /// <summary>U04 rework contract: the delete confirmation is an INLINE strip
-    /// inside the row — the icon button never widens or changes wording, there
-    /// is no 3-second auto-dismiss (pumping the dispatcher past 3 s must keep
-    /// the strip), and cancel/confirm both resolve it. The old contract (arm
-    /// the button itself, width 32→86, timer disarm) moved the row layout and
-    /// demanded a second aim — this test fails if that ever returns.</summary>
-    public static void PromptDeleteInlineConfirmContract()
-    {
-        EnsureApp();
-        const string probeId = "wave-inline-delete-probe";
-        PumpUntil(CoreBridge.SavePromptTemplateAsync(new PromptTemplateDto(probeId)
-        {
-            Name = "内联删除探针",
-            Description = "wave 回归",
-            Instruction = "把{{source_language}}译成{{target_language}}。",
-        }));
-        try
-        {
-        var section = new PromptSection();
-        PumpPaintUntil(section,
-            () => Rows(section).FirstOrDefault(r => r.Id == probeId) is { } &&
-                  section.CustomsList.ItemContainerGenerator.ContainerFromItem(
-                      Rows(section).First(r => r.Id == probeId)) is not null,
-            "the probe row must paint into the custom list");
 
-        var iconDeleteGeometry = (Geometry)Application.Current!.Resources["IconDelete"]!;
-        Button RowDeleteIcon() => RowButtons(section, probeId).Single(
-            b => b.Content is null && ReferenceEquals(Ui.GetIcon(b), iconDeleteGeometry));
-
-        var iconDelete = RowDeleteIcon();
-        var widthBefore = iconDelete.Width;
-        var minWidthBefore = iconDelete.MinWidth;
-
-        // 第一步：展开行内确认区，不武装按钮本身。
-        InvokePrivate(section, "DeleteTemplate_Click", iconDelete, new RoutedEventArgs());
-        var confirming = Rows(section).Single(r => r.Id == probeId);
-        Equal(Visibility.Visible, confirming.ConfirmDeleteVisibility,
-            "the first click opens the row's inline confirm strip");
-        Equal(Visibility.Collapsed, confirming.ActionsVisibility,
-            "the row's normal action column steps aside while confirming");
-        var redrawnIcon = RowDeleteIcon();
-            Equal(widthBefore, redrawnIcon.Width, "the delete icon button must not widen for the confirmation");
-            Equal(minWidthBefore, redrawnIcon.MinWidth, "the delete icon button keeps its min width");
-            True(redrawnIcon.Content is null, "the icon button never carries confirm text");
-
-            // 无 3 秒限时：泵过 3.3 秒后确认区仍在（旧实现在这里会自动解除）。
-            var stopwatch = System.Diagnostics.Stopwatch.StartNew();
-            while (stopwatch.Elapsed < TimeSpan.FromSeconds(3.3))
-            {
-                PumpOnce();
-                Thread.Sleep(50);
-            }
-            Equal(Visibility.Visible, Rows(section).Single(r => r.Id == probeId).ConfirmDeleteVisibility,
-                "the confirm strip must persist past 3 seconds — no auto-dismiss timer");
-
-            // 取消：确认区收起，操作列恢复。
-            var cancel = RowButtons(section, probeId).Single(b => b.Content as string == "取消");
-            InvokePrivate(section, "CancelDeleteConfirm_Click", cancel, new RoutedEventArgs());
-            var cancelled = Rows(section).Single(r => r.Id == probeId);
-            Equal(Visibility.Collapsed, cancelled.ConfirmDeleteVisibility, "cancel closes the strip");
-            Equal(Visibility.Visible, cancelled.ActionsVisibility, "cancel restores the action column");
-
-            // 确认删除：模板真的被删掉，行消失。
-            InvokePrivate(section, "DeleteTemplate_Click", RowDeleteIcon(), new RoutedEventArgs());
-            var confirm = RowButtons(section, probeId).Single(b => b.Content as string == "删除");
-            InvokePrivate(section, "DeleteConfirmed_Click", confirm, new RoutedEventArgs());
-            PumpPaintUntil(section, () => Rows(section).All(r => r.Id != probeId),
-                "the confirmed delete must remove the row");
-            True(!CoreBridge.ListPromptTemplates().Any(t => t.Id == probeId),
-                "the confirmed delete must remove the template from the core");
-        }
-        finally
-        {
-            try
-            {
-                PumpUntil(CoreBridge.DeletePromptTemplateAsync(probeId));
-            }
-            catch
-            {
-                // 清理尽力而为：隔离核心随运行丢弃。
-            }
-            PumpUntil(CoreBridge.SetActivePromptTemplateAsync(null));
-        }
-    }
-
-    private static IEnumerable<TemplateRow> Rows(PromptSection section) =>
-        section.CustomsList.Items.Cast<TemplateRow>();
-
-    private static void Relayout(PromptSection section)
-    {
-        section.Measure(new Size(960, 900));
-        section.Arrange(new Rect(0, 0, 960, 900));
-        section.UpdateLayout();
-    }
-
-    private static List<Button> RowButtons(PromptSection section, string id)
-    {
-        Relayout(section);
-        var row = Rows(section).First(r => r.Id == id);
-        var container = section.CustomsList.ItemContainerGenerator.ContainerFromItem(row)
-            ?? throw new InvalidOperationException("row container not generated");
-        return Descendants<Button>(container).Where(b => b.Tag as string == id).ToList();
-    }
 
     private static IEnumerable<T> Descendants<T>(DependencyObject root)
         where T : DependencyObject
@@ -1429,65 +1105,7 @@ internal static class WaveRegressionTests
         True(condition(), message);
     }
 
-    /// <summary>未宿主进窗口的区段也要生成行容器：手动喂布局并泵调度器，
-    /// 直到条件成立（ItemsControl 的容器在 Measure 时生成）。</summary>
-    private static void PumpPaintUntil(PromptSection section, Func<bool> condition, string message)
-    {
-        for (var attempt = 0; attempt < 1000 && !condition(); attempt++)
-        {
-            section.Measure(new Size(960, 900));
-            section.Arrange(new Rect(0, 0, 960, 900));
-            section.UpdateLayout();
-            PumpOnce();
-            Thread.Sleep(10);
-        }
-        True(condition(), message);
-    }
 
-    /// <summary>U01: the workbench card is a 1 DIP stroked CardRadius(10)
-    /// border, and Border does not clip children — the cells that actually
-    /// paint a background must round the same outer corners themselves.
-    /// Horizontal mode rounds only the four outermost corners (inner seams
-    /// stay square); stacked mode rounds only the group's top and bottom.</summary>
-    public static void WorkbenchPaneCornerRadiiMatchLayout()
-    {
-        EnsureApp();
-        const double inner = 5;
-
-        var section = new TranslateSection();
-        section.Measure(new Size(1200, 800));
-        section.Arrange(new Rect(0, 0, 1200, 800));
-        section.UpdateLayout();
-
-        Equal(new CornerRadius(inner, 0, 0, 0), section.SourceLangBarCell.CornerRadius,
-            "horizontal: only the top-left outer corner rounds");
-        Equal(new CornerRadius(0, inner, 0, 0), section.TargetLangBarCell.CornerRadius,
-            "horizontal: only the top-right outer corner rounds");
-        Equal(new CornerRadius(0, 0, 0, inner), section.SourceFooterCell.CornerRadius,
-            "horizontal: only the bottom-left outer corner rounds");
-        Equal(new CornerRadius(0, 0, inner, 0), section.TargetFooterCell.CornerRadius,
-            "horizontal: only the bottom-right outer corner rounds");
-        Equal(new CornerRadius(), section.AxisTopCell.CornerRadius,
-            "interior cells never add corner rounding");
-        Equal(new CornerRadius(), section.AxisFooterCell.CornerRadius,
-            "interior cells never add corner rounding");
-
-        section.SetStacked(true);
-        section.UpdateLayout();
-        Equal(new CornerRadius(inner, inner, 0, 0), section.SourceLangBarCell.CornerRadius,
-            "stacked: the group's top edge rounds both corners");
-        Equal(new CornerRadius(0, 0, inner, inner), section.TargetFooterCell.CornerRadius,
-            "stacked: the group's bottom edge rounds both corners");
-        Equal(new CornerRadius(), section.SourceFooterCell.CornerRadius,
-            "stacked: the source footer becomes interior and stays square");
-        Equal(new CornerRadius(), section.TargetLangBarCell.CornerRadius,
-            "stacked: the target language bar becomes interior and stays square");
-
-        section.SetStacked(false);
-        section.UpdateLayout();
-        Equal(new CornerRadius(inner, 0, 0, 0), section.SourceLangBarCell.CornerRadius,
-            "returning to horizontal restores the outer-only rounding");
-    }
 
     /// <summary>U02 (P01 rewrite): the flat text surfaces (FlatTextBox input,
     /// ResultTextBox and FlatRichTextBox readers) must stay visually quiet
@@ -1506,7 +1124,10 @@ internal static class WaveRegressionTests
         // QuietTextSurface=False, and the reading templates must not carry an
         // IsKeyboardFocusWithin border trigger at all (that property is true
         // for mouse clicks too — the old bug).
-        var form = new TextBox { Style = (Style)Application.Current.Resources["FormTextBox"] };
+        // The old WPF workbench's FormTextBox style is gone with the workbench. The implicit
+        // TextBox style is the ordinary form field; it is applied explicitly here so its
+        // setters (and Template) resolve before the control enters a visual tree.
+        var form = new TextBox { Style = (Style)Application.Current.Resources[typeof(TextBox)] };
         var flat = new TextBox { Style = (Style)Application.Current.Resources["FlatTextBox"] };
         var result = new TextBox { Style = (Style)Application.Current.Resources["ResultTextBox"] };
         var rich = new RichTextBox { Style = (Style)Application.Current.Resources["FlatRichTextBox"] };
@@ -1522,7 +1143,7 @@ internal static class WaveRegressionTests
                 $"{name} must keep a FocusVisualStyle so keyboard navigation remains locatable");
         }
 
-        AssertBorderTriggersQuieted(form.Template, "implicit TextBox template (via FormTextBox)");
+        AssertBorderTriggersQuieted(form.Template, "implicit TextBox template");
         AssertBorderTriggersQuieted(result.Template, "ResultTextBox template");
         AssertBorderTriggersQuieted(rich.Template, "FlatRichTextBox template");
 
@@ -1615,8 +1236,9 @@ internal static class WaveRegressionTests
         AssertRealMouseHoverAndClickQuiet("FlatTextBox", () =>
             new Control[] { new TextBox { Style = (Style)Application.Current.Resources["FlatTextBox"] } },
             expectQuiet: true);
-        AssertRealMouseHoverAndClickQuiet("FormTextBox", () =>
-            new Control[] { new TextBox { Style = (Style)Application.Current.Resources["FormTextBox"] } },
+        // The old WPF workbench's FormTextBox style is gone with the workbench; the implicit
+        // TextBox style is the ordinary form field that must still paint its focus border.
+        AssertRealMouseHoverAndClickQuiet("implicit TextBox", () => new Control[] { new TextBox() },
             expectQuiet: false);
 
         static void AssertBorderTriggersQuieted(ControlTemplate template, string name)
@@ -1685,6 +1307,10 @@ internal static class WaveRegressionTests
                 host.Content = target;
                 host.Show();
                 host.UpdateLayout();
+                // Earlier tests leave topmost shell windows open; without activation this
+                // topmost host can sit beneath one of them and never receive the hit-test.
+                host.Activate();
+                PumpOnce();
 
                 // Real input, the strongest form available to the harness:
                 // SendInput moves the physical cursor onto the target window
@@ -1702,11 +1328,17 @@ internal static class WaveRegressionTests
                 // A new HWND can occupy the previous target's position. Move
                 // away first so the OS delivers motion even when the physical
                 // cursor was already at the final center point.
+                WaitForQuietDesktop(name);
+                // A mouse capture left behind by an earlier test routes every move to the
+                // captured element instead of the hit-test; the real-input check needs none.
+                var staleCapture = System.Windows.Input.Mouse.Captured;
+                if (staleCapture is not null) staleCapture.ReleaseMouseCapture();
                 True(SendMouseMove(centerX - 8, centerY - 8), $"{name}: the preparatory real cursor move must be injected");
                 True(SendMouseMove(centerX, centerY), $"{name}: the real cursor move must be injected");
+                var hitDiag = DescribeHit(centerX, centerY, hwnd);
                 PumpUntilCondition(() => target.IsMouseOver,
                     $"{name}: the real mouse move must land on the target through the OS input pipeline " +
-                    "(if the real cursor was moved away mid-test, rerun on an idle desktop)");
+                    $"(if the real cursor was moved away mid-test, rerun on an idle desktop) {hitDiag}");
 
                 var surface = (Border)target.Template.FindName("Surface", target)!;
                 if (expectQuiet)
@@ -1772,6 +1404,62 @@ internal static class WaveRegressionTests
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern bool SetCursorPos(int x, int y);
 
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct LastInputInfo { public uint cbSize; public uint dwTime; }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool GetLastInputInfo(ref LastInputInfo plii);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern IntPtr WindowFromPoint(NativePoint point);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern int GetClassName(IntPtr window, System.Text.StringBuilder text, int count);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern int GetWindowText(IntPtr window, System.Text.StringBuilder text, int count);
+
+    private static string DescribeHit(int x, int y, IntPtr expected)
+    {
+        var hit = WindowFromPoint(new NativePoint { X = x, Y = y });
+        var cls = new System.Text.StringBuilder(128);
+        var title = new System.Text.StringBuilder(128);
+        if (hit != IntPtr.Zero)
+        {
+            GetClassName(hit, cls, cls.Capacity);
+            GetWindowText(hit, title, title.Capacity);
+        }
+        GetCursorPos(out var cursor);
+        var captured = System.Windows.Input.Mouse.Captured;
+        var directlyOver = System.Windows.Input.Mouse.DirectlyOver;
+        return $"[hit: expected={expected} actual={hit} class='{cls}' title='{title}' cursor=({cursor.X},{cursor.Y}) target=({x},{y}) captured='{captured?.GetType().Name ?? ""}' over='{directlyOver?.GetType().Name ?? ""}']";
+    }
+
+    /// <summary>How long ago the user last touched mouse or keyboard.</summary>
+    private static TimeSpan UserIdleFor()
+    {
+        var info = new LastInputInfo { cbSize = (uint)System.Runtime.InteropServices.Marshal.SizeOf<LastInputInfo>() };
+        if (!GetLastInputInfo(ref info)) return TimeSpan.Zero;
+        return TimeSpan.FromMilliseconds(unchecked((uint)Environment.TickCount - info.dwTime));
+    }
+
+    /// <summary>
+    /// Real SendInput cursor moves are lost whenever the user is moving the
+    /// mouse at the same time. Wait (bounded) for a quiet moment instead of
+    /// failing a correct build on a desktop that is simply in use.
+    /// </summary>
+    private static void WaitForQuietDesktop(string name)
+    {
+        const int QuietMs = 1200;
+        for (var attempt = 0; attempt < 300 && UserIdleFor().TotalMilliseconds < QuietMs; attempt++)
+        {
+            PumpOnce();
+            Thread.Sleep(50);
+        }
+        True(UserIdleFor().TotalMilliseconds >= QuietMs,
+            $"{name}: the desktop never went idle for {QuietMs}ms — the real-input check needs the user to leave the mouse and keyboard alone (rerun on an idle desktop)");
+    }
+
     // INPUT layout comes from the app's ABI-verified NativeInput (the suite
     // separately asserts its size); DllImport keeps the same binary shape.
     [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true)]
@@ -1817,101 +1505,6 @@ internal static class WaveRegressionTests
         return SendInput((uint)inputs.Length, inputs, WindowsSelectionClipboardAdapter.InputStructureSize) == 2;
     }
 
-    /// <summary>U03: built-in tones are mutually exclusive choices, so they
-    /// render as RadioButtons — the UIA peer exposes selection state, the
-    /// checked item matches the core's active template, and checking another
-    /// one actually switches the active style through the real core.</summary>
-    public static void PromptBuiltinChoicesAreRadioSelection()
-    {
-        EnsureApp();
-        var section = new PromptSection();
-        PumpPaintUntil(section,
-            () => Descendants<RadioButton>(section.BuiltinsList).Count() >= 3,
-            "the built-in tone choices must paint as radio buttons");
-
-        var radios = Descendants<RadioButton>(section.BuiltinsList).ToList();
-        True(radios.All(r => r.GroupName == "PromptBuiltinStyle"),
-            "every tone choice shares one exclusion group");
-        var activeId = CoreBridge.GetActivePromptTemplate().Id;
-        var checkedRadio = radios.SingleOrDefault(r => r.IsChecked == true);
-        True(checkedRadio is not null, "the active tone is checked");
-        Equal(activeId, (string)checkedRadio!.Tag, "the checked choice matches the core's active template");
-
-        var peer = System.Windows.Automation.Peers.UIElementAutomationPeer.CreatePeerForElement(checkedRadio);
-        True(peer is System.Windows.Automation.Peers.RadioButtonAutomationPeer,
-            "tone choices expose a radio automation peer with selection state");
-        True(peer!.GetPattern(System.Windows.Automation.Peers.PatternInterface.SelectionItem) is not null,
-            "the selection-item pattern is available to screen readers");
-
-        var other = radios.First(r => r.IsChecked != true);
-        other.SetCurrentValue(RadioButton.IsCheckedProperty, true);
-        PumpPaintUntil(section,
-            () => CoreBridge.GetActivePromptTemplate().Id == (string)other.Tag &&
-                  Descendants<RadioButton>(section.BuiltinsList)
-                      .SingleOrDefault(r => r.IsChecked == true)?.Tag as string == (string)other.Tag &&
-                  section.ActiveResetDefaultButton.Visibility == Visibility.Visible,
-            "checking another tone must switch the active template and expose ActiveResetDefaultButton");
-        Equal((string)other.Tag, CoreBridge.GetActivePromptTemplate().Id,
-            "the core's active template follows the checked radio choice");
-        section.ActiveResetDefaultButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        PumpPaintUntil(section,
-            () => CoreBridge.GetActivePromptTemplate().Id == "faithful" &&
-                  section.ActiveResetDefaultButton.Visibility == Visibility.Collapsed,
-            "clicking ActiveResetDefaultButton must reset active template to faithful and collapse");
-    }
-    /// <summary>U06: the custom rule row budgets its content — the name is a
-    /// single ellipsized line, the description clamps to exactly two caption
-    /// lines (12/17 DIP) instead of pushing the row arbitrarily tall, and the
-    /// full text stays reachable via tooltip/help-text and the editor.</summary>
-    public static void PromptRowDescriptionClampsToTwoLines()
-    {
-        EnsureApp();
-        const string probeId = "wave-desc-clamp-probe";
-        PumpUntil(CoreBridge.SavePromptTemplateAsync(new PromptTemplateDto(probeId)
-        {
-            Name = "两行省略探针",
-            Description = string.Concat(Enumerable.Repeat("很长的说明文字用于验证两行封顶。", 8)),
-            Instruction = "译成{{target_language}}。",
-        }));
-        try
-        {
-            var section = new PromptSection();
-            PumpPaintUntil(section,
-                () => Rows(section).Any(r => r.Id == probeId) &&
-                      section.CustomsList.ItemContainerGenerator.ContainerFromItem(
-                          Rows(section).First(r => r.Id == probeId)) is not null,
-                "the probe row must paint");
-
-            var row = Rows(section).First(r => r.Id == probeId);
-            var container = section.CustomsList.ItemContainerGenerator.ContainerFromItem(row)!;
-            var description = Descendants<TextBlock>(container).First(
-                b => b.Text == row.DisplayDescription);
-            Equal(17.0, description.LineHeight, "the description uses the caption 12/17 line height");
-            Equal(34.0, description.MaxHeight, "the description clamps to exactly two caption lines");
-            Equal(TextTrimming.CharacterEllipsis, description.TextTrimming,
-                "overflowing descriptions end in an ellipsis, never push the row tall");
-            True(description.ToolTip as string == row.DisplayDescription,
-                "the full description stays one hover away");
-            True(AutomationProperties.GetHelpText(description) as string == row.DisplayDescription,
-                "the full description is exposed to assistive tech");
-
-            var name = Descendants<TextBlock>(container).First(b => b.Text == row.DisplayName);
-            Equal(TextTrimming.CharacterEllipsis, name.TextTrimming,
-                "the rule name is a single ellipsized line");
-        }
-        finally
-        {
-            try
-            {
-                PumpUntil(CoreBridge.DeletePromptTemplateAsync(probeId));
-            }
-            catch
-            {
-                // 清理尽力而为。
-            }
-            PumpUntil(CoreBridge.SetActivePromptTemplateAsync(null));
-        }
-    }
 
     /// <summary>U08: in the help TOC the LAST template trigger setting the row
     /// background must be IsSelected — hovering a selected article may not
@@ -1982,11 +1575,6 @@ internal static class WaveRegressionTests
             True(enabled.Enabled, "re-enabling persists");
             Equal(templateId, CoreBridge.GetActivePromptTemplate().Id,
                 "an enabled pointed-at template becomes the real active style");
-
-            var source = File.ReadAllText(Path.Combine(
-                FindProjectRoot(), "apps", "PopGlot.Windows", "Sections", "PromptSection.xaml.cs"));
-            True(source.Contains("Enabled: EnabledToggle.IsChecked == true", StringComparison.Ordinal),
-                "TrySaveAsync must write the editor toggle value verbatim");
         }
         finally
         {
@@ -2205,22 +1793,8 @@ internal static class WaveRegressionTests
         EnsureApp();
         var quickSearch = new QuickSearchWindow(IsolatedHistory, IsolatedVocabulary);
         var panel = NewPanel();
-        var section = new TranslateSection();
-        section.Initialize(new TranslationCoordinator(IsolatedHistory, IsolatedVocabulary), null);
-        // The workbench subscribes to the TTS event only from Loaded: host it
-        // in a real window and show it so the production subscription path runs.
-        var host = new Window
-        {
-            Content = section,
-            Width = 1000,
-            Height = 700,
-            ShowActivated = false,
-            ShowInTaskbar = false,
-            WindowStyle = WindowStyle.None,
-        };
         try
         {
-            host.Show();
             PumpUntil(Task.CompletedTask);
             PumpOnce();
 
@@ -2229,8 +1803,6 @@ internal static class WaveRegressionTests
                 (quickSearch.SpeakButton, "朗读译文"),
                 (panel.SourceSpeakBtn, "朗读原文"),
                 (panel.ResultSpeakBtn, "朗读译文"),
-                (section.TranslateSourceSpeakButton, "朗读原文"),
-                (section.TranslateResultSpeakButton, "朗读译文"),
             };
 
             // Speaking: every button announces the stop action it now performs.
@@ -2263,33 +1835,12 @@ internal static class WaveRegressionTests
             quickSearch.Close();
             panel.ForceClose = true;
             try { panel.Close(); } catch { }
-            host.Close();
         }
     }
 
-    /// <summary>
-    /// The star controls on the workbench and the floating panel must sync
-    /// their accessibility name with the starred state (and the ToolTip) on
-    /// BOTH transitions, so screen readers announce the action the click will
-    /// actually perform.
-    /// </summary>
     public static void StarAutomationNamesFollowStarredState()
     {
         EnsureApp();
-        // Workbench: the shared visual-state writer owns ToolTip + name.
-        var section = new TranslateSection();
-        section.Initialize(new TranslationCoordinator(IsolatedHistory, IsolatedVocabulary), null);
-        InvokePrivate(section, "UpdateStarVisualState", true);
-        Equal("从生词本移除 (Ctrl+S)", AutomationProperties.GetName(section.StarButton),
-            "a starred workbench entry must announce the remove action");
-        Equal(section.StarButton.ToolTip as string, AutomationProperties.GetName(section.StarButton),
-            "the workbench tooltip and accessibility name must agree");
-        InvokePrivate(section, "UpdateStarVisualState", false);
-        Equal("收藏到生词本 (Ctrl+S)", AutomationProperties.GetName(section.StarButton),
-            "an unstarred workbench entry must announce the star action");
-        Equal(section.StarButton.ToolTip as string, AutomationProperties.GetName(section.StarButton),
-            "the workbench tooltip and accessibility name must agree after unstarring");
-
         // Floating panel: the same contract on the toggle.
         var panel = NewPanel();
         try
@@ -2373,13 +1924,12 @@ internal static class WaveRegressionTests
     public static void HotkeyRecordingEscapePreservesBinding()
     {
         EnsureApp();
-        var section = new ShortcutsSection();
-        var recorder = section.SelectionHotkey;
+        var recorder = new HotkeyRecorder();
         var saved = new HotkeyBinding(HotkeyBinding.ModControl | HotkeyBinding.ModAlt, 0x57);
         recorder.BindingValue = saved;
         var host = new Window
         {
-            Content = section, Width = 640, Height = 460,
+            Content = recorder, Width = 320, Height = 120,
             ShowActivated = false, ShowInTaskbar = false, WindowStyle = WindowStyle.None,
         };
         try
@@ -2405,12 +1955,11 @@ internal static class WaveRegressionTests
     public static void HotkeyBackspaceUnbindsShortcut()
     {
         EnsureApp();
-        var section = new ShortcutsSection();
-        var recorder = section.SelectionHotkey;
+        var recorder = new HotkeyRecorder();
         recorder.BindingValue = new HotkeyBinding(HotkeyBinding.ModControl | HotkeyBinding.ModAlt, 0x57);
         var host = new Window
         {
-            Content = section, Width = 640, Height = 460,
+            Content = recorder, Width = 320, Height = 120,
             ShowActivated = false, ShowInTaskbar = false, WindowStyle = WindowStyle.None,
         };
         try
@@ -2455,108 +2004,14 @@ internal static class WaveRegressionTests
     }
 
 
-    /// <summary>
-    /// While SPEAKING, the workbench speak icon's accent must be a live
-    /// dynamic resource reference: switching the theme MID-SPEECH repaints the
-    /// icon (a static FindResource accent used to bake in the start-time
-    /// theme). Stopping restores the XAML's exact idle semantics — the dynamic
-    /// TextSecondaryBrush — which keeps following the theme too.
-    /// </summary>
-    public static void TtsSpeakingIconTracksLiveTheme()
-    {
-        EnsureApp();
-        ThemeService.Apply(ThemePreference.Dark);
-        var section = new TranslateSection();
-        section.Initialize(new TranslationCoordinator(IsolatedHistory, IsolatedVocabulary), null);
-        var host = new Window
-        {
-            Content = section,
-            Width = 1000,
-            Height = 700,
-            ShowActivated = false,
-            ShowInTaskbar = false,
-            WindowStyle = WindowStyle.None,
-        };
-        try
-        {
-            host.Show();
-            PumpUntil(Task.CompletedTask);
-            PumpOnce();
-
-            Color LiveColor(string key) =>
-                ((SolidColorBrush)Application.Current!.Resources[key]).Color;
-            var fill = System.Windows.Shapes.Shape.FillProperty;
-
-            // Speaking: the accent is a dynamic reference resolving the live
-            // accent — never a baked brush.
-            FireTtsSpeakingStateChanged(true);
-            PumpOnce();
-            True(section.TranslateSourceSpeakIcon.ReadLocalValue(fill) is not Brush,
-                "the speaking accent must be a dynamic resource reference, never a baked brush");
-            True(section.TranslateResultSpeakIcon.ReadLocalValue(fill) is not Brush,
-                "the speaking accent must be a dynamic resource reference, never a baked brush");
-            Equal(LiveColor("AccentBrush"),
-                ((SolidColorBrush)section.TranslateSourceSpeakIcon.GetValue(fill)).Color,
-                "while speaking the icon resolves the live accent");
-
-            // The production bug this pins: a theme switch MID-SPEECH.
-            ThemeService.Apply(ThemePreference.Light);
-            PumpOnce();
-            Equal(LiveColor("AccentBrush"),
-                ((SolidColorBrush)section.TranslateResultSpeakIcon.GetValue(fill)).Color,
-                "a theme switch while speaking must repaint the icon accent");
-
-            // Stopping restores the XAML's dynamic TextSecondaryBrush (a
-            // ClearValue would erase the XAML expression, leaving no fill).
-            FireTtsSpeakingStateChanged(false);
-            PumpOnce();
-            True(section.TranslateSourceSpeakIcon.ReadLocalValue(fill) is not Brush,
-                "the idle fill must stay a dynamic resource reference");
-            Equal(LiveColor("TextSecondaryBrush"),
-                ((SolidColorBrush)section.TranslateSourceSpeakIcon.GetValue(fill)).Color,
-                "the idle icon resolves the live TextSecondaryBrush");
-            ThemeService.Apply(ThemePreference.Dark);
-            PumpOnce();
-            Equal(LiveColor("TextSecondaryBrush"),
-                ((SolidColorBrush)section.TranslateResultSpeakIcon.GetValue(fill)).Color,
-                "the idle icon keeps following the theme");
-        }
-        finally
-        {
-            ThemeService.Apply(ThemePreference.Dark);
-            host.Close();
-        }
-    }
-
-    /// <summary>
-    /// The QuickSearch and Panel speak icons' XAML Fill is a RelativeSource
-    /// Button.Foreground binding. While SPEAKING every surface's icon rides
-    /// the dynamic AccentBrush and follows a mid-speech theme switch. Stopping
-    /// must RE-BIND the original Foreground binding — the old ClearValue left
-    /// the local value UnsetValue and the idle icon with no fill — the binding
-    /// must stay live across theme switches, and a second speak/stop cycle
-    /// must behave identically.
-    /// </summary>
     public static void TtsSpeakIconFillRestoresForegroundBinding()
     {
         EnsureApp();
         ThemeService.Apply(ThemePreference.Dark);
         var quickSearch = new QuickSearchWindow(IsolatedHistory, IsolatedVocabulary);
         var panel = NewPanel();
-        var section = new TranslateSection();
-        section.Initialize(new TranslationCoordinator(IsolatedHistory, IsolatedVocabulary), null);
-        var host = new Window
-        {
-            Content = section,
-            Width = 1000,
-            Height = 700,
-            ShowActivated = false,
-            ShowInTaskbar = false,
-            WindowStyle = WindowStyle.None,
-        };
         try
         {
-            host.Show();
             PumpUntil(Task.CompletedTask);
             PumpOnce();
 
@@ -2569,8 +2024,6 @@ internal static class WaveRegressionTests
                 (quickSearch.SpeakIcon, quickSearch.SpeakButton, true),
                 (panel.SourceSpeakIcon, panel.SourceSpeakBtn, true),
                 (panel.ResultSpeakIcon, panel.ResultSpeakBtn, true),
-                (section.TranslateSourceSpeakIcon, section.TranslateSourceSpeakButton, false),
-                (section.TranslateResultSpeakIcon, section.TranslateResultSpeakButton, false),
             };
 
             // Speaking: the dynamic accent on all three surfaces, live across
@@ -2667,7 +2120,6 @@ internal static class WaveRegressionTests
             quickSearch.Close();
             panel.ForceClose = true;
             try { panel.Close(); } catch { }
-            host.Close();
             ThemeService.Apply(ThemePreference.Dark);
         }
     }
@@ -2759,37 +2211,6 @@ internal static class WaveRegressionTests
             try { panel.Close(); } catch { }
             ThemeService.Apply(ThemePreference.Dark);
         }
-    }
-
-    // ===================== G: screenshot helper =====================
-
-    /// <summary>
-    /// Hosts the real PromptSection editor with an over-budget instruction so
-    /// the screenshot shows the danger counters and the honest overflow.
-    /// Called from Program's screenshot pass (RenderScreenshotsAndMeasureBaseline).
-    /// </summary>
-    internal static Window CreatePromptEditorOverLimitPreview(string instruction)
-    {
-        var section = new PromptSection();
-        InvokePrivate(section, "OpenEditor",
-            new PromptTemplateDto("wave-over-limit")
-            {
-                Name = "超限演示模板",
-                Description = "演示计数与保存校验",
-                Instruction = string.Empty,
-                Domain = "软件文档",
-                Audience = "开发者",
-            },
-            true,
-            false);
-        section.InstructionTextBox.Text = instruction; // fires the real counter + dirty pipeline
-        var host = new System.Windows.Controls.Border
-        {
-            Child = section,
-            Padding = new Thickness(24),
-        };
-        host.SetResourceReference(System.Windows.Controls.Border.BackgroundProperty, "CanvasBrush");
-        return new Window { Content = host };
     }
 
     // ===================== H: E3 follow-ups — high contrast + PerMonitorV2 DPI =====================
@@ -2951,168 +2372,7 @@ internal static class WaveRegressionTests
         }
     }
 
-    /// <summary>
-    /// Guards the model ComboBox against template regressions: DropDownScrollViewer must
-    /// be named for WPF wheel/arrow support, CanContentScroll must be true for virtualization,
-    /// and the popup must exist.
-    /// </summary>
-    public static void ProviderEditorModelComboBoxWheelAndPopupInvariants()
-    {
-        EnsureApp();
-        var section = new ServicesSection();
-        section.LoadProfileIntoForm(new ProviderProfile
-        {
-            Id = "alignment-probe",
-            Name = "自定义引擎",
-            ApiBaseUrl = "https://example.invalid/v1",
-            TextEndpoint = "/chat/completions",
-            TextModel = "model-probe",
-            CredentialTarget = "PopGlot/tests/alignment-probe",
-        });
-        InvokePrivate(section, "ShowEditorForm", false);
-        var hostWindow = new Window
-        {
-            Width = 800,
-            Height = 600,
-            Left = -10000,
-            Top = -10000,
-            ShowInTaskbar = false,
-            WindowStyle = WindowStyle.None,
-            Content = section,
-        };
-        hostWindow.Show();
-        section.Measure(new Size(800, 600));
-        section.Arrange(new Rect(0, 0, 800, 600));
-        section.UpdateLayout();
 
-        // The watermark and real TextBoxView used to apply Padding through
-        // different layout paths (12 DIP vs 24 DIP), which is visible as a
-        // jumping insertion point when typing begins.
-        var nameField = section.ServiceNameTextBox;
-        nameField.Text = string.Empty;
-        nameField.ApplyTemplate();
-        section.UpdateLayout();
-        var placeholder = nameField.Template.FindName("Placeholder", nameField) as FrameworkElement;
-        True(placeholder != null, "FormTextBox must expose its placeholder for alignment checks");
-        var placeholderX = placeholder!.TranslatePoint(new Point(0, 0), nameField).X;
-        nameField.Text = "自定义引擎";
-        section.UpdateLayout();
-        var contentHost = nameField.Template.FindName("PART_ContentHost", nameField) as ScrollViewer;
-        var textView = contentHost?.Content as FrameworkElement;
-        True(textView != null, "FormTextBox must expose the live text view for alignment checks");
-        var textX = textView!.TranslatePoint(new Point(0, 0), nameField).X;
-        // WPF's internal TextBoxView reserves a 2 DIP caret/glyph bearing;
-        // the TextBlock glyph has the matching font bearing even though its
-        // element starts at the raw inset. The old defect was 15 DIP apart.
-        True(Math.Abs(placeholderX - textX) <= 2.1,
-            $"placeholder glyph and typed caret must share one visual x origin; placeholder={placeholderX:F1}, text={textX:F1}");
-
-        var keyField = section.ApiKeyPasswordBox;
-        keyField.Clear();
-        keyField.ApplyTemplate();
-        section.UpdateLayout();
-        var keyPlaceholder = keyField.Template.FindName("Placeholder", keyField) as FrameworkElement;
-        var keyHost = keyField.Template.FindName("PART_ContentHost", keyField) as ScrollViewer;
-        True(keyPlaceholder != null && keyHost?.Content is FrameworkElement,
-            "FormPasswordBox must expose both placeholder and secure text view");
-        var keyPlaceholderX = keyPlaceholder!.TranslatePoint(new Point(0, 0), keyField).X;
-        keyField.Password = "probe-secret";
-        section.UpdateLayout();
-        var secureTextX = ((FrameworkElement)keyHost!.Content).TranslatePoint(new Point(0, 0), keyField).X;
-        True(Math.Abs(keyPlaceholderX - secureTextX) <= 2.1,
-            $"password placeholder and typed caret must share one visual x origin; placeholder={keyPlaceholderX:F1}, text={secureTextX:F1}");
-        InvokePrivate(section, "UpdateCredentialGating");
-        Equal(Visibility.Collapsed, section.ApiKeyStateText.Visibility,
-            "credential state must not add a heavy second line below the field");
-        keyField.Clear();
-
-        Ui.SetPlaceholder(keyField, "••••••••••••  已保存");
-        Ui.SetIsCredentialMask(keyField, true);
-        section.UpdateLayout();
-        Equal("••••••••••••  已保存", ((TextBlock)keyPlaceholder).Text,
-            "the control helper must keep a stored credential visibly distinct from an empty field");
-        Equal((Brush)Application.Current.Resources["TextPrimaryBrush"], ((TextBlock)keyPlaceholder).Foreground,
-            "the stored credential mask must use primary text colour instead of placeholder grey");
-        Ui.SetIsCredentialMask(keyField, false);
-
-        InvokePrivate(section, "UpdateCredentialGating");
-        Equal(true, section.TestConnectionButton.IsEnabled,
-            "validation must remain clickable so an incomplete configuration gets an inline explanation");
-        section.TestConnectionButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        Equal(Visibility.Visible, section.TestStatusPanel.Visibility,
-            "clicking validation with an incomplete configuration must render inline feedback");
-        True(section.TestSummaryText.Text.Contains("API Key", StringComparison.Ordinal),
-            "the inline validation result must name the missing credential");
-
-        // Models live on the single-page right inspector cleanly without nested tabs.
-        hostWindow.UpdateLayout();
-        section.UpdateLayout();
-        PumpIdle();
-        var textCombo = section.TextModelCombo;
-        ArgumentNullException.ThrowIfNull(textCombo);
-        Equal(true, ScrollViewer.GetCanContentScroll(textCombo), "ComboBox must enable CanContentScroll for virtualized scrolling");
-
-        textCombo.ApplyTemplate();
-        var popup = textCombo.Template?.FindName("PART_Popup", textCombo) as System.Windows.Controls.Primitives.Popup;
-        True(popup != null, "PART_Popup must exist on TextModelCombo");
-        var chevron = textCombo.Template?.FindName("Chevron", textCombo) as FrameworkElement;
-        var toggle = textCombo.Template?.FindName("Toggle", textCombo) as FrameworkElement;
-        Equal(Visibility.Collapsed, chevron?.Visibility,
-            "an empty model list must not advertise a dropdown affordance");
-        Equal(false, toggle?.IsHitTestVisible,
-            "an empty model list must not open a blank popup when clicked");
-
-        textCombo.ItemsSource = Enumerable.Range(1, 40).Select(index => $"provider-model-{index:00}").ToList();
-        section.UpdateLayout();
-        Equal(Visibility.Visible, chevron?.Visibility,
-            "a fetched model list must advertise its dropdown affordance");
-        Equal(true, toggle?.IsHitTestVisible,
-            "a fetched model list must remain interactive");
-
-        textCombo.IsDropDownOpen = true;
-        popup!.UpdateLayout();
-
-        var scrollViewer = textCombo.Template?.FindName("DropDownScrollViewer", textCombo) as ScrollViewer;
-        True(scrollViewer != null, "DropDownScrollViewer must exist in ComboBox template for WPF wheel/arrow navigation");
-        scrollViewer!.LineDown();
-        scrollViewer.LineDown();
-        Equal(true, textCombo.IsDropDownOpen,
-            "scrolling inside the fetched model list must not close the dropdown");
-        textCombo.SelectedIndex = 24;
-        Equal("provider-model-25", textCombo.SelectedItem as string,
-            "models below the initial viewport must remain selectable");
-        textCombo.IsDropDownOpen = false;
-        hostWindow.Close();
-    }
-
-    /// <summary>
-    /// Guard that shared text-vision model mirrors correctly and unlocking behaves as expected.
-    /// </summary>
-    public static void ProviderEditorSharedModelSyncAndUnlockingInvariants()
-    {
-        EnsureApp();
-        var section = new ServicesSection();
-        section.Measure(new Size(800, 600));
-        section.Arrange(new Rect(0, 0, 800, 600));
-        section.UpdateLayout();
-
-        // 1. Initial shared state
-        section.UseTextModelForVisionCheckBox.IsChecked = true;
-        section.TextModelCombo.Text = "gpt-4o";
-        Equal("gpt-4o", section.VisionModelCombo.Text, "When shared, vision model should mirror text model");
-        Equal(Visibility.Visible, section.SharedModelHintText.Visibility, "SharedModelHintText should be visible when shared");
-
-        // 2. Unchecking shared allows independent model
-        section.UseTextModelForVisionCheckBox.IsChecked = false;
-        Equal(Visibility.Collapsed, section.SharedModelHintText.Visibility, "SharedModelHintText should be collapsed when independent");
-        section.VisionModelCombo.Text = "gemini-1.5-pro";
-        section.TextModelCombo.Text = "claude-3-5-sonnet";
-        Equal("gemini-1.5-pro", section.VisionModelCombo.Text, "When independent, vision model should not be overwritten");
-
-        // 3. Virtualization flags on ComboBoxes
-        Equal(true, VirtualizingPanel.GetIsVirtualizing(section.TextModelCombo), "IsVirtualizing should be true");
-        Equal(VirtualizationMode.Recycling, VirtualizingPanel.GetVirtualizationMode(section.TextModelCombo), "VirtualizationMode should be Recycling");
-    }
 
     /// <summary>
     /// C25: the offline help viewer must render the packaged help/ articles

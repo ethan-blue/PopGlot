@@ -132,7 +132,7 @@ PopGlot 采用高对比度、低视觉噪音的暗色与亮色调色盘：中性
 * **容器/卡片 (Cards / Panes / Lists)**：`CornerRadius="10"`
 * **独立浮窗 (Popups / Quick Search / Translation Panel)**：`CornerRadius="12"`
 * **胶囊徽章 (Status Pills)**：`CornerRadius="10"` 或 `CornerRadius="15"`（圆形）
-* **子层圆角契约**：WPF `Border` 不会裁切子元素——凡在圆角卡片内自绘背景的子层，必须自己圆对应的角（内层半径 = 卡片半径 − 描边宽度；横排只圆最外侧角，接缝保持直角）。禁止用 `ClipToBounds=True` 冒充圆角裁切。参考实现：`TranslateSection.ApplyPaneCornerRadii`。
+* **子层圆角契约**：WPF `Border` 不会裁切子元素——凡在圆角卡片内自绘背景的子层（目前仅剩浮窗与查词窗口），必须自己圆对应的角（内层半径 = 卡片半径 − 描边宽度；横排只圆最外侧角，接缝保持直角）。禁止用 `ClipToBounds=True` 冒充圆角裁切。WebView2 工作台中同一约定由各嵌套盒子自行设置 `border-radius` 实现。
 
 ### 5.2 间距网格 (Spacing Grid)
 * 基础网格基准为 **4 DIP / 8 DIP**：

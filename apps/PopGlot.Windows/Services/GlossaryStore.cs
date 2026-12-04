@@ -40,7 +40,9 @@ internal static class GlossaryStore
         }
     }
 
-    public static IReadOnlyList<GlossaryEntry> Load()
+    public static IReadOnlyList<GlossaryEntry> Load() => ReadEntries(strict: false);
+
+    internal static IReadOnlyList<GlossaryEntry> ReadEntries(bool strict)
     {
         lock (Gate)
         {
@@ -85,7 +87,7 @@ internal static class GlossaryStore
                 Interlocked.Increment(ref _revision);
                 return normalized;
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+            catch (Exception ex) when (!strict && (ex is IOException or UnauthorizedAccessException or JsonException))
             {
                 return [];
             }
@@ -98,6 +100,7 @@ internal static class GlossaryStore
         lock (Gate)
         {
             var path = FilePath;
+            ReadEntries(strict: true);
             var normalized = NormalizeEntries(entries).AsReadOnly();
             var json = JsonSerializer.Serialize(normalized, JsonOptions);
             AtomicFileWriter.WriteText(path, json);
@@ -135,7 +138,7 @@ internal static class GlossaryStore
 
         lock (Gate)
         {
-            var items = Load().ToList();
+            var items = ReadEntries(strict: true).ToList();
             var index = items.FindIndex(item =>
                 string.Equals(item.SourceTerm, cleanEntry.SourceTerm, StringComparison.OrdinalIgnoreCase));
             if (index >= 0)
@@ -160,7 +163,7 @@ internal static class GlossaryStore
         var trimmed = sourceTerm.Trim();
         lock (Gate)
         {
-            var items = Load().ToList();
+            var items = ReadEntries(strict: true).ToList();
             var removed = items.RemoveAll(item =>
                 string.Equals(item.SourceTerm, trimmed, StringComparison.OrdinalIgnoreCase)) > 0;
             if (removed)

@@ -35,9 +35,11 @@ internal sealed record ComparisonEngineRef(
         provider is FreeEngineProvider.Auto
             or FreeEngineProvider.Google
             or FreeEngineProvider.Bing
-            or FreeEngineProvider.Youdao
+
             or FreeEngineProvider.MyMemory
-            or FreeEngineProvider.Yandex;
+            or FreeEngineProvider.Yandex
+            or FreeEngineProvider.Tencent
+            or FreeEngineProvider.Volcengine;
 
     internal static ComparisonEngineRef? TryNormalize(
         ComparisonEngineKind kind,

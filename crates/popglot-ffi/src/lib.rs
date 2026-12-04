@@ -426,6 +426,30 @@ pub unsafe extern "C" fn popglot_delete_prompt_template(id: *const c_char) -> *m
     })
 }
 
+/// Validates and atomically replaces all custom prompt templates.
+///
+/// Returns the previous list of custom templates on success.
+///
+/// # Safety
+///
+/// `templates_json` must be a valid null-terminated UTF-8 string pointer containing a JSON array of `PromptTemplate`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn popglot_replace_prompt_templates(
+    templates_json: *const c_char,
+) -> *mut c_char {
+    ffi_guard(|| {
+        let json = unsafe { read_utf8(templates_json) }?;
+        let templates: Vec<PromptTemplate> =
+            serde_json::from_str(json).map_err(|error| error.to_string())?;
+        let mut core = core_write()?;
+        let previous = core
+            .prompt_store_mut()
+            .replace_custom_templates(templates)
+            .map_err(|error| error.to_string())?;
+        Ok(success(previous))
+    })
+}
+
 /// Compiles a prompt template with provided variables (pure function).
 ///
 /// # Safety
@@ -1585,6 +1609,28 @@ pub unsafe extern "C" fn popglot_plan_segments(
     })
 }
 
+/// Evaluates unified model capability, effective wire behavior, thinking vs.
+/// visible output budget allocation, and legacy conflicts for the given
+/// settings snapshot without mutating saved state or contacting upstream.
+///
+/// # Safety
+///
+/// `settings_json` must be a valid NUL-terminated UTF-8 pointer. The returned
+/// envelope must be freed with `popglot_free_string`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn popglot_assess_generation_policy(
+    settings_json: *const c_char,
+    for_vision: u8,
+) -> *mut c_char {
+    ffi_guard(|| {
+        let json = unsafe { read_utf8(settings_json) }?;
+        let settings: popglot_domain::ProviderSettings =
+            serde_json::from_str(json).map_err(|e| format!("无法解析配置快照：{e}"))?;
+        let assessment = popglot_core::assess_generation_policy(&settings, for_vision != 0);
+        Ok(success(assessment))
+    })
+}
+
 /// Pure helper: resolves the session chunk budget from the user's context
 /// window and output ceiling settings. Same planner constants as
 /// [`popglot_plan_segments`]; the shell calls this once per session so a
@@ -2640,5 +2686,34 @@ mod tests {
         assert!(body.contains("formal"), "{body}");
         assert!(body.contains("Use crisp technical terminology."), "{body}");
         assert!(body.contains("Keep UI labels concise."), "{body}");
+    }
+
+    #[test]
+    fn assess_generation_policy_ffi_reports_capabilities_and_conflicts() {
+        let toggle = ProviderSettings {
+            provider_type: popglot_domain::ProviderType::OpenAiCompatible,
+            text_model: "glm-4.7".to_owned(),
+            reasoning_level: popglot_domain::ReasoningLevel::High,
+            ..ProviderSettings::default()
+        };
+        let json = cstring(&serde_json::to_string(&toggle).expect("json"));
+        let envelope = take_envelope(unsafe { popglot_assess_generation_policy(json.as_ptr(), 0) });
+        assert!(envelope.contains("\"ok\":true"), "{envelope}");
+        assert!(envelope.contains("Toggle"), "{envelope}");
+        assert!(envelope.contains("\"is_valid\":true"), "{envelope}");
+
+        let unknown = ProviderSettings {
+            provider_type: popglot_domain::ProviderType::OpenAiCompatible,
+            text_model: "my-custom-alias".to_owned(),
+            reasoning_level: popglot_domain::ReasoningLevel::High,
+            ..ProviderSettings::default()
+        };
+        let json2 = cstring(&serde_json::to_string(&unknown).expect("json"));
+        let env2 = take_envelope(unsafe { popglot_assess_generation_policy(json2.as_ptr(), 0) });
+        assert!(env2.contains("\"is_valid\":false"), "{env2}");
+        assert!(
+            env2.contains("compatible_model") || env2.contains("高级设置"),
+            "{env2}"
+        );
     }
 }

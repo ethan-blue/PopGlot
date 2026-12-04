@@ -1,9 +1,6 @@
 using System.Net;
 using System.Net.Http;
 using System.Text.Json;
-using System.Windows;
-using System.Windows.Controls;
-using PopGlot.Windows.Sections;
 using PopGlot.Windows.Services;
 
 namespace PopGlot.Windows.LogicTests;
@@ -96,21 +93,5 @@ internal static class PotSourceAdapterTests
         using var cyBody = JsonDocument.Parse(CustomTranslationApi.BuildBody(caiyun, "hello", "en", "zh-CN", "test-fixture"));
         Check(cyBody.RootElement.GetProperty("trans_type").GetString() == "en2zh" && cyBody.RootElement.GetProperty("source")[0].GetString() == "hello", "Caiyun template must retain language direction and source array");
         Check(CustomTranslationApi.ParseResponse("{\"target\":[\"你好\"]}", caiyun.ResponsePointer) == "你好", "Caiyun array response must be extractable");
-        var oldSender = FreeTranslateService.HttpSenderOverride;
-        var sends = 0;
-        try
-        {
-            FreeTranslateService.HttpSenderOverride = (_, _) => { sends++; throw new InvalidOperationException("selection must not send"); };
-            var original = CustomTranslationApi.Load();
-            var editor = new CustomTranslationApiEditor();
-            ((PasswordBox)editor.FindName("KeyInput")).Password = "test-fixture";
-            ((Button)editor.FindName("DeepLApiTemplateButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            Check(((PasswordBox)editor.FindName("KeyInput")).Password == "", "a different endpoint must not inherit an unsaved credential");
-            Check(((TextBox)editor.FindName("EndpointInput")).Text == deepL.Endpoint, "DeepL button must populate an editable endpoint");
-            ((Button)editor.FindName("CaiyunTemplateButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            Check(((TextBox)editor.FindName("HeaderInput")).Text == "x-authorization", "Caiyun template must populate its actual auth header");
-            Check(sends == 0 && CustomTranslationApi.Load() == original, "picking a template is neither a request nor a save");
-        }
-        finally { FreeTranslateService.HttpSenderOverride = oldSender; }
     }
 }

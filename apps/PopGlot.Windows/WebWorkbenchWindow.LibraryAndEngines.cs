@@ -114,6 +114,17 @@ internal sealed partial class WebWorkbenchWindow : Window
                     }, token);
                     break;
 
+                case "library:undo":
+                    await RunSerializedGateAsync(_libraryWriteGate, () =>
+                    {
+                        PostLibraryEnginesMessage(adapter.UndoLibrary(
+                            ReadOptionalString(request, "ticketId"),
+                            requestId,
+                            ReadLibraryQueryOptions(request, defaultTab: "all")), token);
+                        return Task.CompletedTask;
+                    }, token);
+                    break;
+
                 case "library:deleteVocab":
                     await RunSerializedGateAsync(_libraryWriteGate, () =>
                     {
@@ -261,7 +272,9 @@ internal sealed partial class WebWorkbenchWindow : Window
                         SupportsVision: ReadOptionalBool(request, "supportsVision"),
                         ReasoningLevel: ReadOptionalString(request, "reasoningLevel"),
                         ContextTokens: ReadOptionalUInt(request, "contextTokens"),
-                        OutputTokens: ReadOptionalUInt(request, "outputTokens"));
+                        OutputTokens: ReadOptionalUInt(request, "outputTokens"),
+                        CapabilityMode: ReadOptionalString(request, "capabilityMode"),
+                        CompatibleModelId: ReadOptionalString(request, "compatibleModelId"));
                     await RunSerializedGateAsync(_enginesWriteGate, async () =>
                     {
                         PostEngineMutation(await adapter.SaveProfileAsync(saveCmd, requestId), token);
@@ -275,7 +288,8 @@ internal sealed partial class WebWorkbenchWindow : Window
                         PostEngineMutation(await adapter.UpdateManagedProfileModelAsync(
                             ReadOptionalString(request, "id"),
                             ReadOptionalString(request, "modelId"),
-                            requestId), token);
+                            requestId,
+                            ReadOptionalString(request, "reasoningLevel")), token);
                     }, token);
                     break;
 
@@ -321,10 +335,31 @@ internal sealed partial class WebWorkbenchWindow : Window
                         TextModel: ReadOptionalString(request, "textModel") ?? string.Empty,
                         ApiKey: ReadOptionalString(request, "apiKey"),
                         AllowLanEndpoints: ReadOptionalBool(request, "allowLanEndpoints"),
-                        ClearKey: ReadOptionalBool(request, "clearKey") ?? false);
+                        ClearKey: ReadOptionalBool(request, "clearKey") ?? false,
+                        ReasoningLevel: ReadOptionalString(request, "reasoningLevel"),
+                        ContextTokens: ReadOptionalUInt(request, "contextTokens"),
+                        OutputTokens: ReadOptionalUInt(request, "outputTokens"),
+                        CapabilityMode: ReadOptionalString(request, "capabilityMode"),
+                        CompatibleModelId: ReadOptionalString(request, "compatibleModelId"));
                     var (result, state) = await adapter.TestProfileAsync(testCmd, requestId, token);
                     PostLibraryEnginesMessage(result, token);
                     PostLibraryEnginesMessage(state, token);
+                    break;
+                }
+
+                case "engines:assessDraft":
+                {
+                    var assessCmd = new AssessEngineDraftCommand(
+                        ViewKey: ReadOptionalString(request, "viewKey"),
+                        Id: ReadOptionalString(request, "id"),
+                        ProviderType: ReadOptionalString(request, "providerType"),
+                        TextModel: ReadOptionalString(request, "textModel"),
+                        ReasoningLevel: ReadOptionalString(request, "reasoningLevel"),
+                        ContextTokens: ReadOptionalUInt(request, "contextTokens"),
+                        OutputTokens: ReadOptionalUInt(request, "outputTokens"),
+                        CapabilityMode: ReadOptionalString(request, "capabilityMode"),
+                        CompatibleModelId: ReadOptionalString(request, "compatibleModelId"));
+                    PostLibraryEnginesMessage(adapter.AssessDraft(assessCmd, requestId), token);
                     break;
                 }
 

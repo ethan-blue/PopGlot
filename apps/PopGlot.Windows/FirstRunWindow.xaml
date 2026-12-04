@@ -151,7 +151,7 @@
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Text="开启免配置公共翻译（Google / Bing / 有道）" VerticalAlignment="Center"
+                                <TextBlock Text="开启免配置公共翻译（Google / Bing）" VerticalAlignment="Center"
                                            Margin="0,0,12,0" FontSize="12.5" Foreground="{DynamicResource TextPrimaryBrush}"
                                            TextTrimming="CharacterEllipsis" />
                                 <ToggleButton x:Name="FreeEngineToggle" Grid.Column="1" VerticalAlignment="Center"

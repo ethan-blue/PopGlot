@@ -366,8 +366,8 @@ internal sealed partial class WebWorkbenchWindow
             {
                 NetworkProxyMode = parsedMode,
                 CustomProxyUrl = parsedMode == NetworkProxyMode.Custom
-                    ? validatedCustomUrl
-                    : (passedCustomUrl is not null ? validatedCustomUrl : s.CustomProxyUrl),
+                    ? ShellSettings.PreserveProxyCredentials(validatedCustomUrl, s.CustomProxyUrl)
+                    : (passedCustomUrl is not null ? ShellSettings.PreserveProxyCredentials(validatedCustomUrl, s.CustomProxyUrl) : s.CustomProxyUrl),
             });
             PostLibraryEnginesMessage(BuildSettingsStatePayload(requestId, ok: proxyOk, message: proxyOk ? null : proxyErr), token);
             return;
@@ -391,7 +391,7 @@ internal sealed partial class WebWorkbenchWindow
             var (proxyOk, proxyErr) = await ApplyUpdatedShellAsync(s => s with
             {
                 NetworkProxyMode = activateCustom ? NetworkProxyMode.Custom : s.NetworkProxyMode,
-                CustomProxyUrl = normalizedProxyUrl,
+                CustomProxyUrl = ShellSettings.PreserveProxyCredentials(normalizedProxyUrl, s.CustomProxyUrl),
             });
             PostLibraryEnginesMessage(BuildSettingsStatePayload(
                 requestId,
@@ -714,24 +714,29 @@ internal sealed partial class WebWorkbenchWindow
         {
             var history = SettingsHistoryStore ?? new HistoryStore();
             var vocab = SettingsVocabularyStore ?? new VocabularyStore();
-            IReadOnlyList<PromptTemplateDto> prompts;
-            try { prompts = CoreBridge.ListPromptTemplates(); } catch { prompts = []; }
-            CustomTranslationApiStore customApis;
-            try { customApis = CustomTranslationApi.LoadStore(); } catch { customApis = new CustomTranslationApiStore(null, []); }
-
-            var package = UserDataBackupService.CreateBackup(
-                history,
-                vocab,
-                ShellSettingsStore.Load(),
-                ProfileManager.Load(),
-                prompts,
-                customApis);
-            var json = UserDataBackupService.SerializeBackup(package);
-            AtomicFileWriter.WriteText(targetPath, json);
-            PostLibraryEnginesMessage(BuildSettingsStatePayload(
-                requestId,
-                ok: true,
-                message: $"已导出备份（{package.History?.Count ?? 0} 条历史，{package.Vocabulary?.Count ?? 0} 个生词）：{Path.GetFileName(targetPath)}"), token);
+            try
+            {
+                var package = UserDataBackupService.ExportPackage(
+                    history,
+                    vocab,
+                    () => ShellSettingsStore.Load(),
+                    ProfileManager.Load,
+                    CoreBridge.ListPromptTemplates,
+                    CustomTranslationApi.LoadStoreStrict);
+                var json = UserDataBackupService.SerializeBackup(package);
+                AtomicFileWriter.WriteText(targetPath, json);
+                PostLibraryEnginesMessage(BuildSettingsStatePayload(
+                    requestId,
+                    ok: true,
+                    message: $"已导出备份（{package.History?.Count ?? 0} 条历史，{package.Vocabulary?.Count ?? 0} 个生词）：{Path.GetFileName(targetPath)}"), token);
+            }
+            catch (Exception ex)
+            {
+                PostLibraryEnginesMessage(BuildSettingsStatePayload(
+                    requestId,
+                    ok: false,
+                    message: SecretRedactor.Redact(ex.Message)), token);
+            }
             return Task.CompletedTask;
         }, token);
     }
@@ -985,7 +990,7 @@ internal sealed partial class WebWorkbenchWindow
                 checkUpdatesEnabled = shell.CheckUpdatesEnabled,
                 theme = shell.Theme.ToString().ToLowerInvariant(),
                 proxyMode = shell.NetworkProxyMode.ToString().ToLowerInvariant(),
-                customProxyUrl = shell.CustomProxyUrl ?? string.Empty,
+                customProxyUrl = ShellSettings.DisplayProxyUrl(shell.CustomProxyUrl),
             },
             hotkeys = BuildGlobalHotkeyLabels(shell),
             fixedRegion = new

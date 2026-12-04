@@ -741,12 +741,7 @@ internal sealed partial class TranslationCoordinator
         Action<Task>? onTransportStarted = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var activeFreeProvider = authorization.ResolvedProvider ?? FreeTranslateService.CurrentProvider();
-        var bypassTokenProtection = !settings.ProtectCodeTokens ||
-            activeFreeProvider == FreeEngineProvider.Youdao ||
-            (activeFreeProvider == FreeEngineProvider.Auto &&
-             FreeTranslateService.SelectAutoProvider(source, sourceLang, targetLang) == FreeEngineProvider.Youdao);
-        if (bypassTokenProtection)
+        if (!settings.ProtectCodeTokens)
         {
             var unprotectedTask = customApiOptionsOverride is not null
                 ? _executor.TranslateFreeAsync(source, sourceLang, targetLang, authorization, cancellationToken, customApiOptionsOverride)
@@ -1205,19 +1200,26 @@ internal sealed partial class TranslationCoordinator
         SummaryRequestSnapshot snapshot,
         CancellationToken cancellationToken = default,
         Action<string>? onDelta = null,
-        string? explicitProfileId = null)
+        string? explicitProfileId = null,
+        Action<string, long, long>? onDeltaIncremental = null)
     {
+        var trace = new InteractionTrace("summary");
         if (!RuntimeGate.NewWorkAllowed)
         {
+            trace.SetOutcome("refused");
+            InteractionTraceCollector.Publish(trace);
             throw new InvalidOperationException(RuntimeGate.RefusalZh);
         }
         cancellationToken.ThrowIfCancellationRequested();
         using var requestCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         cancellationToken = requestCancellation.Token;
         var settings = _executor.GetSettings();
+        trace.Mark(TracePoint.PolicyChecked);
         var textRoute = ResolveSummaryRoute(explicitProfileId);
+        trace.Mark(TracePoint.RoutingEnded);
         var expectedEngineId = textRoute?.Profile.Id ??
             (!string.IsNullOrWhiteSpace(explicitProfileId) ? explicitProfileId.Trim() : (settings.TargetsLocalRuntime ? "local" : "none"));
+        trace.RecordMetadata("route", textRoute?.Profile.ExecutionKind ?? (settings.TargetsLocalRuntime ? "local-http" : "unconfigured"));
         // The identity and cache key were captured before this method was
         // scheduled. If the user switched engines meanwhile, do not send the
         // old task through the new route or label/cache it under the old one.
@@ -1225,6 +1227,8 @@ internal sealed partial class TranslationCoordinator
             !string.Equals(snapshot.Identity.EngineProfileId, expectedEngineId, StringComparison.Ordinal) ||
             !string.Equals(snapshot.Identity.ModelName, GetSummaryModel(textRoute?.Profile, settings), StringComparison.Ordinal))
         {
+            trace.SetOutcome("cancelled_route_switch");
+            InteractionTraceCollector.Publish(trace);
             throw new OperationCanceledException("引擎已切换，请重新打开要点。", cancellationToken);
         }
         var apiKey = textRoute is null || textRoute.Profile.ExecutionFacts.IsManagedExecution ? null : _executor.LoadApiKey(textRoute.CredentialTarget);
@@ -1232,35 +1236,73 @@ internal sealed partial class TranslationCoordinator
         var isLocal = routeSettings?.TargetsLocalRuntime ?? settings.TargetsLocalRuntime;
         if (textRoute is null && (!string.IsNullOrWhiteSpace(explicitProfileId) || !isLocal))
         {
+            trace.SetOutcome("needs_configuration");
+            InteractionTraceCollector.Publish(trace);
             throw new InvalidOperationException("请先在设置中配置模型引擎，再使用要点。免费引擎或自定义 JSON 接口不能整理要点。");
         }
-        if (textRoute?.Profile.ExecutionFacts.IsManagedExecution == true)
+
+        try
         {
-            // One CLI job; the deltas it already produces are surfaced instead
-            // of being discarded until the terminal envelope.
-            var stream = AiConnections.CliTranslationExecutor.Stream(textRoute.Profile, snapshot.Identity.Source,
-                snapshot.Identity.SourceLanguage, snapshot.Identity.TargetLanguage, snapshot.PreferenceAnchor, cancellationToken,
-                task: snapshot.Identity.TaskKind.ToString().ToLowerInvariant());
-            return await PumpSummaryDeltasAsync(stream, onDelta, requestCancellation, snapshot.Identity.ConfigVersion);
+            TranslationResponse finalResponse;
+            if (textRoute?.Profile.ExecutionFacts.IsManagedExecution == true)
+            {
+                trace.Mark(TracePoint.PromptPrepared);
+                trace.Mark(TracePoint.TransportSubmitted);
+                var stream = AiConnections.CliTranslationExecutor.Stream(textRoute.Profile, snapshot.Identity.Source,
+                    snapshot.Identity.SourceLanguage, snapshot.Identity.TargetLanguage, snapshot.PreferenceAnchor, cancellationToken,
+                    task: snapshot.Identity.TaskKind.ToString().ToLowerInvariant());
+                finalResponse = await PumpSummaryDeltasAsync(stream, onDelta, requestCancellation, snapshot.Identity.ConfigVersion, trace, onDeltaIncremental);
+            }
+            else
+            {
+                var engineLabel = textRoute?.Profile is { } activeSummaryProfile
+                    ? TextRouteMenu.ShortName(activeSummaryProfile)
+                    : (isLocal ? EngineWording.LocalModelName : DescribeProvider(routeSettings?.ProviderType ?? settings.ProviderType));
+                var sessionId = $"summary-{Guid.NewGuid():N}";
+                trace.Mark(TracePoint.PromptPrepared);
+                trace.Mark(TracePoint.TransportSubmitted);
+                var streamedSession = _executor.StreamTextTask(
+                    apiKey,
+                    snapshot.Identity.Source,
+                    snapshot.Identity.SourceLanguage,
+                    snapshot.Identity.TargetLanguage,
+                    snapshot.Identity.TaskKind,
+                    sessionId,
+                    snapshot.Generation,
+                    cancellationToken,
+                    routeSettings,
+                    snapshot.PreferenceAnchor);
+                var streamed = await PumpSummaryDeltasAsync(streamedSession, onDelta, requestCancellation, snapshot.Identity.ConfigVersion, trace, onDeltaIncremental);
+                finalResponse = streamed with { OverrideEngineLabel = engineLabel };
+            }
+
+            trace.Mark(TracePoint.Completed);
+            RecordResponseDiagnostics(trace, textRoute?.Profile, finalResponse);
+            var incomplete = finalResponse.Result.IsPartial || string.IsNullOrWhiteSpace(finalResponse.Result.TranslatedText);
+            trace.SetOutcome(incomplete
+                ? (string.IsNullOrWhiteSpace(finalResponse.Result.TranslatedText) ? "empty" : "partial")
+                : "completed");
+            InteractionTraceCollector.Publish(trace);
+            return finalResponse;
         }
-        var engineLabel = textRoute?.Profile is { } activeSummaryProfile
-            ? TextRouteMenu.ShortName(activeSummaryProfile)
-            : (isLocal ? EngineWording.LocalModelName : DescribeProvider(routeSettings?.ProviderType ?? settings.ProviderType));
-        // One request: terminal data comes from the same streaming session.
-        var sessionId = $"summary-{Guid.NewGuid():N}";
-        var streamedSession = _executor.StreamTextTask(
-            apiKey,
-            snapshot.Identity.Source,
-            snapshot.Identity.SourceLanguage,
-            snapshot.Identity.TargetLanguage,
-            snapshot.Identity.TaskKind,
-            sessionId,
-            snapshot.Generation,
-            cancellationToken,
-            routeSettings,
-            snapshot.PreferenceAnchor);
-        var streamed = await PumpSummaryDeltasAsync(streamedSession, onDelta, requestCancellation, snapshot.Identity.ConfigVersion);
-        return streamed with { OverrideEngineLabel = engineLabel };
+        catch (OperationCanceledException)
+        {
+            trace.Mark(TracePoint.CancelObserved);
+            trace.SetOutcome("cancelled");
+            InteractionTraceCollector.Publish(trace);
+            throw;
+        }
+        catch (Exception ex)
+        {
+            trace.Mark(TracePoint.Completed);
+            trace.SetOutcome("failed");
+            if (ex is TranslationErrorException tee)
+            {
+                trace.RecordMetadata("finishReason", $"error:{tee.Kind}");
+            }
+            InteractionTraceCollector.Publish(trace);
+            throw;
+        }
     }
 
     /// <summary>
@@ -1273,7 +1315,9 @@ internal sealed partial class TranslationCoordinator
         TranslationStreamSession streamSession,
         Action<string>? onDelta,
         CancellationTokenSource requestCancellation,
-        int configVersion)
+        int configVersion,
+        InteractionTrace? trace = null,
+        Action<string, long, long>? onDeltaIncremental = null)
     {
         var buffer = streamSession.Buffer;
         var completion = streamSession.Completion;
@@ -1288,9 +1332,14 @@ internal sealed partial class TranslationCoordinator
                     requestCancellation.Cancel();
                 }
                 cancellationToken.ThrowIfCancellationRequested();
-                if (buffer.TryDrain(out var delta) && !string.IsNullOrEmpty(delta))
+                if (buffer.TryDrainIncremental(out var delta, out var offset, out var total) && !string.IsNullOrEmpty(delta))
                 {
-                    onDelta?.Invoke(buffer.GetAccumulatedText());
+                    trace?.Mark(TracePoint.FirstVisibleDeltaBuffered);
+                    onDeltaIncremental?.Invoke(delta, offset, total);
+                    if (onDelta is not null)
+                    {
+                        onDelta.Invoke(buffer.GetAccumulatedText());
+                    }
                 }
                 var finished = await Task.WhenAny(completion, Task.Delay(40, cancellationToken));
                 if (finished == completion)
@@ -1304,9 +1353,14 @@ internal sealed partial class TranslationCoordinator
                 requestCancellation.Cancel();
             }
             cancellationToken.ThrowIfCancellationRequested();
-            if (buffer.TryDrain(out var finalDelta) && !string.IsNullOrEmpty(finalDelta))
+            if (buffer.TryDrainIncremental(out var finalDelta, out var finalOffset, out var finalTotal) && !string.IsNullOrEmpty(finalDelta))
             {
-                onDelta?.Invoke(buffer.GetAccumulatedText());
+                trace?.Mark(TracePoint.FirstVisibleDeltaBuffered);
+                onDeltaIncremental?.Invoke(finalDelta, finalOffset, finalTotal);
+                if (onDelta is not null)
+                {
+                    onDelta.Invoke(buffer.GetAccumulatedText());
+                }
             }
             cancellationToken.ThrowIfCancellationRequested();
             return await completion.WaitAsync(cancellationToken);
@@ -2239,12 +2293,16 @@ internal sealed partial class TranslationCoordinator
                 Warnings: warnings,
                 IsPartial: isPartial),
             engineProfile?.ExecutionFacts.IsCliExecution == true ? null : new ProviderDiagnostics(
-                RequestId: "segmented",
-                ProviderType: ProviderType.OpenAiCompatible,
-                Endpoint: string.Empty,
-                Attempts: 1,
-                StatusCode: 200,
-                ElapsedMs: networkMs),
+                RequestId: lastSegment?.Diagnostics?.RequestId ?? "segmented",
+                ProviderType: lastSegment?.Diagnostics?.ProviderType ?? ProviderType.OpenAiCompatible,
+                Endpoint: lastSegment?.Diagnostics?.Endpoint ?? string.Empty,
+                Attempts: lastSegment?.Diagnostics?.Attempts ?? 1,
+                StatusCode: lastSegment?.Diagnostics?.StatusCode ?? 200,
+                ElapsedMs: networkMs,
+                ResponseHeadersMs: lastSegment?.Diagnostics?.ResponseHeadersMs ?? 0,
+                FirstWireEventMs: lastSegment?.Diagnostics?.FirstWireEventMs,
+                FirstDeltaMs: lastSegment?.Diagnostics?.FirstDeltaMs,
+                RetryDelayMs: lastSegment?.Diagnostics?.RetryDelayMs ?? 0),
             engineProfile?.Name,
             engineProfile?.ExecutionFacts.IsCliExecution == true
                 // T9.33：按真实终态判定（非 partial 且正文非空），不再用
@@ -2278,92 +2336,100 @@ internal sealed partial class TranslationCoordinator
         var buffer = streamSession.Buffer;
         var completion = streamSession.Completion;
 
-        while (!completion.IsCompleted)
+        var prefixLen = textPrefix.Length;
+
+        try
         {
-            if (cancellationToken.IsCancellationRequested) break;
-            if (buffer.TryDrain(out var delta) && !string.IsNullOrEmpty(delta))
+            while (!completion.IsCompleted)
+            {
+                if (cancellationToken.IsCancellationRequested) break;
+                if (buffer.TryDrainIncremental(out var delta, out var startOffset, out var totalChars) && !string.IsNullOrEmpty(delta))
+                {
+                    if (session.Stage != TranslationSessionStage.Streaming)
+                    {
+                        session.Stage = TranslationSessionStage.Streaming;
+                        // C10 结构化时间点：会话首个可见 delta 距请求起点的毫秒数。
+                        // 只在仍为 0 时写（多段会话的后续分段不覆盖首段记录）。
+                        if (session.Timing.FirstDeltaMs == 0)
+                        {
+                            session.Timing = session.Timing with
+                            {
+                                FirstDeltaMs = (ulong)Stopwatch.GetElapsedTime(startTimestampTicks).TotalMilliseconds,
+                            };
+                        }
+                        // P02：同一事实的时间线点——泵排空出的首段「可见」delta
+                        // （reasoning/usage 不算）。与 FirstDeltaMs 同源，但以
+                        // 交互起点（热键/托盘）为原点，而非请求起点。
+                        session.Trace?.Mark(TracePoint.FirstVisibleDeltaBuffered);
+                        onStageChanged?.Invoke(session.Stage);
+                    }
+                    progress?.Report(TranslationStreamUpdate.CreateIncremental(
+                        sessionId: session.SessionId,
+                        epoch: epoch,
+                        delta: delta,
+                        deltaStartOffset: prefixLen + startOffset,
+                        accumulatedCharCount: prefixLen + totalChars,
+                        snapshotFactory: () => textPrefix + buffer.GetAccumulatedPrefix(totalChars),
+                        ttft: buffer.GetTtft(startTimestampTicks),
+                        isPartial: true));
+                }
+
+                var delayTask = Task.Delay(40, cancellationToken);
+                var finished = await Task.WhenAny(completion, delayTask);
+                if (finished == completion)
+                {
+                    break;
+                }
+                if (cancellationToken.IsCancellationRequested) break;
+            }
+            // Allow one bounded abort tick to retain an already-arriving final,
+            // but never emit late deltas or wait indefinitely for ignored aborts.
+            if (cancellationToken.IsCancellationRequested)
+            {
+                session.TranslatedText = textPrefix + buffer.GetAccumulatedText();
+                if (!completion.IsCompleted) await Task.WhenAny(completion, Task.Delay(40));
+                if (completion.IsCompletedSuccessfully)
+                {
+                    session.TranslatedText = textPrefix + completion.Result.Result.TranslatedText;
+                }
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+
+            if (buffer.TryDrainIncremental(out var finalDelta, out var finalOffset, out var finalTotal) && !string.IsNullOrEmpty(finalDelta))
             {
                 if (session.Stage != TranslationSessionStage.Streaming)
                 {
                     session.Stage = TranslationSessionStage.Streaming;
-                    // C10 结构化时间点：会话首个可见 delta 距请求起点的毫秒数。
-                    // 只在仍为 0 时写（多段会话的后续分段不覆盖首段记录）。
-                    if (session.Timing.FirstDeltaMs == 0)
-                    {
-                        session.Timing = session.Timing with
-                        {
-                            FirstDeltaMs = (ulong)Stopwatch.GetElapsedTime(startTimestampTicks).TotalMilliseconds,
-                        };
-                    }
-                    // P02：同一事实的时间线点——泵排空出的首段「可见」delta
-                    // （reasoning/usage 不算）。与 FirstDeltaMs 同源，但以
-                    // 交互起点（热键/托盘）为原点，而非请求起点。
-                    session.Trace?.Mark(TracePoint.FirstVisibleDeltaBuffered);
                     onStageChanged?.Invoke(session.Stage);
                 }
-                session.TranslatedText = textPrefix + buffer.GetAccumulatedText();
-                progress?.Report(new TranslationStreamUpdate(
-                    SessionId: session.SessionId,
-                    Epoch: epoch,
-                    Kind: TranslationStreamUpdateKind.Delta,
-                    Delta: delta,
-                    AccumulatedText: session.TranslatedText,
-                    AccumulatedCharCount: session.TranslatedText.Length,
-                    Ttft: buffer.GetTtft(startTimestampTicks),
-                    IsPartial: true));
-            }
-
-            var delayTask = Task.Delay(40, cancellationToken);
-            var finished = await Task.WhenAny(completion, delayTask);
-            if (finished == completion)
-            {
-                break;
-            }
-            if (cancellationToken.IsCancellationRequested) break;
-        }
-        // Allow one bounded abort tick to retain an already-arriving final,
-        // but never emit late deltas or wait indefinitely for ignored aborts.
-        if (cancellationToken.IsCancellationRequested)
-        {
-            session.TranslatedText = textPrefix + buffer.GetAccumulatedText();
-            if (!completion.IsCompleted) await Task.WhenAny(completion, Task.Delay(40));
-            if (completion.IsCompletedSuccessfully)
-            {
-                session.TranslatedText = textPrefix + completion.Result.Result.TranslatedText;
-            }
-            cancellationToken.ThrowIfCancellationRequested();
-        }
-
-        if (buffer.TryDrain(out var finalDelta) && !string.IsNullOrEmpty(finalDelta))
-        {
-            if (session.Stage != TranslationSessionStage.Streaming)
-            {
-                session.Stage = TranslationSessionStage.Streaming;
-                onStageChanged?.Invoke(session.Stage);
-            }
-            // 快速完成的会话在首轮轮询前就已完成：最终排空里的 delta 同样
-            // 是「可见的首 delta」，FirstDeltaMs 不得漏记。
-            if (session.Timing.FirstDeltaMs == 0)
-            {
-                session.Timing = session.Timing with
+                // 快速完成的会话在首轮轮询前就已完成：最终排空里的 delta 同样
+                // 是「可见的首 delta」，FirstDeltaMs 不得漏记。
+                if (session.Timing.FirstDeltaMs == 0)
                 {
-                    FirstDeltaMs = (ulong)Stopwatch.GetElapsedTime(startTimestampTicks).TotalMilliseconds,
-                };
+                    session.Timing = session.Timing with
+                    {
+                        FirstDeltaMs = (ulong)Stopwatch.GetElapsedTime(startTimestampTicks).TotalMilliseconds,
+                    };
+                }
+                session.Trace?.Mark(TracePoint.FirstVisibleDeltaBuffered);
+                progress?.Report(TranslationStreamUpdate.CreateIncremental(
+                    sessionId: session.SessionId,
+                    epoch: epoch,
+                    delta: finalDelta,
+                    deltaStartOffset: prefixLen + finalOffset,
+                    accumulatedCharCount: prefixLen + finalTotal,
+                    snapshotFactory: () => textPrefix + buffer.GetAccumulatedPrefix(finalTotal),
+                    ttft: buffer.GetTtft(startTimestampTicks),
+                    isPartial: true));
             }
-            session.Trace?.Mark(TracePoint.FirstVisibleDeltaBuffered);
-            session.TranslatedText = textPrefix + buffer.GetAccumulatedText();
-            progress?.Report(new TranslationStreamUpdate(
-                SessionId: session.SessionId,
-                Epoch: epoch,
-                Kind: TranslationStreamUpdateKind.Delta,
-                Delta: finalDelta,
-                AccumulatedText: session.TranslatedText,
-                AccumulatedCharCount: session.TranslatedText.Length,
-                Ttft: buffer.GetTtft(startTimestampTicks),
-                IsPartial: true));
-        }
 
-        return await completion.WaitAsync(cancellationToken);
+            return await completion.WaitAsync(cancellationToken);
+        }
+        catch when (!cancellationToken.IsCancellationRequested)
+        {
+            session.TranslatedText = textPrefix + buffer.GetAccumulatedText();
+            throw;
+        }
     }
 
     private void ApplyFinalResponse(
@@ -2446,6 +2512,13 @@ internal sealed partial class TranslationCoordinator
             : TranslationSessionStage.Completed;
 
         totalStopwatch.Stop();
+        if (session.Trace is { } trace)
+        {
+            RecordResponseDiagnostics(trace, session.TextEngineProfile, response);
+        }
+        var effectiveFirstDeltaMs = session.Timing.FirstDeltaMs > 0
+            ? session.Timing.FirstDeltaMs
+            : (response.Diagnostics?.FirstDeltaMs ?? 0);
         session.Timing = new TranslationSessionTiming(
             OcrElapsedMs: ocrElapsedMs,
             RoutingElapsedMs: routingElapsedMs,
@@ -2453,7 +2526,7 @@ internal sealed partial class TranslationCoordinator
             TotalElapsedMs: (ulong)totalStopwatch.ElapsedMilliseconds,
             // C10：泵/面板已盖的章节戳不可被终态构造抹掉——原样携带。
             SelectionReadMs: session.Timing.SelectionReadMs,
-            FirstDeltaMs: session.Timing.FirstDeltaMs,
+            FirstDeltaMs: effectiveFirstDeltaMs,
             PaintedLagMs: session.Timing.PaintedLagMs);
         session.CompletedAt = DateTimeOffset.UtcNow;
 
@@ -2462,6 +2535,95 @@ internal sealed partial class TranslationCoordinator
         if (!deferHistoryWrite)
         {
             WriteHistoryOnce(session, sourceKind);
+        }
+    }
+
+    internal static void RecordResponseDiagnostics(
+        InteractionTrace trace,
+        ProviderProfile? profile,
+        TranslationResponse response)
+    {
+        if (response.Diagnostics is { } diagnostics)
+        {
+            if (diagnostics.ResponseHeadersMs > 0)
+            {
+                trace.RecordExternalPhaseMs(nameof(TracePoint.ResponseHeaders), diagnostics.ResponseHeadersMs);
+            }
+            if (diagnostics.FirstWireEventMs is { } firstWireMs)
+            {
+                trace.RecordExternalPhaseMs(nameof(TracePoint.FirstWireEvent), firstWireMs);
+            }
+            if (diagnostics.FirstDeltaMs is { } firstDeltaMs)
+            {
+                trace.RecordExternalPhaseMs("RustFirstDelta", firstDeltaMs);
+            }
+            if (diagnostics.RetryDelayMs > 0)
+            {
+                trace.RecordExternalPhaseMs("RustRetryDelay", diagnostics.RetryDelayMs);
+            }
+            trace.RecordExternalPhaseMs("RustElapsed", diagnostics.ElapsedMs);
+            trace.RecordExternalPhaseMs("RustAttempts", diagnostics.Attempts);
+
+            trace.RecordMetadata("protocol", GenerationCapabilityCoordinator.DescribeProtocolName(
+                diagnostics.ProviderType, profile?.ResolvedExecutionKind ?? AiConnections.EngineExecutionKind.NativeApi));
+            if (!string.IsNullOrWhiteSpace(diagnostics.ModelId))
+            {
+                trace.RecordMetadata("model", diagnostics.ModelId);
+            }
+            trace.RecordMetadata("finishReason", diagnostics.FinishReason);
+            trace.RecordMetadata("effectiveReasoning", diagnostics.EffectiveReasoning);
+            trace.RecordMetadata("upstreamConfirmed", diagnostics.UpstreamConfirmed ? "true" : "false");
+            trace.RecordMetadata("hasBody", diagnostics.HasResponseBody ? "true" : "false");
+            if (diagnostics.StatusCode > 0)
+            {
+                trace.RecordMetadata("statusCode", diagnostics.StatusCode.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            }
+        }
+        if (response.CliDiagnostics is { } cliDiag)
+        {
+            if (cliDiag.RequestPreparationMs is { } prepMs)
+            {
+                trace.RecordExternalPhaseMs("CliPreparationMs", prepMs);
+            }
+            if (cliDiag.FirstProtocolDeltaMs is { } firstCliDelta)
+            {
+                trace.RecordExternalPhaseMs("CliFirstDeltaMs", firstCliDelta);
+            }
+            if (cliDiag.TurnElapsedMs is { } turnMs)
+            {
+                trace.RecordExternalPhaseMs("CliTurnElapsedMs", turnMs);
+            }
+            trace.RecordMetadata("protocol", GenerationCapabilityCoordinator.DescribeProtocolName(
+                ProviderType.OpenAiResponses, profile?.ResolvedExecutionKind ?? AiConnections.EngineExecutionKind.CodexAppServer));
+            trace.RecordMetadata("model", cliDiag.ModelId);
+            trace.RecordMetadata("finishReason", cliDiag.FinishReason);
+            trace.RecordMetadata("effectiveReasoning", cliDiag.EffectiveReasoning);
+            if (cliDiag.UpstreamConfirmed is { } confirmed)
+            {
+                trace.RecordMetadata("upstreamConfirmed", confirmed ? "true" : "false");
+            }
+            if (cliDiag.HasResponseBody is { } hasBody)
+            {
+                trace.RecordMetadata("hasBody", hasBody ? "true" : "false");
+            }
+        }
+        else if (response.DirectDiagnostics is { } directDiag)
+        {
+            if (directDiag.PreparationMs is { } prepMs)
+            {
+                trace.RecordExternalPhaseMs("DirectPreparationMs", prepMs);
+            }
+            if (directDiag.FirstProtocolDeltaMs is { } firstDirectDelta)
+            {
+                trace.RecordExternalPhaseMs("DirectFirstDeltaMs", firstDirectDelta);
+            }
+            trace.RecordMetadata("protocol", GenerationCapabilityCoordinator.DescribeProtocolName(
+                ProviderType.OpenAiResponses, AiConnections.EngineExecutionKind.ChatGptDirect));
+            trace.RecordMetadata("model", directDiag.ModelId);
+            trace.RecordMetadata("finishReason", directDiag.FinishReason);
+            trace.RecordMetadata("effectiveReasoning", directDiag.EffectiveReasoning);
+            trace.RecordMetadata("upstreamConfirmed", directDiag.UpstreamConfirmed ? "true" : "false");
+            trace.RecordMetadata("hasBody", directDiag.HasResponseBody ? "true" : "false");
         }
     }
 
@@ -2739,7 +2901,7 @@ internal sealed partial class TranslationCoordinator
                     "请检查本机网络连接或代理后重试。",
                     IsTransient: true),
                 FreeTranslateFailureKind.LongContent => new TranslationError(
-                    TranslationErrorKind.Unknown, msg,
+                    TranslationErrorKind.InputTooLong, msg,
                     "请缩短内容，或在设置中配置自己的模型服务。"),
                 FreeTranslateFailureKind.Unparsable => new TranslationError(
                     TranslationErrorKind.ParseError, msg,

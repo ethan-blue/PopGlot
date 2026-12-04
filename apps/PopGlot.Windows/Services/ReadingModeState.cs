@@ -64,6 +64,24 @@ internal static class ReadingRequestCopy
 /// </summary>
 internal sealed class ReadingModeState
 {
+    public const int DefaultMaxCachedSummaries = 16;
+    public const long DefaultMaxCachedBytes = 512 * 1024;
+
+    private readonly int _maxCachedEntries;
+    private readonly long _maxCachedBytes;
+    private long _totalCachedBytes;
+
+    public ReadingModeState()
+        : this(DefaultMaxCachedSummaries, DefaultMaxCachedBytes)
+    {
+    }
+
+    internal ReadingModeState(int maxCachedEntries, long maxCachedBytes)
+    {
+        _maxCachedEntries = Math.Max(1, maxCachedEntries);
+        _maxCachedBytes = Math.Max(1024, maxCachedBytes);
+    }
+
     public ReadingMode Mode { get; private set; } = ReadingMode.Translation;
 
     public string TranslationText { get; private set; } = string.Empty;
@@ -76,13 +94,23 @@ internal sealed class ReadingModeState
 
     public SummaryRequestIdentity? CurrentSummaryIdentity { get; private set; }
 
+    internal int CachedSummaryCount => _summaryCache.Count;
+
+    internal long CachedSummaryBytes => _totalCachedBytes;
+
     internal sealed record CachedSummary(
         string Text,
         string Note,
         ulong ElapsedMs,
         string EngineLabel);
 
-    private readonly Dictionary<SummaryRequestIdentity, CachedSummary> _summaryCache = new();
+    private sealed record CacheEntry(
+        SummaryRequestIdentity Identity,
+        CachedSummary Summary,
+        long EstimatedBytes);
+
+    private readonly Dictionary<SummaryRequestIdentity, LinkedListNode<CacheEntry>> _summaryCache = new();
+    private readonly LinkedList<CacheEntry> _lruList = new();
 
     public void CaptureTranslation(string? text, string? note)
     {
@@ -92,8 +120,15 @@ internal sealed class ReadingModeState
 
     public void ShowTranslation() => Mode = ReadingMode.Translation;
 
-    public bool HasSummary(SummaryRequestIdentity identity) =>
-        _summaryCache.TryGetValue(identity, out var item) && item.Text.Length > 0;
+    public bool HasSummary(SummaryRequestIdentity identity)
+    {
+        if (!_summaryCache.TryGetValue(identity, out var node))
+        {
+            return false;
+        }
+        TouchNode(node);
+        return node.Value.Summary.Text.Length > 0;
+    }
 
     public bool HasSummary(string source) =>
         CurrentSummaryIdentity is not null &&
@@ -102,9 +137,10 @@ internal sealed class ReadingModeState
 
     public bool TryGetSummary(SummaryRequestIdentity identity, out CachedSummary summary)
     {
-        if (_summaryCache.TryGetValue(identity, out var cached))
+        if (_summaryCache.TryGetValue(identity, out var node))
         {
-            summary = cached;
+            TouchNode(node);
+            summary = node.Value.Summary;
             return true;
         }
         summary = null!;
@@ -113,8 +149,10 @@ internal sealed class ReadingModeState
 
     public bool ShowSummary(SummaryRequestIdentity identity)
     {
-        if (_summaryCache.TryGetValue(identity, out var item))
+        if (_summaryCache.TryGetValue(identity, out var node))
         {
+            TouchNode(node);
+            var item = node.Value.Summary;
             CurrentSummaryIdentity = identity;
             SummaryText = item.Text;
             SummaryNote = item.Note;
@@ -134,11 +172,35 @@ internal sealed class ReadingModeState
     {
         var safeText = text ?? string.Empty;
         var safeNote = note ?? string.Empty;
-        _summaryCache[identity] = new CachedSummary(
+        var summary = new CachedSummary(
             safeText,
             safeNote,
             elapsedMs,
             engineLabel ?? string.Empty);
+
+        if (_summaryCache.TryGetValue(identity, out var existing))
+        {
+            _summaryCache.Remove(identity);
+            _lruList.Remove(existing);
+            _totalCachedBytes -= existing.Value.EstimatedBytes;
+        }
+
+        var entryBytes = EstimateBytes(identity, summary);
+        if (entryBytes <= _maxCachedBytes)
+        {
+            EvictForBudget(entryBytes);
+            var entry = new CacheEntry(identity, summary, entryBytes);
+            var node = _lruList.AddLast(entry);
+            _summaryCache[identity] = node;
+            _totalCachedBytes += entryBytes;
+        }
+        else
+        {
+            // Keep cache strictly within its byte budget by not pinning entries
+            // larger than the entire budget once the active display clears.
+            EvictToLimit(_maxCachedEntries - 1, 0);
+        }
+
         if (show || CurrentSummaryIdentity is null || CurrentSummaryIdentity.Equals(identity))
         {
             CurrentSummaryIdentity = identity;
@@ -163,5 +225,46 @@ internal sealed class ReadingModeState
         SummaryText = string.Empty;
         SummaryNote = string.Empty;
         Mode = ReadingMode.Translation;
+    }
+
+    private void TouchNode(LinkedListNode<CacheEntry> node)
+    {
+        if (!ReferenceEquals(_lruList.Last, node))
+        {
+            _lruList.Remove(node);
+            _lruList.AddLast(node);
+        }
+    }
+
+    private void EvictForBudget(long incomingBytes) =>
+        EvictToLimit(_maxCachedEntries - 1, _maxCachedBytes - incomingBytes);
+
+    private void EvictToLimit(int maxEntriesAllowed, long maxBytesAllowed)
+    {
+        while (_lruList.First is { } oldest &&
+               (_summaryCache.Count > maxEntriesAllowed || _totalCachedBytes > maxBytesAllowed))
+        {
+            _lruList.RemoveFirst();
+            _summaryCache.Remove(oldest.Value.Identity);
+            _totalCachedBytes -= oldest.Value.EstimatedBytes;
+        }
+        if (_totalCachedBytes < 0)
+        {
+            _totalCachedBytes = 0;
+        }
+    }
+
+    private static long EstimateBytes(SummaryRequestIdentity identity, CachedSummary summary)
+    {
+        long chars = (identity.Source?.Length ?? 0)
+            + (identity.SourceLanguage?.Length ?? 0)
+            + (identity.TargetLanguage?.Length ?? 0)
+            + (identity.EngineProfileId?.Length ?? 0)
+            + (identity.ModelName?.Length ?? 0)
+            + (identity.PromptTemplateId?.Length ?? 0)
+            + summary.Text.Length
+            + summary.Note.Length
+            + summary.EngineLabel.Length;
+        return Math.Max(64L, chars * sizeof(char));
     }
 }

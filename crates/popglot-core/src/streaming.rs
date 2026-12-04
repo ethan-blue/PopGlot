@@ -169,11 +169,179 @@ fn strip_trailer_fence(raw: &str) -> &str {
         .map_or(trimmed, str::trim)
 }
 
+#[derive(Debug, Clone)]
+struct AcNode {
+    /// Raw trie children sorted/searched by byte. Used both during failure-link
+    /// construction and for suffix prefix checks without following failure links.
+    trie_edges: Vec<(u8, usize)>,
+    fail: usize,
+    /// Matched variants ending at this state: `(variant_len, token_index, order)`.
+    outputs: Vec<(usize, usize, usize)>,
+}
+
+impl AcNode {
+    fn new() -> Self {
+        Self {
+            trie_edges: Vec::new(),
+            fail: 0,
+            outputs: Vec::new(),
+        }
+    }
+
+    fn find_trie_child(&self, byte: u8) -> Option<usize> {
+        self.trie_edges
+            .iter()
+            .find_map(|&(b, next)| (b == byte).then_some(next))
+    }
+}
+
+#[derive(Debug, Clone)]
+struct VariantMatcher {
+    nodes: Vec<AcNode>,
+    max_variant_len: usize,
+}
+
+impl VariantMatcher {
+    fn build(variants: &[Vec<String>]) -> Self {
+        let mut nodes = vec![AcNode::new()];
+        let mut max_variant_len = 0usize;
+
+        for (token_index, token_variants) in variants.iter().enumerate() {
+            for (order, variant) in token_variants.iter().enumerate() {
+                if variant.is_empty() {
+                    continue;
+                }
+                max_variant_len = max_variant_len.max(variant.len());
+                let mut current = 0usize;
+                for &byte in variant.as_bytes() {
+                    if let Some(next) = nodes[current].find_trie_child(byte) {
+                        current = next;
+                    } else {
+                        let next_idx = nodes.len();
+                        nodes.push(AcNode::new());
+                        nodes[current].trie_edges.push((byte, next_idx));
+                        current = next_idx;
+                    }
+                }
+                nodes[current]
+                    .outputs
+                    .push((variant.len(), token_index, order));
+            }
+        }
+
+        // Compute Aho-Corasick failure links and inherit suffix outputs via BFS.
+        let mut queue = std::collections::VecDeque::new();
+        let root_edges = nodes[0].trie_edges.clone();
+        for (_, child) in root_edges {
+            nodes[child].fail = 0;
+            queue.push_back(child);
+        }
+
+        while let Some(state) = queue.pop_front() {
+            let edges = nodes[state].trie_edges.clone();
+            for (byte, child_idx) in edges {
+                let mut fallback = nodes[state].fail;
+                while fallback != 0 && nodes[fallback].find_trie_child(byte).is_none() {
+                    fallback = nodes[fallback].fail;
+                }
+                let fail_target = nodes[fallback].find_trie_child(byte).unwrap_or(0);
+                nodes[child_idx].fail = fail_target;
+                if fail_target != 0 && !nodes[fail_target].outputs.is_empty() {
+                    let inherited = nodes[fail_target].outputs.clone();
+                    nodes[child_idx].outputs.extend(inherited);
+                }
+                queue.push_back(child_idx);
+            }
+        }
+
+        Self {
+            nodes,
+            max_variant_len,
+        }
+    }
+
+    fn step_ac(&self, mut state: usize, byte: u8) -> usize {
+        while state != 0 && self.nodes[state].find_trie_child(byte).is_none() {
+            state = self.nodes[state].fail;
+        }
+        self.nodes[state].find_trie_child(byte).unwrap_or(0)
+    }
+
+    /// Returns the length in bytes of the longest trailing proper prefix of
+    /// any variant at the end of `value`, scanning at most `max_variant_len - 1` bytes.
+    fn longest_incomplete_suffix(&self, value: &str) -> usize {
+        let max_prefix = self.max_variant_len.saturating_sub(1);
+        if max_prefix == 0 || value.is_empty() {
+            return 0;
+        }
+        let mut min_start = value.len().saturating_sub(max_prefix);
+        while min_start < value.len() && !value.is_char_boundary(min_start) {
+            min_start += 1;
+        }
+        let tail = &value[min_start..];
+        for (rel_start, _) in tail.char_indices() {
+            let suffix_bytes = &tail.as_bytes()[rel_start..];
+            let mut state = 0usize;
+            let mut matched = true;
+            for &byte in suffix_bytes {
+                if let Some(next) = self.nodes[state].find_trie_child(byte) {
+                    state = next;
+                } else {
+                    matched = false;
+                    break;
+                }
+            }
+            if matched && !self.nodes[state].trie_edges.is_empty() {
+                return tail.len() - rel_start;
+            }
+        }
+        0
+    }
+
+    /// Single-pass earliest match starting strictly before `partial_start`,
+    /// breaking ties by `(start, token_index, order)`.
+    fn earliest_match(
+        &self,
+        pending: &str,
+        variants: &[Vec<String>],
+        partial_start: usize,
+    ) -> Option<(usize, usize, usize)> {
+        if self.max_variant_len == 0 || pending.is_empty() || partial_start == 0 {
+            return None;
+        }
+        let mut state = 0usize;
+        let mut best: Option<(usize, usize, usize)> = None;
+        for (idx, &byte) in pending.as_bytes().iter().enumerate() {
+            if let Some((best_start, _, _)) = best {
+                // No variant can start <= best_start once the scan end exceeds best_start + max_variant_len.
+                if idx >= best_start + self.max_variant_len {
+                    break;
+                }
+            }
+            state = self.step_ac(state, byte);
+            for &(len, token_index, order) in &self.nodes[state].outputs {
+                let start = idx + 1 - len;
+                if start >= partial_start {
+                    continue;
+                }
+                let candidate = (start, token_index, order);
+                if best.is_none_or(|cur| candidate < cur) {
+                    best = Some(candidate);
+                }
+            }
+        }
+        best.map(|(start, token_index, order)| {
+            (start, token_index, variants[token_index][order].len())
+        })
+    }
+}
+
 /// Incrementally restores protected placeholders in streamed text.
 #[derive(Debug, Clone)]
 pub struct StreamingTokenRestorer {
     tokens: Vec<ProtectedToken>,
     variants: Vec<Vec<String>>,
+    matcher: VariantMatcher,
     pending: String,
     restored: String,
     unmatched_stream: String,
@@ -186,12 +354,15 @@ impl StreamingTokenRestorer {
     /// Creates a restorer using the domain crate's canonical token mapping.
     #[must_use]
     pub fn new(tokens: &[ProtectedToken]) -> Self {
+        let variants: Vec<Vec<String>> = tokens
+            .iter()
+            .map(|token| protected_token_variants(&token.placeholder))
+            .collect();
+        let matcher = VariantMatcher::build(&variants);
         Self {
             tokens: tokens.to_vec(),
-            variants: tokens
-                .iter()
-                .map(|token| protected_token_variants(&token.placeholder))
-                .collect(),
+            variants,
+            matcher,
             pending: String::new(),
             restored: String::new(),
             unmatched_stream: String::new(),
@@ -258,11 +429,11 @@ impl StreamingTokenRestorer {
     fn emit(&mut self, at_finish: bool) -> String {
         let mut output = String::new();
         loop {
-            let Some((start, token_index, variant)) = self.earliest_match(at_finish) else {
+            let Some((start, token_index, variant_len)) = self.earliest_match(at_finish) else {
                 let keep = if at_finish {
                     0
                 } else {
-                    longest_incomplete_special_suffix(&self.pending, &self.variants)
+                    self.matcher.longest_incomplete_suffix(&self.pending)
                 };
                 let emit_len = self.pending.len() - keep;
                 let unmatched = &self.pending[..emit_len];
@@ -274,7 +445,7 @@ impl StreamingTokenRestorer {
             let before = &self.pending[..start];
             output.push_str(before);
             self.unmatched_stream.push_str(before);
-            self.pending.drain(..start + variant.len());
+            self.pending.drain(..start + variant_len);
             output.push_str(&self.tokens[token_index].original);
             self.match_counts[token_index] += 1;
         }
@@ -282,7 +453,7 @@ impl StreamingTokenRestorer {
         output
     }
 
-    fn earliest_match(&self, at_finish: bool) -> Option<(usize, usize, String)> {
+    fn earliest_match(&self, at_finish: bool) -> Option<(usize, usize, usize)> {
         // A bare compatibility spelling can be complete while the canonical
         // bracketed spelling is still split across chunks. Do not consume the
         // bare spelling from inside that longer candidate. A complete variant
@@ -290,24 +461,10 @@ impl StreamingTokenRestorer {
         let partial_start = if at_finish {
             self.pending.len()
         } else {
-            self.pending.len() - longest_incomplete_special_suffix(&self.pending, &self.variants)
+            self.pending.len() - self.matcher.longest_incomplete_suffix(&self.pending)
         };
-        self.variants
-            .iter()
-            .enumerate()
-            .flat_map(|(token_index, variants)| {
-                variants
-                    .iter()
-                    .enumerate()
-                    .filter_map(move |(order, variant)| {
-                        self.pending
-                            .find(variant)
-                            .map(|start| (start, token_index, order, variant))
-                    })
-            })
-            .filter(|(start, _, _, _)| *start < partial_start)
-            .min_by_key(|(start, token_index, order, _)| (*start, *token_index, *order))
-            .map(|(start, token_index, _, variant)| (start, token_index, variant.clone()))
+        self.matcher
+            .earliest_match(&self.pending, &self.variants, partial_start)
     }
 }
 
@@ -339,23 +496,6 @@ fn longest_suffix_prefix(value: &str, pattern: &str) -> usize {
         .map(|(index, _)| index)
         .chain(std::iter::once(value.len()))
         .filter(|&start| pattern.starts_with(&value[start..]))
-        .map(|start| value.len() - start)
-        .max()
-        .unwrap_or(0)
-}
-
-fn longest_incomplete_special_suffix(value: &str, variants: &[Vec<String>]) -> usize {
-    value
-        .char_indices()
-        .map(|(index, _)| index)
-        .chain(std::iter::once(value.len()))
-        .filter(|&start| {
-            let suffix = &value[start..];
-            variants
-                .iter()
-                .flatten()
-                .any(|variant| suffix.len() < variant.len() && variant.starts_with(suffix))
-        })
         .map(|start| value.len() - start)
         .max()
         .unwrap_or(0)
@@ -554,5 +694,70 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn many_protected_identifiers_stream_fast_and_losslessly_across_chunk_splits() {
+        use std::fmt::Write as _;
+
+        let count = 250usize;
+        let mut source = String::from("Documentation overview:\n");
+        for i in 0..count {
+            let _ = write!(
+                source,
+                "Call `fn_ident_{i:03}()` before checking `cfg_flag_{i:03}` in module `mod_{i:03}`. "
+            );
+        }
+        let protected = protect_tokens(&source);
+        assert!(
+            protected.tokens.len() >= 250,
+            "expected >=250 protected tokens, got {}",
+            protected.tokens.len()
+        );
+
+        // Stream the protected text across small 7-byte chunks so placeholders straddle chunk boundaries,
+        // interspersed with compatibility variant spellings and plain prose.
+        let wire = protected.sanitized_text.clone();
+        let started = std::time::Instant::now();
+        let mut restorer = StreamingTokenRestorer::from_protected_text(&protected);
+        let mut streamed = String::new();
+        let mut pos = 0;
+        while pos < wire.len() {
+            let mut end = (pos + 7).min(wire.len());
+            while end < wire.len() && !wire.is_char_boundary(end) {
+                end += 1;
+            }
+            streamed.push_str(&restorer.push(&wire[pos..end]));
+            pos = end;
+        }
+        streamed.push_str(&restorer.finish_delta());
+        let elapsed = started.elapsed();
+        let final_res = restorer.finish();
+
+        assert_eq!(streamed, source);
+        assert_eq!(final_res.text, source);
+        assert_eq!(final_res.dropped_terms, [] as [String; 0]);
+        assert_eq!(final_res.unknown_placeholders, [] as [String; 0]);
+        assert!(
+            elapsed < std::time::Duration::from_millis(500),
+            "250+ token incremental stream restoration took too long: {elapsed:?}"
+        );
+
+        // Plain prose with 500 protected identifiers registered must also scan in single-pass O(N).
+        let plain_chunk =
+            "This technical paragraph contains ordinary prose without placeholders. ".repeat(100);
+        let mut plain_restorer = StreamingTokenRestorer::from_protected_text(&protected);
+        let plain_started = std::time::Instant::now();
+        let mut out = String::new();
+        for chunk in plain_chunk.as_bytes().chunks(64) {
+            out.push_str(&plain_restorer.push(std::str::from_utf8(chunk).unwrap()));
+        }
+        out.push_str(&plain_restorer.finish_delta());
+        let plain_elapsed = plain_started.elapsed();
+        assert_eq!(out, plain_chunk);
+        assert!(
+            plain_elapsed < std::time::Duration::from_millis(500),
+            "plain text stream with 500+ active tokens took too long: {plain_elapsed:?}"
+        );
     }
 }

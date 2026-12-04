@@ -50,7 +50,8 @@
 use crate::provider::{
     ProviderError, ProviderErrorKind, glm_thinking_config, strip_known_model_prefix,
 };
-use popglot_domain::{ProviderSettings, ProviderType, ReasoningLevel};
+use popglot_domain::{GenerationCapabilityMode, ProviderSettings, ProviderType, ReasoningLevel};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 /// Hard product-wide cap on the total output budget (visible translation +
@@ -62,15 +63,1007 @@ const MAX_TOTAL_OUTPUT_TOKENS: u32 = 65_536;
 /// module emits is at least this large.
 const MIN_ANTHROPIC_THINKING_BUDGET: u32 = 1_024;
 
+/// Minimum visible-output room reserved alongside a manual thinking budget.
+/// Replaces the older rigid 3x rule so valid explicit ceilings (e.g. High 8192
+/// inside 12k–20k total output) are not rejected needlessly while still
+/// guaranteeing space for visible translation.
+const MIN_VISIBLE_OUTPUT_RESERVE: u32 = 512;
+
 /// Manual thinking budgets for the level names, shared by every protocol
 /// that meters thoughts in tokens (Anthropic manual, Gemini 2.5).
 const THINKING_BUDGET_LOW: u32 = 1_024;
 const THINKING_BUDGET_MEDIUM: u32 = 4_096;
 const THINKING_BUDGET_HIGH: u32 = 8_192;
 
-/// Thinking must leave at least this fraction of the total budget for the
-/// visible translation: `budget * THINKING_BUDGET_SHARE <= total`.
-const THINKING_BUDGET_SHARE: u32 = 3;
+/// Unified capability & generation policy assessment shared between Web UI,
+/// WPF editor, save validation, connection tests, and runtime requests.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct GenerationPolicyAssessment {
+    pub provider_type: ProviderType,
+    pub raw_model_id: String,
+    pub effective_capability_mode: GenerationCapabilityMode,
+    pub capability_source: String,
+    pub capability_label: String,
+    pub supports_thinking_control: bool,
+    pub supports_off: bool,
+    pub supported_levels: Vec<String>,
+    pub omits_reasoning_control: bool,
+    pub effective_level_label: String,
+    pub wire_control_preview: String,
+    pub output_cap_field: String,
+    pub shares_output_budget: bool,
+    pub uses_manual_budget: bool,
+    pub manual_thinking_budget: u32,
+    pub reserved_thinking_tokens: u32,
+    pub min_required_output_tokens: u32,
+    pub effective_output_tokens_preview: u32,
+    pub max_segment_chars: usize,
+    pub max_segments: usize,
+    pub is_valid: bool,
+    pub conflict_reason: Option<String>,
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CapabilityKind {
+    OpenAiReasoningEffort {
+        supports_none: bool,
+        require_completion_cap: bool,
+        strip_temperature: bool,
+    },
+    OpenAiReasoningFixed,
+    GlmSwitchable,
+    ToggleSwitch {
+        auto_omits: bool,
+    },
+    AnthropicAdaptive,
+    AnthropicManual,
+    Gemini3ThinkingLevel {
+        pro: bool,
+    },
+    Gemini25Manual {
+        pro: bool,
+    },
+    NoThinking {
+        is_unknown_alias: bool,
+        known_reason: &'static str,
+    },
+}
+
+struct ResolvedCapability {
+    kind: CapabilityKind,
+    mode: GenerationCapabilityMode,
+    source: &'static str,
+    label: String,
+}
+
+impl CapabilityKind {
+    fn output_cap_field(self, provider_type: ProviderType) -> &'static str {
+        match provider_type {
+            ProviderType::OpenAiCompatible => match self {
+                Self::OpenAiReasoningEffort {
+                    require_completion_cap: true,
+                    ..
+                }
+                | Self::OpenAiReasoningFixed => "max_completion_tokens",
+                _ => "max_tokens",
+            },
+            ProviderType::OpenAiResponses => "max_output_tokens",
+            ProviderType::AnthropicMessages => "max_tokens",
+            ProviderType::GeminiGenerateContent => "generationConfig.maxOutputTokens",
+        }
+    }
+
+    fn shares_output_budget(self, level: ReasoningLevel) -> bool {
+        match self {
+            Self::NoThinking { .. } => false,
+            Self::OpenAiReasoningFixed => true,
+            Self::OpenAiReasoningEffort { .. }
+            | Self::AnthropicAdaptive
+            | Self::AnthropicManual
+            | Self::Gemini3ThinkingLevel { .. }
+            | Self::Gemini25Manual { .. } => !matches!(level, ReasoningLevel::Off),
+            Self::GlmSwitchable | Self::ToggleSwitch { .. } => {
+                matches!(
+                    level,
+                    ReasoningLevel::Low | ReasoningLevel::Medium | ReasoningLevel::High
+                )
+            }
+        }
+    }
+
+    fn uses_manual_budget(self, level: ReasoningLevel) -> bool {
+        matches!(self, Self::AnthropicManual | Self::Gemini25Manual { .. })
+            && matches!(
+                level,
+                ReasoningLevel::Low | ReasoningLevel::Medium | ReasoningLevel::High
+            )
+    }
+}
+
+/// Evaluates the full capability, wire preview, budget bounds, and potential
+/// legacy conflicts for `settings` (either text model or vision model).
+#[must_use]
+#[allow(clippy::too_many_lines)]
+pub fn assess_generation_policy(
+    settings: &ProviderSettings,
+    for_vision: bool,
+) -> GenerationPolicyAssessment {
+    let raw_model = if for_vision {
+        settings.vision_model.trim()
+    } else {
+        settings.text_model.trim()
+    };
+    let resolved = resolve_capability(settings, raw_model);
+    let level = settings.reasoning_level;
+    let supported_levels = supported_levels_for(&resolved.kind);
+    let supports_thinking_control = !matches!(resolved.kind, CapabilityKind::NoThinking { .. })
+        && !matches!(resolved.kind, CapabilityKind::OpenAiReasoningFixed);
+    let supports_off = supported_levels.iter().any(|item| item == "off");
+
+    let uses_manual_budget = resolved.kind.uses_manual_budget(level);
+    let shares_output_budget = resolved.kind.shares_output_budget(level);
+    let manual_thinking_budget = if uses_manual_budget {
+        manual_budget(level)
+    } else {
+        0
+    };
+    let reserved_thinking_tokens = thinking_headroom(&resolved.kind, level);
+    let min_required_output_tokens = if uses_manual_budget {
+        manual_thinking_budget.saturating_add(MIN_VISIBLE_OUTPUT_RESERVE)
+    } else {
+        MIN_VISIBLE_OUTPUT_RESERVE
+    };
+
+    let explicit_output = popglot_domain::resolve_output_tokens(settings.output_tokens);
+    let context = popglot_domain::resolve_context_tokens(settings.context_tokens);
+    let preview_total = if explicit_output > 0 {
+        explicit_output.min(MAX_TOTAL_OUTPUT_TOKENS)
+    } else {
+        crate::provider::MAX_MODEL_OUTPUT_TOKENS
+            .saturating_add(reserved_thinking_tokens)
+            .min(MAX_TOTAL_OUTPUT_TOKENS)
+    };
+
+    let (omits_reasoning_control, effective_level_label, fallback_wire_preview) =
+        describe_effective_behavior(&resolved.kind, level);
+    let mut probe_body = json!({});
+    write_wire_controls(
+        settings.provider_type,
+        &resolved.kind,
+        level,
+        preview_total,
+        &mut probe_body,
+    );
+    let wire_control_preview =
+        extract_wire_controls_preview(settings.provider_type, &probe_body, &fallback_wire_preview);
+
+    let mut notes = build_assessment_notes(&resolved, level, explicit_output, preview_total);
+    let mut conflict_reason: Option<String> = None;
+
+    // 1. Validate raw context/output window relationship first so legacy invalid
+    //    cross-field configs fail with clear guidance.
+    let usable_context = context.saturating_sub(2_048);
+    if explicit_output > 0 && explicit_output.saturating_add(2_048) >= context {
+        conflict_reason = Some(format!(
+            "输出上限（{explicit_output}）与提示词预留（2048）合计达到或超过上下文窗口（{context}），请降低输出上限或增大上下文窗口。"
+        ));
+    }
+
+    // 2. Validate level compatibility & manual thinking budget against total output.
+    if conflict_reason.is_none()
+        && let Err(err) =
+            validate_capability_and_budget(&resolved.kind, raw_model, level, preview_total)
+    {
+        conflict_reason = Some(err.message);
+    }
+
+    // 3. Check session char budget under the resolved protocol behavior.
+    let budget = popglot_domain::session_char_budget_with_policy(
+        settings.context_tokens,
+        settings.output_tokens,
+        popglot_domain::SessionBudgetPolicy {
+            thinking_reserve_tokens: reserved_thinking_tokens,
+            shares_output_budget,
+            uses_manual_budget,
+        },
+    );
+    if conflict_reason.is_none() && budget.max_segment_chars == 0 {
+        conflict_reason = Some(format!(
+            "当前上下文窗口（{context}，可用 {usable_context}）或输出上限无法容纳思考预留（{reserved_thinking_tokens}）与至少 {MIN_VISIBLE_OUTPUT_RESERVE} 可见译文 tokens；请增大上下文/输出上限或降低思考级别。"
+        ));
+    }
+
+    if conflict_reason.is_none()
+        && !uses_manual_budget
+        && shares_output_budget
+        && explicit_output > 0
+        && explicit_output < reserved_thinking_tokens.saturating_add(MIN_VISIBLE_OUTPUT_RESERVE)
+    {
+        notes.push(format!(
+            "当前输出上限 {explicit_output} 与思考共享，较紧凑（建议 ≥ {} 以便同时容纳思考与完整译文）。",
+            reserved_thinking_tokens.saturating_add(MIN_VISIBLE_OUTPUT_RESERVE)
+        ));
+    }
+
+    GenerationPolicyAssessment {
+        provider_type: settings.provider_type,
+        raw_model_id: raw_model.to_owned(),
+        effective_capability_mode: resolved.mode,
+        capability_source: resolved.source.to_owned(),
+        capability_label: resolved.label,
+        supports_thinking_control,
+        supports_off,
+        supported_levels,
+        omits_reasoning_control,
+        effective_level_label,
+        wire_control_preview,
+        output_cap_field: resolved
+            .kind
+            .output_cap_field(settings.provider_type)
+            .to_owned(),
+        shares_output_budget,
+        uses_manual_budget,
+        manual_thinking_budget,
+        reserved_thinking_tokens,
+        min_required_output_tokens,
+        effective_output_tokens_preview: preview_total,
+        max_segment_chars: budget.max_segment_chars,
+        max_segments: budget.max_segments,
+        is_valid: conflict_reason.is_none(),
+        conflict_reason,
+        notes,
+    }
+}
+
+pub(crate) fn adaptive_thinking_headroom(settings: &ProviderSettings, model: &str) -> u32 {
+    let resolved = resolve_capability(settings, model);
+    thinking_headroom(&resolved.kind, settings.reasoning_level)
+}
+
+pub(crate) fn describe_sent_reasoning(
+    settings: &ProviderSettings,
+    model: &str,
+    sent_body: Option<(ProviderType, &Value)>,
+) -> String {
+    let resolved = resolve_capability(settings, model);
+    let (_, _, fallback_preview) =
+        describe_effective_behavior(&resolved.kind, settings.reasoning_level);
+    if let Some((provider_type, body)) = sent_body {
+        let actual_fallback = if fallback_preview.starts_with("omitted/")
+            || fallback_preview.starts_with("unsupported:")
+        {
+            fallback_preview.as_str()
+        } else {
+            "omitted"
+        };
+        return extract_wire_controls_preview(provider_type, body, actual_fallback);
+    }
+    let total = resolve_total_output_budget(settings, 0);
+    let mut probe_body = json!({});
+    write_wire_controls(
+        settings.provider_type,
+        &resolved.kind,
+        settings.reasoning_level,
+        total,
+        &mut probe_body,
+    );
+    extract_wire_controls_preview(settings.provider_type, &probe_body, &fallback_preview)
+}
+
+fn extract_wire_controls_preview(
+    provider_type: ProviderType,
+    body: &Value,
+    fallback: &str,
+) -> String {
+    match provider_type {
+        ProviderType::OpenAiCompatible => {
+            if let Some(effort) = body.get("reasoning_effort").and_then(Value::as_str) {
+                return format!("reasoning_effort={effort}");
+            }
+            if let Some(thinking) = body.get("thinking") {
+                return format_thinking_object_preview(thinking, fallback);
+            }
+        }
+        ProviderType::OpenAiResponses => {
+            if let Some(effort) = body.pointer("/reasoning/effort").and_then(Value::as_str) {
+                return format!("reasoning.effort={effort}");
+            }
+            if let Some(thinking) = body.get("thinking") {
+                return format_thinking_object_preview(thinking, fallback);
+            }
+        }
+        ProviderType::AnthropicMessages => {
+            if let Some(thinking) = body.get("thinking") {
+                if thinking.get("type").and_then(Value::as_str) == Some("adaptive") {
+                    if let Some(effort) = body
+                        .pointer("/output_config/effort")
+                        .and_then(Value::as_str)
+                    {
+                        return format!("thinking=adaptive, output_config.effort={effort}");
+                    }
+                    return "thinking=adaptive".to_owned();
+                }
+                return format_thinking_object_preview(thinking, fallback);
+            }
+        }
+        ProviderType::GeminiGenerateContent => {
+            if let Some(tc) = body.pointer("/generationConfig/thinkingConfig") {
+                if let Some(level) = tc.get("thinkingLevel").and_then(Value::as_str) {
+                    return format!("thinkingLevel={level}");
+                }
+                if let Some(budget) = tc.get("thinkingBudget").and_then(Value::as_u64) {
+                    return format!("thinkingBudget={budget}");
+                }
+            }
+        }
+    }
+    fallback.to_owned()
+}
+
+fn format_thinking_object_preview(thinking: &Value, fallback: &str) -> String {
+    match thinking.get("type").and_then(Value::as_str) {
+        Some("disabled") => "thinking: {\"type\":\"disabled\"}".to_owned(),
+        Some("enabled") => {
+            if let Some(budget) = thinking.get("budget_tokens").and_then(Value::as_u64) {
+                format!("thinking.budget_tokens={budget}")
+            } else {
+                "thinking: {\"type\":\"enabled\"}".to_owned()
+            }
+        }
+        _ => fallback.to_owned(),
+    }
+}
+
+fn thinking_headroom(kind: &CapabilityKind, level: ReasoningLevel) -> u32 {
+    match kind {
+        CapabilityKind::AnthropicManual | CapabilityKind::Gemini25Manual { .. } => {
+            manual_budget(level)
+        }
+        CapabilityKind::OpenAiReasoningEffort { .. }
+        | CapabilityKind::AnthropicAdaptive
+        | CapabilityKind::Gemini3ThinkingLevel { .. } => match level {
+            ReasoningLevel::Low => 512,
+            ReasoningLevel::Medium => 1_536,
+            ReasoningLevel::High => 3_072,
+            ReasoningLevel::Auto | ReasoningLevel::Off => 0,
+        },
+        CapabilityKind::GlmSwitchable | CapabilityKind::ToggleSwitch { .. } => match level {
+            ReasoningLevel::Low | ReasoningLevel::Medium | ReasoningLevel::High => 1_024,
+            ReasoningLevel::Auto | ReasoningLevel::Off => 0,
+        },
+        CapabilityKind::OpenAiReasoningFixed | CapabilityKind::NoThinking { .. } => 0,
+    }
+}
+
+fn supported_levels_for(kind: &CapabilityKind) -> Vec<String> {
+    let mut levels = vec!["auto".to_owned()];
+    match kind {
+        CapabilityKind::OpenAiReasoningEffort { supports_none, .. } => {
+            if *supports_none {
+                levels.push("off".to_owned());
+            }
+            levels.extend(["low".to_owned(), "medium".to_owned(), "high".to_owned()]);
+        }
+        CapabilityKind::GlmSwitchable
+        | CapabilityKind::ToggleSwitch { .. }
+        | CapabilityKind::AnthropicAdaptive
+        | CapabilityKind::AnthropicManual => {
+            levels.extend([
+                "off".to_owned(),
+                "low".to_owned(),
+                "medium".to_owned(),
+                "high".to_owned(),
+            ]);
+        }
+        CapabilityKind::Gemini3ThinkingLevel { pro } => {
+            levels.push("low".to_owned());
+            if !*pro {
+                levels.push("medium".to_owned());
+            }
+            levels.push("high".to_owned());
+        }
+        CapabilityKind::Gemini25Manual { pro } => {
+            if !*pro {
+                levels.push("off".to_owned());
+            }
+            levels.extend(["low".to_owned(), "medium".to_owned(), "high".to_owned()]);
+        }
+        CapabilityKind::NoThinking {
+            is_unknown_alias: false,
+            ..
+        } => {
+            levels.push("off".to_owned());
+        }
+        CapabilityKind::OpenAiReasoningFixed
+        | CapabilityKind::NoThinking {
+            is_unknown_alias: true,
+            ..
+        } => {}
+    }
+    levels
+}
+
+#[allow(clippy::too_many_lines)]
+fn describe_effective_behavior(
+    kind: &CapabilityKind,
+    level: ReasoningLevel,
+) -> (bool, String, String) {
+    use ReasoningLevel::{Auto, High, Low, Medium, Off};
+    match kind {
+        CapabilityKind::GlmSwitchable => match level {
+            Auto => (
+                false,
+                "关闭思考（兼容 GLM 历史默认）".to_owned(),
+                "thinking: {\"type\":\"disabled\"}".to_owned(),
+            ),
+            Off => (
+                false,
+                "关闭思考（disabled）".to_owned(),
+                "thinking: {\"type\":\"disabled\"}".to_owned(),
+            ),
+            Low | Medium | High => (
+                false,
+                "开启思考（仅开关，低/中/高同效）".to_owned(),
+                "thinking: {\"type\":\"enabled\"}".to_owned(),
+            ),
+        },
+        CapabilityKind::ToggleSwitch { .. } => match level {
+            Auto => (
+                true,
+                "跟随服务默认（省略思考字段）".to_owned(),
+                "omitted/follow-service".to_owned(),
+            ),
+            Off => (
+                false,
+                "关闭思考（disabled）".to_owned(),
+                "thinking: {\"type\":\"disabled\"}".to_owned(),
+            ),
+            Low | Medium | High => (
+                false,
+                "开启思考（仅开关，低/中/高同效）".to_owned(),
+                "thinking: {\"type\":\"enabled\"}".to_owned(),
+            ),
+        },
+        CapabilityKind::OpenAiReasoningEffort { supports_none, .. } => match level {
+            Auto => (
+                true,
+                "跟随服务默认（省略 effort）".to_owned(),
+                "omitted/follow-service".to_owned(),
+            ),
+            Off if *supports_none => (
+                false,
+                "关闭思考（effort=none）".to_owned(),
+                "effort=none".to_owned(),
+            ),
+            Off => (
+                true,
+                "当前模型不支持关闭（none）".to_owned(),
+                "unsupported:off".to_owned(),
+            ),
+            Low | Medium | High => {
+                let s = effort_str(level);
+                (false, format!("推理强度 {s}"), format!("effort={s}"))
+            }
+        },
+        CapabilityKind::OpenAiReasoningFixed => match level {
+            Auto => (
+                true,
+                "跟随模型内置推理（省略控制）".to_owned(),
+                "omitted/fixed-reasoning".to_owned(),
+            ),
+            _ => (
+                true,
+                "旧版固定推理模型不支持切换档位".to_owned(),
+                "unsupported:level".to_owned(),
+            ),
+        },
+        CapabilityKind::AnthropicAdaptive => match level {
+            Auto => (
+                true,
+                "跟随服务默认（省略思考控制）".to_owned(),
+                "omitted/follow-service".to_owned(),
+            ),
+            Off => (
+                false,
+                "关闭思考（disabled）".to_owned(),
+                "thinking: {\"type\":\"disabled\"}".to_owned(),
+            ),
+            Low | Medium | High => {
+                let s = effort_str(level);
+                (
+                    false,
+                    format!("自适应思考（effort={s}）"),
+                    format!("thinking=adaptive, output_config.effort={s}"),
+                )
+            }
+        },
+        CapabilityKind::AnthropicManual => match level {
+            Auto => (
+                true,
+                "跟随服务默认（省略思考控制）".to_owned(),
+                "omitted/follow-service".to_owned(),
+            ),
+            Off => (
+                false,
+                "关闭思考（disabled）".to_owned(),
+                "thinking: {\"type\":\"disabled\"}".to_owned(),
+            ),
+            Low | Medium | High => {
+                let b = manual_budget(level);
+                (
+                    false,
+                    format!("手动预算 {b} tokens"),
+                    format!("thinking.budget_tokens={b}"),
+                )
+            }
+        },
+        CapabilityKind::Gemini3ThinkingLevel { pro } => match level {
+            Auto => (
+                true,
+                "跟随服务默认（省略 thinkingConfig）".to_owned(),
+                "omitted/follow-service".to_owned(),
+            ),
+            Off => (
+                true,
+                "Gemini 3 不支持完全关闭思考".to_owned(),
+                "unsupported:off".to_owned(),
+            ),
+            Medium if *pro => (
+                true,
+                "Gemini 3 Pro 不支持 medium".to_owned(),
+                "unsupported:medium".to_owned(),
+            ),
+            Low | Medium | High => {
+                let s = effort_str(level);
+                (
+                    false,
+                    format!("thinkingLevel={s}"),
+                    format!("thinkingLevel={s}"),
+                )
+            }
+        },
+        CapabilityKind::Gemini25Manual { pro } => match level {
+            Auto => (
+                true,
+                "跟随服务默认（省略 thinkingConfig）".to_owned(),
+                "omitted/follow-service".to_owned(),
+            ),
+            Off if !*pro => (
+                false,
+                "关闭思考（thinkingBudget=0）".to_owned(),
+                "thinkingBudget=0".to_owned(),
+            ),
+            Off => (
+                true,
+                "Gemini 2.5 Pro 不支持关闭".to_owned(),
+                "unsupported:off".to_owned(),
+            ),
+            Low | Medium | High => {
+                let b = manual_budget(level);
+                (
+                    false,
+                    format!("手动预算 thinkingBudget={b}"),
+                    format!("thinkingBudget={b}"),
+                )
+            }
+        },
+        CapabilityKind::NoThinking {
+            is_unknown_alias,
+            known_reason,
+        } => match level {
+            Auto => (
+                true,
+                if *is_unknown_alias {
+                    "跟随服务默认（未知模型省略思考字段）".to_owned()
+                } else {
+                    "标准输出（无思考字段）".to_owned()
+                },
+                "omitted/follow-service".to_owned(),
+            ),
+            Off if !*is_unknown_alias => (
+                true,
+                "无思考阶段（省略思考字段）".to_owned(),
+                "omitted/non-thinking".to_owned(),
+            ),
+            _ => (
+                true,
+                (*known_reason).to_owned(),
+                "unsupported:level".to_owned(),
+            ),
+        },
+    }
+}
+
+fn build_assessment_notes(
+    resolved: &ResolvedCapability,
+    level: ReasoningLevel,
+    explicit_output: u32,
+    preview_total: u32,
+) -> Vec<String> {
+    let mut notes = Vec::new();
+    match resolved.kind {
+        CapabilityKind::GlmSwitchable => {
+            notes.push("GLM 可切换模型仅区分开启/关闭；低/中/高都会发送 thinking.type=enabled，自动按历史默认发送 disabled。".to_owned());
+        }
+        CapabilityKind::ToggleSwitch { .. } => {
+            notes.push(
+                "仅开关模式：自动会省略字段跟随上游；关闭发送 disabled；低/中/高均发送 enabled。"
+                    .to_owned(),
+            );
+        }
+        CapabilityKind::AnthropicManual | CapabilityKind::Gemini25Manual { .. } => {
+            if matches!(
+                level,
+                ReasoningLevel::Low | ReasoningLevel::Medium | ReasoningLevel::High
+            ) {
+                let budget = manual_budget(level);
+                notes.push(format!(
+                    "手动预算协议：总输出上限 {preview_total} tokens 由思考预算（{budget}）与可见输出共享，至少为可见输出保留 {MIN_VISIBLE_OUTPUT_RESERVE} tokens。"
+                ));
+            }
+        }
+        CapabilityKind::NoThinking {
+            is_unknown_alias: true,
+            ..
+        } => {
+            notes.push("未识别的中转/自定义模型默认“跟随服务”（不额外发送思考参数），模型名仍原样发给上游；可在高级设置指定兼容模型或能力覆盖。".to_owned());
+        }
+        _ => {}
+    }
+    if explicit_output == 0 {
+        notes.push("输出上限为 0（自适应）：按文本长度自动计算可见输出预算，并在需要时叠加协议对应的思考空间。".to_owned());
+    }
+    notes
+}
+
+fn resolve_capability(settings: &ProviderSettings, raw_model: &str) -> ResolvedCapability {
+    let mode = settings.capability_mode;
+    let compatible = settings.compatible_model_id.trim();
+
+    if mode != GenerationCapabilityMode::FollowModel {
+        let kind = capability_from_override(settings.provider_type, mode);
+        return ResolvedCapability {
+            kind,
+            mode,
+            source: "capability_override",
+            label: format!("显式能力覆盖（{}）", capability_mode_label(mode)),
+        };
+    }
+
+    let (probe_model, source) = if compatible.is_empty() {
+        (raw_model, "")
+    } else {
+        (compatible, "compatible_model")
+    };
+
+    resolve_from_model_name(settings.provider_type, probe_model, source)
+}
+
+fn capability_from_override(
+    provider_type: ProviderType,
+    mode: GenerationCapabilityMode,
+) -> CapabilityKind {
+    match mode {
+        GenerationCapabilityMode::FollowModel => CapabilityKind::NoThinking {
+            is_unknown_alias: false,
+            known_reason: "自动检测",
+        },
+        GenerationCapabilityMode::None => CapabilityKind::NoThinking {
+            is_unknown_alias: false,
+            known_reason: "已通过高级覆盖设为“无思考控制”",
+        },
+        GenerationCapabilityMode::Effort => CapabilityKind::OpenAiReasoningEffort {
+            supports_none: false,
+            require_completion_cap: matches!(
+                provider_type,
+                ProviderType::OpenAiCompatible | ProviderType::OpenAiResponses
+            ),
+            strip_temperature: true,
+        },
+        GenerationCapabilityMode::EffortWithNone => CapabilityKind::OpenAiReasoningEffort {
+            supports_none: true,
+            require_completion_cap: matches!(
+                provider_type,
+                ProviderType::OpenAiCompatible | ProviderType::OpenAiResponses
+            ),
+            strip_temperature: true,
+        },
+        GenerationCapabilityMode::Toggle => CapabilityKind::ToggleSwitch { auto_omits: true },
+        GenerationCapabilityMode::ManualBudget => {
+            if matches!(provider_type, ProviderType::GeminiGenerateContent) {
+                CapabilityKind::Gemini25Manual { pro: false }
+            } else {
+                CapabilityKind::AnthropicManual
+            }
+        }
+        GenerationCapabilityMode::AdaptiveEffort => CapabilityKind::AnthropicAdaptive,
+        GenerationCapabilityMode::ThinkingLevel => {
+            CapabilityKind::Gemini3ThinkingLevel { pro: false }
+        }
+    }
+}
+
+fn capability_mode_label(mode: GenerationCapabilityMode) -> &'static str {
+    match mode {
+        GenerationCapabilityMode::FollowModel => "按模型识别",
+        GenerationCapabilityMode::None => "无思考控制",
+        GenerationCapabilityMode::Effort => "推理强度 (effort)",
+        GenerationCapabilityMode::EffortWithNone => "推理强度 (含 none 关闭)",
+        GenerationCapabilityMode::Toggle => "仅开关 (enabled/disabled)",
+        GenerationCapabilityMode::ManualBudget => "手动 Token 预算",
+        GenerationCapabilityMode::AdaptiveEffort => "自适应思考 (adaptive)",
+        GenerationCapabilityMode::ThinkingLevel => "思考等级 (thinkingLevel)",
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+fn resolve_from_model_name(
+    provider_type: ProviderType,
+    model: &str,
+    source_override: &'static str,
+) -> ResolvedCapability {
+    let pick_source = |default_src: &'static str| {
+        if source_override.is_empty() {
+            default_src
+        } else {
+            source_override
+        }
+    };
+    let compat_suffix = if source_override == "compatible_model" {
+        format!("（按兼容模型 {model}）")
+    } else {
+        String::new()
+    };
+
+    if model.trim().is_empty() {
+        return ResolvedCapability {
+            kind: CapabilityKind::NoThinking {
+                is_unknown_alias: true,
+                known_reason: "未填写模型名，默认跟随服务端。",
+            },
+            mode: GenerationCapabilityMode::FollowModel,
+            source: pick_source("unknown_alias"),
+            label: "未指定模型（跟随服务）".to_owned(),
+        };
+    }
+
+    match provider_type {
+        ProviderType::OpenAiCompatible => {
+            if glm_thinking_config(model).is_some() {
+                return ResolvedCapability {
+                    kind: CapabilityKind::GlmSwitchable,
+                    mode: GenerationCapabilityMode::Toggle,
+                    source: pick_source("toggle_model"),
+                    label: format!("GLM 仅开关思考{compat_suffix}"),
+                };
+            }
+            match openai_family(model) {
+                OpenAiFamily::ReasoningEffort => {
+                    let supports_none = openai_supports_none(model);
+                    ResolvedCapability {
+                        kind: CapabilityKind::OpenAiReasoningEffort {
+                            supports_none,
+                            require_completion_cap: true,
+                            strip_temperature: true,
+                        },
+                        mode: if supports_none {
+                            GenerationCapabilityMode::EffortWithNone
+                        } else {
+                            GenerationCapabilityMode::Effort
+                        },
+                        source: pick_source("known_model"),
+                        label: format!("OpenAI 推理强度{compat_suffix}"),
+                    }
+                }
+                OpenAiFamily::ReasoningNoEffort => ResolvedCapability {
+                    kind: CapabilityKind::OpenAiReasoningFixed,
+                    mode: GenerationCapabilityMode::None,
+                    source: pick_source("known_model"),
+                    label: format!("旧版固定推理模型{compat_suffix}"),
+                },
+                OpenAiFamily::ChatVariant | OpenAiFamily::Ordinary => ResolvedCapability {
+                    kind: CapabilityKind::NoThinking {
+                        is_unknown_alias: false,
+                        known_reason: "普通对话模型不发送思考参数",
+                    },
+                    mode: GenerationCapabilityMode::None,
+                    source: pick_source("known_model"),
+                    label: format!("普通对话模型{compat_suffix}"),
+                },
+                OpenAiFamily::Unknown => {
+                    if source_override == "compatible_model"
+                        && let Some(cross) = resolve_cross_protocol_compatible(model)
+                    {
+                        return cross;
+                    }
+                    ResolvedCapability {
+                        kind: CapabilityKind::NoThinking {
+                            is_unknown_alias: true,
+                            known_reason: "未识别模型默认跟随服务，不会强塞 reasoning_effort",
+                        },
+                        mode: GenerationCapabilityMode::FollowModel,
+                        source: pick_source("unknown_alias"),
+                        label: format!("未知模型（默认跟随服务）{compat_suffix}"),
+                    }
+                }
+            }
+        }
+        ProviderType::OpenAiResponses => match openai_family(model) {
+            OpenAiFamily::ReasoningEffort => {
+                let supports_none = openai_supports_none(model);
+                ResolvedCapability {
+                    kind: CapabilityKind::OpenAiReasoningEffort {
+                        supports_none,
+                        require_completion_cap: true,
+                        strip_temperature: true,
+                    },
+                    mode: if supports_none {
+                        GenerationCapabilityMode::EffortWithNone
+                    } else {
+                        GenerationCapabilityMode::Effort
+                    },
+                    source: pick_source("known_model"),
+                    label: format!("OpenAI Responses 推理强度{compat_suffix}"),
+                }
+            }
+            OpenAiFamily::ReasoningNoEffort => ResolvedCapability {
+                kind: CapabilityKind::OpenAiReasoningFixed,
+                mode: GenerationCapabilityMode::None,
+                source: pick_source("known_model"),
+                label: format!("旧版固定推理模型{compat_suffix}"),
+            },
+            OpenAiFamily::ChatVariant | OpenAiFamily::Ordinary => ResolvedCapability {
+                kind: CapabilityKind::NoThinking {
+                    is_unknown_alias: false,
+                    known_reason: "普通对话模型不发送 reasoning 参数",
+                },
+                mode: GenerationCapabilityMode::None,
+                source: pick_source("known_model"),
+                label: format!("普通对话模型{compat_suffix}"),
+            },
+            OpenAiFamily::Unknown => ResolvedCapability {
+                kind: CapabilityKind::NoThinking {
+                    is_unknown_alias: true,
+                    known_reason: "未识别模型默认跟随服务，不发送 reasoning 参数",
+                },
+                mode: GenerationCapabilityMode::FollowModel,
+                source: pick_source("unknown_alias"),
+                label: format!("未知模型（默认跟随服务）{compat_suffix}"),
+            },
+        },
+        ProviderType::AnthropicMessages => match claude_family(model) {
+            ClaudeFamily::AdaptiveEffort => ResolvedCapability {
+                kind: CapabilityKind::AnthropicAdaptive,
+                mode: GenerationCapabilityMode::AdaptiveEffort,
+                source: pick_source("known_model"),
+                label: format!("Claude 自适应思考{compat_suffix}"),
+            },
+            ClaudeFamily::ManualBudget => ResolvedCapability {
+                kind: CapabilityKind::AnthropicManual,
+                mode: GenerationCapabilityMode::ManualBudget,
+                source: pick_source("known_model"),
+                label: format!("Claude 手动思考预算{compat_suffix}"),
+            },
+            ClaudeFamily::NonThinking => ResolvedCapability {
+                kind: CapabilityKind::NoThinking {
+                    is_unknown_alias: false,
+                    known_reason: "旧版 Claude 不支持 thinking 控制",
+                },
+                mode: GenerationCapabilityMode::None,
+                source: pick_source("known_model"),
+                label: format!("旧版非思考 Claude{compat_suffix}"),
+            },
+            ClaudeFamily::Unrecognized => {
+                if source_override == "compatible_model"
+                    && let Some(cross) = resolve_cross_protocol_compatible(model)
+                {
+                    return cross;
+                }
+                ResolvedCapability {
+                    kind: CapabilityKind::NoThinking {
+                        is_unknown_alias: true,
+                        known_reason: "未识别模型默认跟随服务，不发送 thinking 参数",
+                    },
+                    mode: GenerationCapabilityMode::FollowModel,
+                    source: pick_source("unknown_alias"),
+                    label: format!("未知模型（默认跟随服务）{compat_suffix}"),
+                }
+            }
+        },
+        ProviderType::GeminiGenerateContent => match gemini_family(model) {
+            GeminiFamily::V3 { pro } => ResolvedCapability {
+                kind: CapabilityKind::Gemini3ThinkingLevel { pro },
+                mode: GenerationCapabilityMode::ThinkingLevel,
+                source: pick_source("known_model"),
+                label: format!(
+                    "{}{compat_suffix}",
+                    if pro {
+                        "Gemini 3 Pro (thinkingLevel)"
+                    } else {
+                        "Gemini 3 Flash (thinkingLevel)"
+                    }
+                ),
+            },
+            GeminiFamily::V25 { pro } => ResolvedCapability {
+                kind: CapabilityKind::Gemini25Manual { pro },
+                mode: GenerationCapabilityMode::ManualBudget,
+                source: pick_source("known_model"),
+                label: format!(
+                    "{}{compat_suffix}",
+                    if pro {
+                        "Gemini 2.5 Pro (thinkingBudget)"
+                    } else {
+                        "Gemini 2.5 Flash (thinkingBudget)"
+                    }
+                ),
+            },
+            GeminiFamily::Legacy => ResolvedCapability {
+                kind: CapabilityKind::NoThinking {
+                    is_unknown_alias: false,
+                    known_reason: "旧版 Gemini 不支持 thinkingConfig",
+                },
+                mode: GenerationCapabilityMode::None,
+                source: pick_source("known_model"),
+                label: format!("旧版非思考 Gemini{compat_suffix}"),
+            },
+            GeminiFamily::Unrecognized => {
+                if source_override == "compatible_model"
+                    && let Some(cross) = resolve_cross_protocol_compatible(model)
+                {
+                    return cross;
+                }
+                ResolvedCapability {
+                    kind: CapabilityKind::NoThinking {
+                        is_unknown_alias: true,
+                        known_reason: "未识别模型默认跟随服务，不发送 thinkingConfig",
+                    },
+                    mode: GenerationCapabilityMode::FollowModel,
+                    source: pick_source("unknown_alias"),
+                    label: format!("未知模型（默认跟随服务）{compat_suffix}"),
+                }
+            }
+        },
+    }
+}
+
+fn resolve_cross_protocol_compatible(model: &str) -> Option<ResolvedCapability> {
+    match claude_family(model) {
+        ClaudeFamily::AdaptiveEffort => {
+            return Some(ResolvedCapability {
+                kind: CapabilityKind::AnthropicAdaptive,
+                mode: GenerationCapabilityMode::AdaptiveEffort,
+                source: "compatible_model",
+                label: format!("Claude 自适应思考（按兼容模型 {model}）"),
+            });
+        }
+        ClaudeFamily::ManualBudget => {
+            return Some(ResolvedCapability {
+                kind: CapabilityKind::AnthropicManual,
+                mode: GenerationCapabilityMode::ManualBudget,
+                source: "compatible_model",
+                label: format!("Claude 手动思考预算（按兼容模型 {model}）"),
+            });
+        }
+        ClaudeFamily::NonThinking | ClaudeFamily::Unrecognized => {}
+    }
+    match gemini_family(model) {
+        GeminiFamily::V3 { pro } => Some(ResolvedCapability {
+            kind: CapabilityKind::Gemini3ThinkingLevel { pro },
+            mode: GenerationCapabilityMode::ThinkingLevel,
+            source: "compatible_model",
+            label: format!("Gemini 3 思考等级（按兼容模型 {model}）"),
+        }),
+        GeminiFamily::V25 { pro } => Some(ResolvedCapability {
+            kind: CapabilityKind::Gemini25Manual { pro },
+            mode: GenerationCapabilityMode::ManualBudget,
+            source: "compatible_model",
+            label: format!("Gemini 2.5 手动预算（按兼容模型 {model}）"),
+        }),
+        GeminiFamily::Legacy | GeminiFamily::Unrecognized => None,
+    }
+}
 
 /// Applies the generation policy to one prepared request body.
 ///
@@ -78,7 +1071,8 @@ const THINKING_BUDGET_SHARE: u32 = 3;
 ///   dedicated vision provider); `provider_type` selects the wire protocol,
 ///   `reasoning_level` the requested thinking depth, and `output_tokens` the
 ///   explicit user ceiling (`0` = adaptive).
-/// * `model` — the opaque gateway model ID the body was built for.
+/// * `model` — the opaque gateway model ID the body was built for (kept verbatim
+///   in the outgoing body even when capability resolution uses overrides).
 /// * `adaptive_output` — the current total output budget as computed by
 ///   `crate::provider::output_token_limit(request, settings)`; defensively
 ///   clamped here to `min(explicit, 65_536)`.
@@ -89,10 +1083,8 @@ const THINKING_BUDGET_SHARE: u32 = 3;
 ///
 /// Returns [`ProviderError`] with kind [`ProviderErrorKind::Configuration`]
 /// when the requested reasoning level is not genuinely supported by the
-/// model/protocol combination, or when a manual thinking budget cannot fit
+/// resolved capability, or when a manual thinking budget cannot fit
 /// inside the total output budget with room for the visible translation.
-/// The body may already be partially modified in that case; callers abort
-/// the request on error.
 pub(crate) fn apply_generation_policy(
     settings: &ProviderSettings,
     model: &str,
@@ -105,22 +1097,295 @@ pub(crate) fn apply_generation_policy(
         ));
     }
     let total = resolve_total_output_budget(settings, adaptive_output);
+    let resolved = resolve_capability(settings, model);
     strip_stale_generation_controls(body);
-    match settings.provider_type {
+    validate_capability_and_budget(&resolved.kind, model, settings.reasoning_level, total)?;
+    write_wire_controls(
+        settings.provider_type,
+        &resolved.kind,
+        settings.reasoning_level,
+        total,
+        body,
+    );
+    Ok(())
+}
+
+fn validate_capability_and_budget(
+    kind: &CapabilityKind,
+    model: &str,
+    level: ReasoningLevel,
+    total: u32,
+) -> Result<(), ProviderError> {
+    use ReasoningLevel::{Auto, High, Low, Medium, Off};
+    match kind {
+        CapabilityKind::OpenAiReasoningEffort { supports_none, .. } => {
+            if matches!(level, Off) && !*supports_none {
+                return Err(configuration_error(format!(
+                    "模型 {model} 始终进行推理，不支持关闭思考；请改用 Auto 或 low/medium/high。"
+                )));
+            }
+        }
+        CapabilityKind::OpenAiReasoningFixed => {
+            if !matches!(level, Auto) {
+                return Err(configuration_error(
+                    "这个旧版推理模型不支持设置思考程度，请使用自动。",
+                ));
+            }
+        }
+        CapabilityKind::GlmSwitchable
+        | CapabilityKind::ToggleSwitch { .. }
+        | CapabilityKind::AnthropicAdaptive => {}
+        CapabilityKind::AnthropicManual => {
+            if matches!(level, Low | Medium | High) {
+                ensure_budget_fits(manual_budget(level), total, model)?;
+            }
+        }
+        CapabilityKind::Gemini3ThinkingLevel { pro } => match level {
+            Off => {
+                return Err(configuration_error(
+                    "Gemini 3 系列无法真正关闭思考（Pro 没有 off 级别，Flash 也不能完全关闭），\
+                     不能假装已关闭；请改用 low/high 或 Auto。",
+                ));
+            }
+            Medium if *pro => {
+                return Err(configuration_error(
+                    "Gemini 3 不支持 medium 思考级别（gemini-3-pro 仅支持 low/high）：thinkingLevel 仅接受 low/high。",
+                ));
+            }
+            Auto | Low | Medium | High => {}
+        },
+        CapabilityKind::Gemini25Manual { pro } => match level {
+            Off if *pro => {
+                return Err(configuration_error(format!(
+                    "模型 {model} 无法关闭思考：gemini-2.5-pro 的 thinkingBudget 不支持 0。\
+                     请改用 Auto 或降低思考级别。"
+                )));
+            }
+            Low | Medium | High => ensure_budget_fits(manual_budget(level), total, model)?,
+            Auto | Off => {}
+        },
+        CapabilityKind::NoThinking {
+            is_unknown_alias: true,
+            ..
+        } => {
+            if !matches!(level, Auto) {
+                return Err(configuration_error(format!(
+                    "模型 {model} 未识别为已知思考模型，默认跟随服务不发送思考参数；请改用自动，或在高级设置中指定兼容模型/能力覆盖。"
+                )));
+            }
+        }
+        CapabilityKind::NoThinking {
+            is_unknown_alias: false,
+            known_reason,
+        } => {
+            if matches!(level, Low | Medium | High) {
+                return Err(configuration_error(format!(
+                    "模型 {model} 不支持思考控制（{known_reason}）；请改用自动，或在高级设置中选择能力覆盖。"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_lines)]
+fn write_wire_controls(
+    provider_type: ProviderType,
+    kind: &CapabilityKind,
+    level: ReasoningLevel,
+    total: u32,
+    body: &mut Value,
+) {
+    use ReasoningLevel::{Auto, High, Low, Medium, Off};
+
+    match kind {
+        CapabilityKind::GlmSwitchable => {
+            body["thinking"] = match level {
+                Auto | Off => json!({"type": "disabled"}),
+                Low | Medium | High => json!({"type": "enabled"}),
+            };
+        }
+        CapabilityKind::ToggleSwitch { .. } => match level {
+            Auto => {}
+            Off => body["thinking"] = json!({"type": "disabled"}),
+            Low | Medium | High => body["thinking"] = json!({"type": "enabled"}),
+        },
+        CapabilityKind::OpenAiReasoningEffort {
+            strip_temperature, ..
+        } => {
+            if *strip_temperature {
+                remove_temperature(provider_type, body);
+            }
+            match (provider_type, level) {
+                (_, Auto) => {}
+                (ProviderType::OpenAiCompatible, Off) => {
+                    body["reasoning_effort"] = json!("none");
+                }
+                (ProviderType::OpenAiCompatible, Low | Medium | High) => {
+                    body["reasoning_effort"] = json!(effort_str(level));
+                }
+                (ProviderType::OpenAiResponses, Off) => {
+                    body["reasoning"] = json!({"effort": "none"});
+                }
+                (ProviderType::OpenAiResponses, Low | Medium | High) => {
+                    body["reasoning"] = json!({"effort": effort_str(level)});
+                }
+                (ProviderType::AnthropicMessages, Off) => {
+                    body["thinking"] = json!({"type": "disabled"});
+                }
+                (ProviderType::AnthropicMessages, Low | Medium | High) => {
+                    body["output_config"] = json!({"effort": effort_str(level)});
+                    body["thinking"] = json!({"type": "adaptive"});
+                }
+                (ProviderType::GeminiGenerateContent, Off) => {
+                    set_gemini_thinking_control(body, json!({"thinkingBudget": 0}));
+                }
+                (ProviderType::GeminiGenerateContent, Low | Medium | High) => {
+                    set_gemini_thinking_control(body, json!({"thinkingLevel": effort_str(level)}));
+                }
+            }
+        }
+        CapabilityKind::OpenAiReasoningFixed => {
+            remove_temperature(provider_type, body);
+        }
+        CapabilityKind::AnthropicAdaptive => match (provider_type, level) {
+            (_, Auto) => {}
+            (ProviderType::OpenAiCompatible, Off) => {
+                body["reasoning_effort"] = json!("none");
+            }
+            (ProviderType::OpenAiCompatible, Low | Medium | High) => {
+                remove_temperature(provider_type, body);
+                body["reasoning_effort"] = json!(effort_str(level));
+            }
+            (ProviderType::OpenAiResponses, Off) => {
+                body["reasoning"] = json!({"effort": "none"});
+            }
+            (ProviderType::OpenAiResponses, Low | Medium | High) => {
+                remove_temperature(provider_type, body);
+                body["reasoning"] = json!({"effort": effort_str(level)});
+            }
+            (ProviderType::AnthropicMessages, Off) => {
+                body["thinking"] = json!({"type": "disabled"});
+            }
+            (ProviderType::AnthropicMessages, Low | Medium | High) => {
+                remove_temperature(provider_type, body);
+                body["output_config"] = json!({"effort": effort_str(level)});
+                body["thinking"] = json!({"type": "adaptive"});
+            }
+            (ProviderType::GeminiGenerateContent, Off) => {
+                set_gemini_thinking_control(body, json!({"thinkingBudget": 0}));
+            }
+            (ProviderType::GeminiGenerateContent, Low | Medium | High) => {
+                set_gemini_thinking_control(body, json!({"thinkingLevel": effort_str(level)}));
+            }
+        },
+        CapabilityKind::AnthropicManual => match (provider_type, level) {
+            (_, Auto) => {}
+            (ProviderType::GeminiGenerateContent, Off) => {
+                set_gemini_thinking_control(body, json!({"thinkingBudget": 0}));
+            }
+            (ProviderType::GeminiGenerateContent, Low | Medium | High) => {
+                set_gemini_thinking_control(body, json!({"thinkingBudget": manual_budget(level)}));
+            }
+            (_, Off) => {
+                body["thinking"] = json!({"type": "disabled"});
+            }
+            (_, Low | Medium | High) => {
+                remove_temperature(provider_type, body);
+                body["thinking"] =
+                    json!({"type": "enabled", "budget_tokens": manual_budget(level)});
+            }
+        },
+        CapabilityKind::Gemini3ThinkingLevel { .. } => {
+            if provider_type == ProviderType::GeminiGenerateContent {
+                remove_temperature(provider_type, body);
+            }
+            match (provider_type, level) {
+                (_, Auto | Off) => {}
+                (ProviderType::GeminiGenerateContent, Low | Medium | High) => {
+                    set_gemini_thinking_control(body, json!({"thinkingLevel": effort_str(level)}));
+                }
+                (ProviderType::OpenAiCompatible, Low | Medium | High) => {
+                    body["reasoning_effort"] = json!(effort_str(level));
+                }
+                (ProviderType::OpenAiResponses, Low | Medium | High) => {
+                    body["reasoning"] = json!({"effort": effort_str(level)});
+                }
+                (ProviderType::AnthropicMessages, Low | Medium | High) => {
+                    body["output_config"] = json!({"effort": effort_str(level)});
+                    body["thinking"] = json!({"type": "adaptive"});
+                }
+            }
+        }
+        CapabilityKind::Gemini25Manual { .. } => match (provider_type, level) {
+            (_, Auto) => {}
+            (ProviderType::GeminiGenerateContent, Off) => {
+                set_gemini_thinking_control(body, json!({"thinkingBudget": 0}));
+            }
+            (ProviderType::GeminiGenerateContent, Low | Medium | High) => {
+                set_gemini_thinking_control(body, json!({"thinkingBudget": manual_budget(level)}));
+            }
+            (_, Off) => {
+                body["thinking"] = json!({"type": "disabled"});
+            }
+            (_, Low | Medium | High) => {
+                remove_temperature(provider_type, body);
+                body["thinking"] =
+                    json!({"type": "enabled", "budget_tokens": manual_budget(level)});
+            }
+        },
+        CapabilityKind::NoThinking { .. } => {}
+    }
+
+    write_output_cap(provider_type, kind, total, body);
+}
+
+fn remove_temperature(provider_type: ProviderType, body: &mut Value) {
+    if provider_type == ProviderType::GeminiGenerateContent {
+        if let Some(config) = body
+            .get_mut("generationConfig")
+            .and_then(Value::as_object_mut)
+        {
+            config.remove("temperature");
+        }
+    } else if let Some(object) = body.as_object_mut() {
+        object.remove("temperature");
+    }
+}
+
+fn write_output_cap(
+    provider_type: ProviderType,
+    kind: &CapabilityKind,
+    total: u32,
+    body: &mut Value,
+) {
+    match provider_type {
         ProviderType::OpenAiCompatible => {
-            apply_openai_chat(model, settings.reasoning_level, total, body)
+            let require_completion = matches!(
+                kind,
+                CapabilityKind::OpenAiReasoningEffort {
+                    require_completion_cap: true,
+                    ..
+                } | CapabilityKind::OpenAiReasoningFixed
+            );
+            set_openai_chat_cap(body, total, require_completion);
         }
         ProviderType::OpenAiResponses => {
-            apply_openai_responses(model, settings.reasoning_level, total, body)
+            if let Some(object) = body.as_object_mut() {
+                object.insert("max_output_tokens".to_owned(), json!(u64::from(total)));
+            }
         }
         ProviderType::AnthropicMessages => {
-            apply_anthropic(model, settings.reasoning_level, total, body)
+            if let Some(object) = body.as_object_mut() {
+                object.insert("max_tokens".to_owned(), json!(u64::from(total)));
+            }
         }
         ProviderType::GeminiGenerateContent => {
-            apply_gemini(model, settings.reasoning_level, total, body)
+            if let Some(config) = gemini_generation_config(body) {
+                config.insert("maxOutputTokens".to_owned(), json!(u64::from(total)));
+            }
         }
-    }?;
-    Ok(())
+    }
 }
 
 /// Clamps the adaptive budget to the explicit user ceiling and the hard
@@ -188,16 +1453,14 @@ const fn manual_budget(level: ReasoningLevel) -> u32 {
 }
 
 /// Validates that a manual thinking budget fits inside the total output
-/// budget while leaving the visible translation at least two thirds of it.
-/// Never compresses the budget or the ceiling silently — the user must raise
-/// the output limit or lower the level.
+/// budget while leaving at least [`MIN_VISIBLE_OUTPUT_RESERVE`] tokens for
+/// visible translation (without multiplying by a rigid 3x factor).
 fn ensure_budget_fits(budget: u32, total: u32, model: &str) -> Result<(), ProviderError> {
     debug_assert!(budget >= MIN_ANTHROPIC_THINKING_BUDGET);
-    if budget.saturating_mul(THINKING_BUDGET_SHARE) > total {
+    let min_required = budget.saturating_add(MIN_VISIBLE_OUTPUT_RESERVE);
+    if min_required > total {
         return Err(configuration_error(format!(
-            "模型 {model} 的思考预算 {budget} 超过总输出预算 {total} 的三分之一：思考必须为可见译文留出足够空间。\
-             请将输出上限提高到至少 {}，或降低思考级别；不会自动压缩思考或译文预算。",
-            budget * THINKING_BUDGET_SHARE
+            "模型 {model} 的手动思考预算为 {budget} tokens，思考与可见译文共用总输出上限 {total}；至少需要 {min_required}（思考 {budget} + 可见输出至少 {MIN_VISIBLE_OUTPUT_RESERVE}）。请将输出上限提高到至少 {min_required}，或降低思考级别；不会自动压缩思考或译文预算。"
         )));
     }
     Ok(())
@@ -287,143 +1550,6 @@ fn openai_supports_none(model: &str) -> bool {
     major > 5 || major == 5 && minor >= 1
 }
 
-/// `OpenAI` chat-completions protocol (also the protocol most third-party
-/// gateways speak).
-fn apply_openai_chat(
-    model: &str,
-    level: ReasoningLevel,
-    total: u32,
-    body: &mut Value,
-) -> Result<(), ProviderError> {
-    use ReasoningLevel::{Auto, High, Low, Medium, Off};
-    // GLM keeps its historical contract before any OpenAI-family detection:
-    // switchable GLM IDs take `thinking`, never `reasoning_effort`, and
-    // `Auto` keeps the legacy default (`disabled`) rather than sending
-    // nothing.
-    if glm_thinking_config(model).is_some() {
-        body["thinking"] = match level {
-            Auto | Off => json!({"type": "disabled"}),
-            Low | Medium | High => json!({"type": "enabled"}),
-        };
-        set_openai_chat_cap(body, total, false);
-        return Ok(());
-    }
-    match openai_family(model) {
-        OpenAiFamily::ReasoningEffort => {
-            match level {
-                Auto => {}
-                Off if openai_supports_none(model) => {
-                    body["reasoning_effort"] = json!("none");
-                }
-                Off => {
-                    return Err(configuration_error(format!(
-                        "模型 {model} 始终进行推理，不支持关闭思考；请改用 Auto 或 low/medium/high。"
-                    )));
-                }
-                Low | Medium | High => {
-                    if let Some(object) = body.as_object_mut() {
-                        object.insert(
-                            "reasoning_effort".to_owned(),
-                            Value::String(effort_str(level).to_owned()),
-                        );
-                    }
-                }
-            }
-            // Reasoning models only accept the default temperature and the
-            // newer completion-cap field.
-            if let Some(object) = body.as_object_mut() {
-                object.remove("temperature");
-            }
-            set_openai_chat_cap(body, total, true);
-        }
-        OpenAiFamily::ReasoningNoEffort => {
-            if !matches!(level, Auto) {
-                return Err(configuration_error(
-                    "这个旧版推理模型不支持设置思考程度，请使用自动。",
-                ));
-            }
-            if let Some(object) = body.as_object_mut() {
-                object.remove("temperature");
-            }
-            set_openai_chat_cap(body, total, true);
-        }
-        OpenAiFamily::ChatVariant | OpenAiFamily::Ordinary | OpenAiFamily::Unknown => {
-            if matches!(level, Low | Medium | High)
-                || matches!(level, Off) && matches!(openai_family(model), OpenAiFamily::Unknown)
-            {
-                return Err(configuration_error(format!(
-                    "模型 {model} 不支持思考控制：普通 GPT-4/聊天变体/未知网关不会发送 reasoning_effort，\
-                     强塞会被网关拒绝或静默忽略。请改用 Auto，或换用支持推理控制的模型。"
-                )));
-            }
-            // Auto/Off on an ordinary model: no thinking exists to control,
-            // so sending nothing is the honest payload (never a fake off).
-            set_openai_chat_cap(body, total, false);
-        }
-    }
-    Ok(())
-}
-
-/// `OpenAI` Responses protocol: effort nests under `reasoning`, and the output
-/// cap field is `max_output_tokens`.
-fn apply_openai_responses(
-    model: &str,
-    level: ReasoningLevel,
-    total: u32,
-    body: &mut Value,
-) -> Result<(), ProviderError> {
-    use ReasoningLevel::{Auto, High, Low, Medium, Off};
-    match openai_family(model) {
-        OpenAiFamily::ReasoningEffort => {
-            match level {
-                Auto => {}
-                Off if openai_supports_none(model) => {
-                    body["reasoning"] = json!({"effort":"none"});
-                }
-                Off => {
-                    return Err(configuration_error(format!(
-                        "模型 {model} 始终进行推理，不支持关闭思考；请改用 Auto 或 low/medium/high。"
-                    )));
-                }
-                Low | Medium | High => {
-                    if let Some(object) = body.as_object_mut() {
-                        object.insert("reasoning".to_owned(), json!({"effort": effort_str(level)}));
-                    }
-                }
-            }
-            if let Some(object) = body.as_object_mut() {
-                object.remove("temperature");
-                object.insert("max_output_tokens".to_owned(), json!(u64::from(total)));
-            }
-        }
-        OpenAiFamily::ReasoningNoEffort => {
-            if !matches!(level, Auto) {
-                return Err(configuration_error(
-                    "这个旧版推理模型不支持设置思考程度，请使用自动。",
-                ));
-            }
-            if let Some(object) = body.as_object_mut() {
-                object.remove("temperature");
-            }
-            body["max_output_tokens"] = json!(total);
-        }
-        OpenAiFamily::ChatVariant | OpenAiFamily::Ordinary | OpenAiFamily::Unknown => {
-            if matches!(level, Low | Medium | High)
-                || matches!(level, Off) && matches!(openai_family(model), OpenAiFamily::Unknown)
-            {
-                return Err(configuration_error(format!(
-                    "模型 {model} 不支持思考控制：普通 GPT-4/聊天变体/未知网关不会发送 reasoning 参数。\
-                     请改用 Auto，或换用支持推理控制的模型。"
-                )));
-            }
-            if let Some(object) = body.as_object_mut() {
-                object.insert("max_output_tokens".to_owned(), json!(u64::from(total)));
-            }
-        }
-    }
-    Ok(())
-}
-
 /// Known Claude families.
 enum ClaudeFamily {
     /// 4.7+ and 5+: reject manual `thinking.budget_tokens`; take adaptive
@@ -477,76 +1603,6 @@ fn claude_family(model: &str) -> ClaudeFamily {
     }
 }
 
-/// Anthropic Messages protocol. `max_tokens` is required and caps thinking +
-/// visible answer together, so the manual budget is validated against the
-/// total instead of raising the ceiling above it.
-fn apply_anthropic(
-    model: &str,
-    level: ReasoningLevel,
-    total: u32,
-    body: &mut Value,
-) -> Result<(), ProviderError> {
-    use ReasoningLevel::{Auto, High, Low, Medium, Off};
-    match claude_family(model) {
-        ClaudeFamily::AdaptiveEffort => match level {
-            Off => {
-                body["thinking"] = json!({"type":"disabled"});
-            }
-            Auto => {
-                // Thinking is opt-in on Anthropic: omitting every control
-                // genuinely leaves it disabled; `Auto` additionally keeps
-                // each gateway's own default behavior.
-            }
-            Low | Medium | High => {
-                // 4.7+/5+ reject manual budgets; adaptive output with an
-                // effort is their native depth control.
-                if let Some(object) = body.as_object_mut() {
-                    object.insert(
-                        "output_config".to_owned(),
-                        json!({"effort": effort_str(level)}),
-                    );
-                    object.insert("thinking".to_owned(), json!({"type": "adaptive"}));
-                    // Extended-thinking requests cannot pin a temperature.
-                    object.remove("temperature");
-                }
-            }
-        },
-        ClaudeFamily::ManualBudget => match level {
-            Auto => {}
-            Off => {
-                body["thinking"] = json!({"type":"disabled"});
-            }
-            Low | Medium | High => {
-                let budget = manual_budget(level);
-                ensure_budget_fits(budget, total, model)?;
-                if let Some(object) = body.as_object_mut() {
-                    object.insert(
-                        "thinking".to_owned(),
-                        json!({"type": "enabled", "budget_tokens": budget}),
-                    );
-                    // Anthropic rejects temperature != 1 with thinking on.
-                    object.remove("temperature");
-                }
-            }
-        },
-        ClaudeFamily::NonThinking | ClaudeFamily::Unrecognized => {
-            if matches!(level, Low | Medium | High)
-                || matches!(level, Off)
-                    && matches!(claude_family(model), ClaudeFamily::Unrecognized)
-            {
-                return Err(configuration_error(format!(
-                    "模型 {model} 不支持思考控制（旧版或无法识别版本的 Claude 不发送 thinking 字段）。\
-                     请改用 Auto，或换用 claude-3.7/4.x 及以上的模型。"
-                )));
-            }
-        }
-    }
-    if let Some(object) = body.as_object_mut() {
-        object.insert("max_tokens".to_owned(), json!(u64::from(total)));
-    }
-    Ok(())
-}
-
 /// Known Gemini families.
 enum GeminiFamily {
     /// 3.x: qualitative `thinkingLevel` (low/high). `medium` does not exist
@@ -585,90 +1641,6 @@ fn gemini_family(model: &str) -> GeminiFamily {
         Some((1 | 2, _)) => GeminiFamily::Legacy,
         _ => GeminiFamily::Unrecognized,
     }
-}
-
-/// Gemini generateContent protocol. `generationConfig.maxOutputTokens`
-/// covers thinking + visible answer, so a manual budget must fit inside the
-/// total (never added on top of it).
-fn apply_gemini(
-    model: &str,
-    level: ReasoningLevel,
-    total: u32,
-    body: &mut Value,
-) -> Result<(), ProviderError> {
-    use ReasoningLevel::{Auto, High, Low, Medium, Off};
-    match gemini_family(model) {
-        GeminiFamily::V3 { pro } => {
-            if let Some(config) = body
-                .get_mut("generationConfig")
-                .and_then(Value::as_object_mut)
-            {
-                config.remove("temperature");
-            }
-            match level {
-                Auto => {}
-                Off => {
-                    return Err(configuration_error(
-                        "Gemini 3 系列无法真正关闭思考（Pro 没有 off 级别，Flash 也不能完全关闭），\
-                     不能假装已关闭；请改用 low/high 或 Auto。",
-                    ));
-                }
-                Medium if !pro => {
-                    set_gemini_thinking_control(body, json!({"thinkingLevel": "medium"}));
-                }
-                Medium => {
-                    let tier = if pro {
-                        "（gemini-3-pro 仅支持 low/high）"
-                    } else {
-                        ""
-                    };
-                    return Err(configuration_error(format!(
-                        "Gemini 3 不支持 medium 思考级别{tier}：thinkingLevel 仅接受 low/high。"
-                    )));
-                }
-                Low | High => {
-                    set_gemini_thinking_control(
-                        body,
-                        json!({"thinkingLevel": if matches!(level, Low) { "low" } else { "high" }}),
-                    );
-                }
-            }
-        }
-        GeminiFamily::V25 { pro } => match level {
-            Auto => {}
-            Off if !pro => {
-                // 2.5 Flash (incl. flash-lite) genuinely disables with 0.
-                set_gemini_thinking_control(body, json!({"thinkingBudget": 0}));
-            }
-            Off => {
-                return Err(configuration_error(format!(
-                    "模型 {model} 无法关闭思考：gemini-2.5-pro 的 thinkingBudget 不支持 0。\
-                     请改用 Auto 或降低思考级别。"
-                )));
-            }
-            Low | Medium | High => {
-                let budget = manual_budget(level);
-                ensure_budget_fits(budget, total, model)?;
-                set_gemini_thinking_control(body, json!({"thinkingBudget": budget}));
-            }
-        },
-        GeminiFamily::Legacy | GeminiFamily::Unrecognized => {
-            if matches!(level, Low | Medium | High)
-                || matches!(level, Off)
-                    && matches!(gemini_family(model), GeminiFamily::Unrecognized)
-            {
-                return Err(configuration_error(format!(
-                    "模型 {model} 不支持思考控制（旧版或未知 Gemini 不发送 thinkingConfig）。\
-                     请改用 Auto，或换用 gemini-2.5 及以上的模型。"
-                )));
-            }
-            // Off on a model with no thinking: vacuously true, send nothing.
-        }
-    }
-    if let Some(config) = gemini_generation_config(body) {
-        config.insert("maxOutputTokens".to_owned(), json!(u64::from(total)));
-    }
-    Ok(())
 }
 
 fn set_gemini_thinking_control(body: &mut Value, control: Value) {
@@ -978,7 +1950,24 @@ mod tests {
         .unwrap();
         assert_eq!(body["thinking"]["budget_tokens"].as_u64(), Some(8_192));
 
-        // High cannot squeeze into a 20 000 budget: error, never compressed.
+        // High (8192 + 512 = 8704) fits inside 12,000 without any 3x cutoff.
+        let mut body = anthropic_body();
+        apply_generation_policy(
+            &settings(
+                ProviderType::AnthropicMessages,
+                "claude-3-7-sonnet",
+                ReasoningLevel::High,
+                0,
+            ),
+            "claude-3-7-sonnet",
+            12_000,
+            &mut body,
+        )
+        .unwrap();
+        assert_eq!(body["thinking"]["budget_tokens"].as_u64(), Some(8_192));
+
+        // High cannot squeeze into an 8 500 budget (needs 8192 + 512 = 8704):
+        // error, never compressed.
         let mut body = anthropic_body();
         let error = apply_generation_policy(
             &settings(
@@ -988,12 +1977,12 @@ mod tests {
                 0,
             ),
             "claude-3-7-sonnet",
-            20_000,
+            8_500,
             &mut body,
         )
         .unwrap_err();
         assert_eq!(error.kind, ProviderErrorKind::Configuration);
-        assert!(error.message.contains("三分之一"), "{}", error.message);
+        assert!(error.message.contains("8704"), "{}", error.message);
 
         // Off/Auto send nothing (thinking is opt-in on Anthropic).
         let mut body = anthropic_body();
@@ -1205,7 +2194,25 @@ mod tests {
             Some(24_576)
         );
 
-        // Medium needs at least 12 288 total: 12 000 must fail loudly.
+        // Medium (4096 + 512 = 4608) fits cleanly inside 12 000, and fails
+        // only when visible room is genuinely missing (4 500 < 4 608).
+        let mut ok_body = gemini_body();
+        apply_generation_policy(
+            &settings(
+                ProviderType::GeminiGenerateContent,
+                "gemini-2.5-flash",
+                ReasoningLevel::Medium,
+                0,
+            ),
+            "gemini-2.5-flash",
+            12_000,
+            &mut ok_body,
+        )
+        .unwrap();
+        assert_eq!(
+            ok_body["generationConfig"]["thinkingConfig"]["thinkingBudget"].as_u64(),
+            Some(4_096)
+        );
         let mut body = gemini_body();
         let error = apply_generation_policy(
             &settings(
@@ -1215,11 +2222,11 @@ mod tests {
                 0,
             ),
             "gemini-2.5-flash",
-            12_000,
+            4_500,
             &mut body,
         )
         .unwrap_err();
-        assert!(error.message.contains("三分之一"), "{}", error.message);
+        assert!(error.message.contains("4608"), "{}", error.message);
 
         // 2.5 Flash disables with budget 0; 2.5 Pro cannot.
         let mut body = gemini_body();
@@ -1580,5 +2587,204 @@ mod tests {
             &mut body,
         );
         assert!(outcome.is_ok());
+    }
+
+    #[test]
+    fn compatible_model_and_capability_override_preserve_raw_upstream_model_id() {
+        // Relay alias resolved via compatible_model_id keeps raw model name intact.
+        let mut body = json!({
+            "model": "relay/my-custom-alias",
+            "messages": [{"role": "user", "content": "hi"}],
+            "max_tokens": 527,
+        });
+        let s = ProviderSettings {
+            provider_type: ProviderType::OpenAiCompatible,
+            text_model: "relay/my-custom-alias".to_owned(),
+            compatible_model_id: "glm-4.7".to_owned(),
+            reasoning_level: ReasoningLevel::High,
+            ..ProviderSettings::default()
+        };
+        apply_generation_policy(&s, "relay/my-custom-alias", 2_000, &mut body).unwrap();
+        assert_eq!(body["model"], "relay/my-custom-alias");
+        assert_eq!(body["thinking"]["type"], "enabled");
+        assert!(body.get("reasoning_effort").is_none());
+
+        // Explicit CapabilityOverride: Toggle on unknown model omits on Auto, enables on Low.
+        let toggle_auto = ProviderSettings {
+            provider_type: ProviderType::OpenAiCompatible,
+            text_model: "gateway-secret-alias".to_owned(),
+            capability_mode: GenerationCapabilityMode::Toggle,
+            reasoning_level: ReasoningLevel::Auto,
+            ..ProviderSettings::default()
+        };
+        let mut body_auto = json!({
+            "model": "gateway-secret-alias",
+            "messages": [{"role": "user", "content": "hi"}],
+            "max_tokens": 527,
+        });
+        apply_generation_policy(&toggle_auto, "gateway-secret-alias", 2_000, &mut body_auto)
+            .unwrap();
+        assert!(body_auto.get("thinking").is_none());
+
+        let toggle_low = ProviderSettings {
+            reasoning_level: ReasoningLevel::Low,
+            ..toggle_auto
+        };
+        apply_generation_policy(&toggle_low, "gateway-secret-alias", 2_000, &mut body_auto)
+            .unwrap();
+        assert_eq!(body_auto["model"], "gateway-secret-alias");
+        assert_eq!(body_auto["thinking"]["type"], "enabled");
+
+        // Assessment reports unknown alias cleanly, and detects legacy conflicts cleanly.
+        let unknown_assess = assess_generation_policy(
+            &settings(
+                ProviderType::OpenAiCompatible,
+                "gateway-unknown-alias",
+                ReasoningLevel::High,
+                0,
+            ),
+            false,
+        );
+        assert!(!unknown_assess.is_valid);
+        assert!(unknown_assess.conflict_reason.is_some());
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn wire_control_preview_and_sent_reasoning_match_actual_wire_fields_across_protocols() {
+        // 1. OpenAI Responses nests `reasoning.effort` rather than flat `reasoning_effort`.
+        let responses_settings = settings(
+            ProviderType::OpenAiResponses,
+            "gpt-5",
+            ReasoningLevel::High,
+            0,
+        );
+        let responses_assess = assess_generation_policy(&responses_settings, false);
+        assert!(
+            responses_assess
+                .wire_control_preview
+                .contains("reasoning.effort=high"),
+            "got preview: {}",
+            responses_assess.wire_control_preview
+        );
+        let mut responses_body = json!({"model": "gpt-5", "input": []});
+        apply_generation_policy(&responses_settings, "gpt-5", 2_000, &mut responses_body).unwrap();
+        assert_eq!(
+            describe_sent_reasoning(
+                &responses_settings,
+                "gpt-5",
+                Some((ProviderType::OpenAiResponses, &responses_body))
+            ),
+            "reasoning.effort=high"
+        );
+
+        // 2. OpenAI Chat uses flat `reasoning_effort`.
+        let chat_settings = settings(
+            ProviderType::OpenAiCompatible,
+            "gpt-5",
+            ReasoningLevel::Medium,
+            0,
+        );
+        let chat_assess = assess_generation_policy(&chat_settings, false);
+        assert!(
+            chat_assess
+                .wire_control_preview
+                .contains("reasoning_effort=medium"),
+            "got preview: {}",
+            chat_assess.wire_control_preview
+        );
+        let mut chat_body = json!({"model": "gpt-5", "messages": []});
+        apply_generation_policy(&chat_settings, "gpt-5", 2_000, &mut chat_body).unwrap();
+        assert_eq!(
+            describe_sent_reasoning(
+                &chat_settings,
+                "gpt-5",
+                Some((ProviderType::OpenAiCompatible, &chat_body))
+            ),
+            "reasoning_effort=medium"
+        );
+
+        // 3. Anthropic 4.7+ uses `thinking=adaptive, output_config.effort=...`.
+        let claude_adaptive = settings(
+            ProviderType::AnthropicMessages,
+            "claude-sonnet-4-7",
+            ReasoningLevel::Low,
+            0,
+        );
+        let claude_assess = assess_generation_policy(&claude_adaptive, false);
+        assert!(
+            claude_assess
+                .wire_control_preview
+                .contains("thinking=adaptive")
+                && claude_assess
+                    .wire_control_preview
+                    .contains("output_config.effort=low"),
+            "got preview: {}",
+            claude_assess.wire_control_preview
+        );
+        let mut claude_body =
+            json!({"model": "claude-sonnet-4-7", "messages": [], "max_tokens": 1000});
+        apply_generation_policy(
+            &claude_adaptive,
+            "claude-sonnet-4-7",
+            2_000,
+            &mut claude_body,
+        )
+        .unwrap();
+        assert_eq!(
+            describe_sent_reasoning(
+                &claude_adaptive,
+                "claude-sonnet-4-7",
+                Some((ProviderType::AnthropicMessages, &claude_body))
+            ),
+            "thinking=adaptive, output_config.effort=low"
+        );
+
+        // 4. Gemini 3 uses `thinkingLevel=...` whereas Gemini 2.5 uses `thinkingBudget=...`.
+        let gemini3 = settings(
+            ProviderType::GeminiGenerateContent,
+            "gemini-3-flash-preview",
+            ReasoningLevel::High,
+            0,
+        );
+        assert!(
+            assess_generation_policy(&gemini3, false)
+                .wire_control_preview
+                .contains("thinkingLevel=high")
+        );
+        let gemini25 = settings(
+            ProviderType::GeminiGenerateContent,
+            "gemini-2.5-flash",
+            ReasoningLevel::Medium,
+            0,
+        );
+        let expected_budget = format!("thinkingBudget={}", manual_budget(ReasoningLevel::Medium));
+        let gemini25_preview = assess_generation_policy(&gemini25, false).wire_control_preview;
+        assert!(
+            gemini25_preview.contains(&expected_budget),
+            "expected {expected_budget}, got {gemini25_preview}"
+        );
+        let mut gemini25_body = json!({});
+        apply_generation_policy(&gemini25, "gemini-2.5-flash", 10_000, &mut gemini25_body).unwrap();
+        assert_eq!(
+            describe_sent_reasoning(
+                &gemini25,
+                "gemini-2.5-flash",
+                Some((ProviderType::GeminiGenerateContent, &gemini25_body))
+            ),
+            expected_budget
+        );
+
+        // 5. If a body omits the control (e.g., Auto), sent preview faithfully reports omitted.
+        let omitted_body = json!({"model": "gpt-5", "input": []});
+        let omitted_preview = describe_sent_reasoning(
+            &responses_settings,
+            "gpt-5",
+            Some((ProviderType::OpenAiResponses, &omitted_body)),
+        );
+        assert!(
+            omitted_preview.contains("omitted"),
+            "unexpected omitted preview: {omitted_preview}"
+        );
     }
 }

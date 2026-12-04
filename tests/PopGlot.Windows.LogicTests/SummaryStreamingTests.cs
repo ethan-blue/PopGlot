@@ -5,7 +5,6 @@ using System.Text;
 using System.Text.Json;
 
 using PopGlot.Windows.Services;
-using PopGlot.Windows.Sections;
 
 namespace PopGlot.Windows.LogicTests;
 
@@ -286,24 +285,6 @@ internal static partial class Program
             True(session.Warnings.Any(warning => warning.Contains(fixture.Reason, StringComparison.Ordinal)),
                 "the native response must carry the protocol reason into the UI session");
 
-            var epoch = 1L;
-            var workbench = TranslateSectionReducer.StartTranslation(TranslateUiState.Initial, epoch);
-            workbench = TranslateSectionReducer.ApplyStreamUpdate(workbench,
-                new TranslationStreamUpdate("status-session", epoch, TranslationStreamUpdateKind.Delta,
-                    session.TranslatedText, session.TranslatedText, session.TranslatedText.Length), epoch);
-            workbench = TranslateSectionReducer.ApplyCompletion(workbench, session, epoch);
-            Equal(fixture.Badge, workbench.BadgeText);
-            Equal(fixture.Status, workbench.StatusText);
-            True(workbench.ExplanationText.Contains(fixture.Reason, StringComparison.Ordinal),
-                "workbench explanation must show the native warning reason");
-            True(workbench.IsPartialIncomplete && !workbench.AreResultActionsEnabled,
-                "workbench must retain its partial action gate");
-            var workbenchView = new TranslateSection();
-            workbenchView.ApplyState(workbench);
-            True(ReferenceEquals(workbenchView.EngineBadge.Foreground, workbenchView.TryFindResource("WarningBrush")) &&
-                 ReferenceEquals(workbenchView.StatusBlock.Foreground, workbenchView.TryFindResource("WarningBrush")),
-                "workbench truncation and early-close states must use warning tone");
-
             var history = new HistoryStore(TestIsolation.HistoryPath);
             var vocabulary = new VocabularyStore(TestIsolation.VocabularyPath);
             var quick = new QuickSearchWindow(history, vocabulary);
@@ -364,19 +345,6 @@ internal static partial class Program
             TranslatedText = "已接收的部分输出",
             Error = new TranslationError(TranslationErrorKind.ServerError, "HTTP 500 Internal Server Error"),
         };
-        var failedEpoch = 1L;
-        var failedWorkbench = TranslateSectionReducer.StartTranslation(TranslateUiState.Initial, failedEpoch);
-        failedWorkbench = TranslateSectionReducer.ApplyStreamUpdate(failedWorkbench,
-            new TranslationStreamUpdate("failed-status", failedEpoch, TranslationStreamUpdateKind.Delta,
-                serverFailure.TranslatedText, serverFailure.TranslatedText, serverFailure.TranslatedText.Length), failedEpoch);
-        failedWorkbench = TranslateSectionReducer.ApplyCompletion(failedWorkbench, serverFailure, failedEpoch);
-        Equal("生成失败", failedWorkbench.BadgeText);
-        Equal("生成失败 · 内容不完整", failedWorkbench.StatusText);
-        var failedWorkbenchView = new TranslateSection();
-        failedWorkbenchView.ApplyState(failedWorkbench);
-        True(ReferenceEquals(failedWorkbenchView.EngineBadge.Foreground, failedWorkbenchView.TryFindResource("DangerBrush")) &&
-             ReferenceEquals(failedWorkbenchView.StatusBlock.Foreground, failedWorkbenchView.TryFindResource("DangerBrush")),
-            "workbench request failures must use danger tone");
 
         var failedState = new QuickSearchState();
         failedState.StartNewSearch("server failure");

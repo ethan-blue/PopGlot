@@ -350,6 +350,9 @@ public partial class App : Application
         Dictionary<string, object?>? warmupSample = null;
         var hotkeysRegistered = false;
         double? startupToTrayMs = null;
+        var startupStageEndsMs = new Dictionary<string, double>();
+        void MarkStartupStage(string stage) =>
+            startupStageEndsMs.Add(stage, Math.Round(Stopwatch.GetElapsedTime(runOriginTicks).TotalMilliseconds, 2));
         var webView2DisabledByEnv = CompactWebUiHost.IsDisabledByEnvironment();
         var previousSenderOverride = FreeTranslateService.HttpSenderOverride;
         var previousLiveSettingsLoader = OutboundPolicy.LiveSettingsLoader;
@@ -371,16 +374,23 @@ public partial class App : Application
                 _shellSettings = _shellSettings with { CloseMainWindowToTray = true };
                 ShellSettingsStore.Save(_shellSettings);
             }
+            MarkStartupStage("shellSettings");
             ThemeService.Apply(_shellSettings.Theme);
+            MarkStartupStage("theme");
             CoreBridge.Initialize();
+            MarkStartupStage("coreInitialization");
             SyncNetworkProxyToCore(_shellSettings);
+            MarkStartupStage("proxySync");
             OutboundPolicy.LiveSettingsLoader = CoreBridge.GetSettings;
             TtsService.CleanupStaleTempFiles();
+            MarkStartupStage("ttsCleanup");
             _hotkeyOwner = CreateHotkeyOwnerWindow();
             _hotkeys = new HotkeyService(_hotkeyOwner);
             _hotkeys.Pressed += (_, action) => HandleHotkey(action);
             hotkeysRegistered = _hotkeys.TryRegisterSafeDefaults(_shellSettings, out _shellSettings, out _, out _);
+            MarkStartupStage("hotkeys");
             CreateTrayIcon();
+            MarkStartupStage("trayIcon");
             startupToTrayMs = Math.Round(Stopwatch.GetElapsedTime(runOriginTicks).TotalMilliseconds, 2);
 
             try
@@ -482,6 +492,7 @@ public partial class App : Application
                 webView2DisabledByEnv,
                 fallbackReason = reportedFallbackReason,
                 startupToTrayMs,
+                startupStageEndsMs,
                 delaySeconds = args.DelaySeconds,
                 sampleCount = samples.Count,
                 requestedSamples = args.Samples,
@@ -1299,7 +1310,6 @@ public partial class App : Application
             OutboundPolicy.LiveSettingsLoader = CoreBridge.GetSettings;
             TtsService.CleanupStaleTempFiles();
             DiagnosticsLog.CleanupIfStale(StoragePaths.Logs, force: true);
-            AnnounceStartupNotice();
 
             // C07 self-heal: when auto-start is enabled, repair a stale Run
             // path or a missing entry. An OS-level (Task Manager) disable is
@@ -1329,9 +1339,11 @@ public partial class App : Application
             _hotkeys.RegistrationRestored += (_, _) => OnHotkeyRestored();
 
             CreateTrayIcon();
-            // A02: the failure marker is consumed only after the tray exists,
-            // so the balloon can actually be shown before the marker is gone.
+            // A02: startup notices & failure markers are consumed only after the
+            // tray exists, so the balloon can actually be shown before the marker
+            // or one-shot notice is gone.
             AnnounceBackgroundStartupFailureIfAny();
+            AnnounceStartupNotice();
             StartShowWindowListener();
             if (!measurementIsolation && !SuppressStartupForTests)
                 _ = CompactWebUiHost.WarmupEnvironmentAsync();
@@ -1373,7 +1385,7 @@ public partial class App : Application
                 OpenOnboarding(owner: null, startupConflict: !shellOutcome.Applied ? shellOutcome.ConflictDetail : null);
             }
 
-            if (!shellOutcome.Applied && !backgroundStart && _webWorkbench is not { IsVisible: true } &&
+            if (!measurementIsolation && !SuppressStartupForTests && !backgroundStart && _webWorkbench is not { IsVisible: true } &&
                 !e.Args.Contains("--settings", StringComparer.OrdinalIgnoreCase))
             {
                 ShowWebWorkbench();
@@ -3070,15 +3082,27 @@ public partial class App : Application
         _activeOverlay = null;
     }
 
-    /// <summary>Surfaces the core's one-shot startup notice as a tray balloon.</summary>
+    /// <summary>Surfaces one-shot startup notices as tray balloons.</summary>
     private void AnnounceStartupNotice()
     {
         var notice = CoreBridge.TakeStartupNotice();
-        if (string.IsNullOrWhiteSpace(notice))
+        if (!string.IsNullOrWhiteSpace(notice))
         {
-            return;
+            Notify("配置已重置", notice, Forms.ToolTipIcon.Warning);
         }
-        Notify("配置已重置", notice, Forms.ToolTipIcon.Warning);
+
+        try
+        {
+            _ = ProfileManager.Load();
+            var legacyNotice = ProfileManager.TakeLegacyCredentialNotice();
+            if (!string.IsNullOrWhiteSpace(legacyNotice))
+            {
+                Notify("旧 API 密钥需要重新绑定", legacyNotice, Forms.ToolTipIcon.Warning);
+            }
+        }
+        catch
+        {
+        }
     }
 
     /// <summary>Where the popup should appear, in physical pixels.</summary>

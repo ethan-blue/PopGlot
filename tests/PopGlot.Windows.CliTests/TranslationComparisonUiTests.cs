@@ -6,7 +6,6 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
-using PopGlot.Windows.Sections;
 using PopGlot.Windows.Services;
 
 namespace PopGlot.Windows.CliTests;
@@ -63,9 +62,17 @@ internal static class TranslationComparisonUiTests
 
     private static void EnsureApp()
     {
+        if (SynchronizationContext.Current is not DispatcherSynchronizationContext)
+        {
+            SynchronizationContext.SetSynchronizationContext(
+                new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
+        }
         if (Application.Current is null)
         {
-            ServicesAndProxyUiTests.Run(Path.Combine(Path.GetTempPath(), "popglot-cmp-bootstrap"));
+            App.SuppressStartupForTests = true;
+            var app = new App { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            app.InitializeComponent();
+            ThemeService.Apply(ThemePreference.Dark);
         }
     }
 
@@ -308,168 +315,33 @@ internal static class TranslationComparisonUiTests
                 shell = threeEngineShell;
             }
 
-            // Settings v2 ServicesSection two-zone Comparison Inspector (Selected + Available + AutoExpand toggle)
-            var originalShell = ShellSettingsStore.Load();
-            ShellSettingsStore.Save(shell);
-            var services = new ServicesSection();
-            var host = new Window
-            {
-                Content = services,
-                Width = 960,
-                Height = 680,
-                Left = -12000,
-                Top = -12000,
-                ShowInTaskbar = false,
-                ShowActivated = false,
-            };
-            try
-            {
-                host.Show();
-                Pump();
-                services.ShowComparisonInspector();
-                Pump();
-
-                var toggle = (ToggleButton)services.FindName("ComparisonEnabledToggle")!;
-                var selectedList = (ItemsControl)services.FindName("ComparisonSelectedList")!;
-                var engineList = (ItemsControl)services.FindName("ComparisonEngineList")!;
-                var countBadge = (TextBlock)services.FindName("ComparisonCountBadgeText")!;
-                Assert(toggle.IsChecked == true, "comparison toggle must reflect enabled 3-engine state");
-                Assert(selectedList.Items.Count == 3, $"selected list must render 3 engines, got {selectedList.Items.Count}");
-                Assert(engineList.Items.Count >= 2, "available candidate list must render remaining engines");
-                Assert(countBadge.Text.Contains($"3/{ComparisonSettings.MaxEngines}", StringComparison.Ordinal),
-                    $"count badge must say 3/{ComparisonSettings.MaxEngines}, got {countBadge.Text}");
-
-                var autoExpandToggle = FindVisualChildren<ToggleButton>(selectedList)
-                    .FirstOrDefault(t => AutomationProperties.GetName(t).Contains("OpenAI", StringComparison.Ordinal));
-                Assert(autoExpandToggle is not null, "each selected comparison row must render ComparisonAutoExpandToggle");
-                var beforeChecked = autoExpandToggle!.IsChecked == true;
-                autoExpandToggle.IsChecked = !beforeChecked;
-                autoExpandToggle.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
-                Pump();
-                var persisted = ComparisonSettings.NormalizeOrEmpty(ShellSettingsStore.Load().TranslationComparison);
-                Assert(persisted.Engines is { Count: 3 } && persisted.Engines[0].AutoExpand == !beforeChecked,
-                    "toggling ComparisonAutoExpandToggle must persist AutoExpand state");
-            }
-            finally
-            {
-                host.Close();
-                ShellSettingsStore.Save(originalShell);
-            }
-
-            // Workbench TranslateSection.LoadComparisonResults dual-column handoff
-            var workbench = new TranslateSection();
-            workbench.Initialize(coordinator, vocab);
-            var wbHost = new Window
-            {
-                Content = workbench,
-                Width = 1120,
-                Height = 760,
-                Left = -12000,
-                Top = -12000,
-                ShowInTaskbar = false,
-                ShowActivated = false,
-            };
-            try
-            {
-                wbHost.Show();
-                Pump();
-                workbench.LoadComparisonResults(
-                    "Switch test",
-                    "zh-CN",
-                    LanguageCatalog.Auto,
-                    [
-                        new ComparisonSlotTransferItem(ComparisonEngineRef.ForProfile(p1.Id), "OpenAI", "gpt-4o-mini", "译-gpt-4o-mini", ComparisonSlotStage.Completed, 320),
-                        new ComparisonSlotTransferItem(ComparisonEngineRef.ForProfile(p2.Id), "DeepSeek", "deepseek-chat", "译-deepseek-chat", ComparisonSlotStage.Completed, 410),
-                        new ComparisonSlotTransferItem(ComparisonEngineRef.ForFreeProvider(FreeEngineProvider.Bing), "Bing（实验性）", "cn.bing.com", "Bing-译文", ComparisonSlotStage.Completed, 180),
-                    ]);
-                Pump();
-                wbHost.UpdateLayout();
-
-                var wbScroll = (ScrollViewer)workbench.FindName("ComparisonResultScroll")!;
-                var wbCards = (ItemsControl)workbench.FindName("ComparisonCardsControl")!;
-                var wbStatus = (TextBlock)workbench.FindName("TranslateStatus")!;
-                var wbBanner = (Border)workbench.FindName("ComparisonSourceBanner")!;
-                var wbSourceCell = (Border)workbench.FindName("SourceEditorCell")!;
-                var wbTargetCell = (Border)workbench.FindName("TargetEditorCell")!;
-                var wbToggleBtn = (Button)workbench.FindName("ComparisonSourceToggleButton")!;
-                Assert(wbScroll.Visibility == Visibility.Visible, "LoadComparisonResults must reveal ComparisonResultScroll");
-                Assert(wbCards.Items.Count == 3, $"LoadComparisonResults must populate 3 cards, got {wbCards.Items.Count}");
-                Assert(workbench.ComparisonColumns == 3, $"wide 3-lane full-width workbench must use 3 comparison columns, got {workbench.ComparisonColumns}");
-                Assert(wbBanner.Visibility == Visibility.Visible, "workbench comparison must show collapsed top source banner");
-                Assert(wbSourceCell.Visibility == Visibility.Collapsed, "workbench comparison must collapse SourceEditorCell by default");
-                Assert(wbTargetCell.ActualWidth > wbHost.Width * 0.85,
-                    $"TargetEditorCell must span full workbench width in comparison mode, got {wbTargetCell.ActualWidth}/{wbHost.Width}");
-                Assert(wbStatus.Text.Contains("3/3", StringComparison.Ordinal), $"workbench status must summarize 3/3 completed, got {wbStatus.Text}");
-
-                wbToggleBtn.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
-                Pump();
-                wbHost.UpdateLayout();
-                Assert(wbSourceCell.Visibility == Visibility.Visible, "toggling ComparisonSourceToggleButton must expand top source editor");
-                wbToggleBtn.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
-                Pump();
-                wbHost.UpdateLayout();
-                Assert(wbSourceCell.Visibility == Visibility.Collapsed, "untoggling ComparisonSourceToggleButton must collapse source editor again");
-
-                // Card adopt & conditional summary gating (AI vs free)
-                var wbCard0 = (Border)wbCards.Items[0]!;
-                var wbCard1 = (Border)wbCards.Items[1]!;
-                var wbCard2 = (Border)wbCards.Items[2]!;
-                var card0Adopted = FindVisualChildren<Button>(wbCard0)
-                    .FirstOrDefault(b => Equals(b.Content, "已采纳") && b.Visibility == Visibility.Visible);
-                var card1Adopt = FindVisualChildren<Button>(wbCard1)
-                    .FirstOrDefault(b => Equals(b.Content, "采纳") && b.Visibility == Visibility.Visible);
-                var card0Summary = FindVisualChildren<Button>(wbCard0)
-                    .FirstOrDefault(b => Equals(b.Content, "要点") && b.Visibility == Visibility.Visible);
-                var card2Summary = FindVisualChildren<Button>(wbCard2)
-                    .FirstOrDefault(b => Equals(b.Content, "要点") && b.Visibility == Visibility.Visible);
-                Assert(card0Adopted is not null && card1Adopt is not null, "workbench completed cards must expose 采纳 / 已采纳 controls");
-                Assert(card0Summary is not null, "AI workbench card must show inline 要点 button");
-                Assert(card2Summary is null, "Free Bing workbench card must hide inline 要点 button");
-
-                card1Adopt!.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
-                Pump();
-                Assert(FindVisualChildren<Button>(wbCard1).Any(b => Equals(b.Content, "已采纳")),
-                    "clicking card1 采纳 must mark card1 as 已采纳");
-
-                // Narrow stacked width adapts down to 1 column cleanly
-                wbHost.Width = 520;
-                workbench.SetStacked(true);
-                Pump();
-                wbHost.UpdateLayout();
-                Assert(workbench.ComparisonColumns == 1, $"narrow stacked workbench must drop to 1 column, got {workbench.ComparisonColumns}");
-
-                // Sentence alignment strict 1:1 safety check
-                Assert(TranslateSection.TryBuildSafeSentencePairs(
-                    "First sentence. Second sentence.",
-                    "第一句。第二句。",
-                    out var safePairs,
-                    out _,
-                    out _) && safePairs.Count == 2,
-                    "1:1 matching sentence counts must enable safe alignment");
-                Assert(!TranslateSection.TryBuildSafeSentencePairs(
-                    "First sentence. Second sentence.",
-                    "合并为一句译文。",
-                    out _,
-                    out var sCnt,
-                    out var dCnt) && sCnt == 2 && dCnt == 1,
-                    "mismatched sentence counts must refuse fake sentence alignment");
-                Assert(!TranslateSection.TryBuildSafeSentencePairs(
-                    "First sentence. Second sentence.\n\nThird sentence.",
-                    "第一段仅一句。\n\n第二段第一句。第二段第二句。",
-                    out _, out _, out _),
-                    "matching total counts cannot pair sentences across different paragraph boundaries");
-                Assert(!TranslateSection.TryBuildSafeSentencePairs(
-                    "```cs\nvar x = 1;\n```\nSecond sentence.",
-                    "```\nvar x = 1;\n```\n第二句。",
-                    out _,
-                    out _,
-                    out _),
-                    "code blocks must disable sentence alignment");
-            }
-            finally
-            {
-                wbHost.Close();
-            }
+            // Sentence alignment strict 1:1 safety check (used by WebWorkbenchWindow)
+            Assert(SentenceAlignment.TryBuildSafeSentencePairs(
+                "First sentence. Second sentence.",
+                "第一句。第二句。",
+                out var safePairs,
+                out _,
+                out _) && safePairs.Count == 2,
+                "1:1 matching sentence counts must enable safe alignment");
+            Assert(!SentenceAlignment.TryBuildSafeSentencePairs(
+                "First sentence. Second sentence.",
+                "合并为一句译文。",
+                out _,
+                out var sCnt,
+                out var dCnt) && sCnt == 2 && dCnt == 1,
+                "mismatched sentence counts must refuse fake sentence alignment");
+            Assert(!SentenceAlignment.TryBuildSafeSentencePairs(
+                "First sentence. Second sentence.\n\nThird sentence.",
+                "第一段仅一句。\n\n第二段第一句。第二段第二句。",
+                out _, out _, out _),
+                "matching total counts cannot pair sentences across different paragraph boundaries");
+            Assert(!SentenceAlignment.TryBuildSafeSentencePairs(
+                "```cs\nvar x = 1;\n```\nSecond sentence.",
+                "```\nvar x = 1;\n```\n第二句。",
+                out _,
+                out _,
+                out _),
+                "code blocks must disable sentence alignment");
         }
         finally
         {

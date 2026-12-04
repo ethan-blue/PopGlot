@@ -19,7 +19,7 @@ pub const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_REQUEST_BYTES: usize = 12 * 1024 * 1024;
 pub const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 pub const STREAM_PROMPT_VERSION: &str = "popglot-translation-stream-v1";
-const MAX_MODEL_OUTPUT_TOKENS: u32 = 25_600;
+pub(crate) const MAX_MODEL_OUTPUT_TOKENS: u32 = 25_600;
 const MAX_VISION_OUTPUT_TOKENS: u32 = 8_192;
 const MIN_STREAM_DELIMITER_CHARS: usize = 16;
 const MAX_STREAM_DELIMITER_CHARS: usize = 64;
@@ -221,7 +221,7 @@ impl TranslationRequest {
         match self.task {
             TextTask::Translate => String::new(),
             TextTask::Summarize => format!(
-                "Summarize the supplied text concisely in natural, native {target}. Keep the main claims, decisions and warnings; do not invent facts. You may omit source details; numbers, identifiers, commands, paths and URLs you mention must stay byte-for-byte exact. Return readable Markdown: 3-6 short bullets for multi-point text, otherwise one compact paragraph. An optional **bold lead phrase** may help scanning; never manufacture importance. Preserve inline code, fenced code, links, and tables only when essential. No title, preamble or outer Markdown fence."
+                "Summarize the supplied text concisely in natural, native {target}. Keep the main claims, decisions and warnings; do not invent facts. You may omit source details; numbers, identifiers, commands, paths and URLs you mention must stay byte-for-byte exact. Return readable Markdown: 3-6 short bullets for multi-point text, otherwise one compact paragraph (or one concise takeaway sentence when the input is only a brief phrase). An optional **bold lead phrase** may help scanning; never manufacture importance. Preserve inline code, fenced code, links, and tables only when essential. No title, preamble or outer Markdown fence."
             ),
             TextTask::Explain => format!(
                 "Explain the supplied text clearly in {target} for a busy reader. Start with its plain-language meaning, then only essential context or terminology; do not invent context. You may omit source details; numbers, identifiers, commands, paths, URLs and error messages you mention must stay byte-for-byte exact. Return readable Markdown; use **bold** sparingly. No preamble or outer Markdown fence."
@@ -432,10 +432,13 @@ pub(crate) fn output_token_limit(request: &TranslationRequest, settings: &Provid
             _ => ceiling,
         },
     };
-    let thinking = popglot_domain::reasoning_token_reserve(settings.reasoning_level);
+    let model = match &request.input {
+        TranslationInput::Text { .. } => &settings.text_model,
+        TranslationInput::Vision { .. } => &settings.vision_model,
+    };
+    let thinking = crate::generation_policy::adaptive_thinking_headroom(settings, model);
     visible_budget
         .saturating_add(thinking)
-        .max(thinking.saturating_mul(3))
         .min(popglot_domain::MAX_OUTPUT_TOKENS)
 }
 
@@ -516,6 +519,24 @@ pub struct ProviderDiagnostics {
     pub attempts: u8,
     pub status_code: u16,
     pub elapsed_ms: u64,
+    #[serde(default)]
+    pub response_headers_ms: u64,
+    #[serde(default)]
+    pub first_wire_event_ms: Option<u64>,
+    #[serde(default)]
+    pub first_delta_ms: Option<u64>,
+    #[serde(default)]
+    pub retry_delay_ms: u64,
+    #[serde(default)]
+    pub model_id: String,
+    #[serde(default)]
+    pub finish_reason: Option<String>,
+    #[serde(default)]
+    pub effective_reasoning: Option<String>,
+    #[serde(default)]
+    pub upstream_confirmed: bool,
+    #[serde(default)]
+    pub has_response_body: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -943,7 +964,7 @@ impl ProviderClient {
             started,
         );
 
-        tokio::select! {
+        let mut response = tokio::select! {
             () = cancellation.cancelled() => Err(cancelled_error()),
             result = tokio::time::timeout(self.limits.total_timeout, operation) => {
                 result.unwrap_or_else(|_| Err(ProviderError::new(
@@ -951,7 +972,19 @@ impl ProviderClient {
                     format!("Provider 请求超过 {} 秒总超时。", self.limits.total_timeout.as_secs()),
                 )))
             }
-        }
+        }?;
+        let model_id = match &request.input {
+            TranslationInput::Text { .. } => settings.text_model.trim().to_owned(),
+            TranslationInput::Vision { .. } => settings.vision_model.trim().to_owned(),
+        };
+        response.diagnostics.effective_reasoning =
+            Some(crate::generation_policy::describe_sent_reasoning(
+                settings,
+                &model_id,
+                Some((prepared.provider_type, &prepared.body)),
+            ));
+        response.diagnostics.model_id = model_id;
+        Ok(response)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -969,6 +1002,7 @@ impl ProviderClient {
         started: Instant,
     ) -> Result<TranslationResponse, ProviderError> {
         let mut attempt = 0_u8;
+        let mut retry_delay_ms = 0_u64;
         loop {
             attempt = attempt.saturating_add(1);
             tracing::info!(
@@ -987,18 +1021,25 @@ impl ProviderClient {
                 .body(body.clone());
             let builder = apply_auth_header(builder, prepared.provider_type, api_key);
 
-            let response = tokio::select! {
-                () = cancellation.cancelled() => return Err(cancelled_error()),
-                response = builder.send() => response,
-            };
-            match response {
+            match send_request_bounded(builder, self.limits.total_timeout, cancellation, false)
+                .await
+            {
                 Ok(response) => {
+                    let response_headers_ms = elapsed_millis(started);
                     let status = response.status();
                     if status.is_success() {
-                        let bytes =
-                            read_bounded(response, self.limits.max_response_bytes, cancellation)
-                                .await?;
+                        let bytes = read_bounded(
+                            response,
+                            self.limits.max_response_bytes,
+                            self.limits.total_timeout,
+                            cancellation,
+                        )
+                        .await?;
+                        let first_wire_event_ms = Some(elapsed_millis(started));
+                        let finish_reason =
+                            extract_non_stream_finish_reason(prepared.provider_type, &bytes);
                         let result = provider.parse(&bytes)?;
+                        let has_response_body = !result.translated_text.trim().is_empty();
                         return Ok(TranslationResponse {
                             result,
                             diagnostics: ProviderDiagnostics {
@@ -1008,43 +1049,40 @@ impl ProviderClient {
                                 attempts: attempt,
                                 status_code: status.as_u16(),
                                 elapsed_ms: elapsed_millis(started),
+                                response_headers_ms,
+                                first_wire_event_ms,
+                                first_delta_ms: None,
+                                retry_delay_ms,
+                                model_id: String::new(),
+                                finish_reason,
+                                effective_reasoning: None,
+                                upstream_confirmed: true,
+                                has_response_body,
                             },
                         });
                     }
 
                     let retry_after = retry_after(&response);
                     let status_code = status.as_u16();
-                    let error_bytes = read_bounded(response, 64 * 1024, cancellation).await?;
+                    let error_bytes =
+                        read_bounded(response, 64 * 1024, self.limits.total_timeout, cancellation)
+                            .await?;
                     let error = classify_http_error(status_code, &error_bytes);
                     if attempt <= self.limits.max_retries && error.retryable {
-                        self.wait_before_retry(retry_after, cancellation).await?;
+                        retry_delay_ms = retry_delay_ms.saturating_add(
+                            self.wait_before_retry(retry_after, cancellation).await?,
+                        );
                         continue;
                     }
                     return Err(error);
                 }
                 Err(error) => {
-                    if is_certificate_failure(&error) {
-                        return Err(certificate_configuration_error());
-                    }
-                    let retryable = error.is_connect() || error.is_timeout();
-                    if attempt <= self.limits.max_retries && retryable {
-                        self.wait_before_retry(None, cancellation).await?;
+                    if attempt <= self.limits.max_retries && error.retryable {
+                        retry_delay_ms = retry_delay_ms
+                            .saturating_add(self.wait_before_retry(None, cancellation).await?);
                         continue;
                     }
-                    return Err(ProviderError {
-                        kind: if error.is_timeout() {
-                            ProviderErrorKind::Timeout
-                        } else {
-                            ProviderErrorKind::Transport
-                        },
-                        message: if error.is_timeout() {
-                            "Provider 请求超时。".to_owned()
-                        } else {
-                            "无法连接模型提供商，请检查网络与 Base URL。".to_owned()
-                        },
-                        status_code: None,
-                        retryable,
-                    });
+                    return Err(error);
                 }
             }
         }
@@ -1108,6 +1146,7 @@ impl ProviderClient {
         let started = Instant::now();
         let operation = async {
             let mut attempt = 0_u8;
+            let mut retry_delay_ms = 0_u64;
             loop {
                 attempt = attempt.saturating_add(1);
                 let mut emitted = false;
@@ -1122,15 +1161,32 @@ impl ProviderClient {
                         body.clone(),
                         cancellation,
                         &prompt,
+                        started,
                         &mut on_delta,
                         &mut emitted,
                     )
                     .await
                 {
                     Ok(mut response) => {
+                        let model_id = match &request.input {
+                            TranslationInput::Text { .. } => settings.text_model.trim().to_owned(),
+                            TranslationInput::Vision { .. } => {
+                                settings.vision_model.trim().to_owned()
+                            }
+                        };
                         request_id.clone_into(&mut response.diagnostics.request_id);
                         response.diagnostics.attempts = attempt;
+                        response.diagnostics.retry_delay_ms = retry_delay_ms;
                         response.diagnostics.elapsed_ms = elapsed_millis(started);
+                        response.diagnostics.effective_reasoning =
+                            Some(crate::generation_policy::describe_sent_reasoning(
+                                settings,
+                                &model_id,
+                                Some((prepared.provider_type, &prepared.body)),
+                            ));
+                        response.diagnostics.model_id = model_id;
+                        response.diagnostics.has_response_body =
+                            !response.result.translated_text.trim().is_empty();
                         return Ok(response);
                     }
                     Err(failure)
@@ -1138,8 +1194,10 @@ impl ProviderClient {
                             && failure.error.retryable
                             && attempt <= self.limits.max_retries =>
                     {
-                        self.wait_before_retry(failure.retry_after, cancellation)
+                        let waited = self
+                            .wait_before_retry(failure.retry_after, cancellation)
                             .await?;
+                        retry_delay_ms = retry_delay_ms.saturating_add(waited);
                     }
                     Err(failure) => return Err(failure.error),
                 }
@@ -1163,6 +1221,7 @@ impl ProviderClient {
         body: Vec<u8>,
         cancellation: &CancellationToken,
         prompt: &StreamPrompt,
+        started: Instant,
         on_delta: &mut F,
         emitted: &mut bool,
     ) -> Result<TranslationResponse, StreamAttemptFailure>
@@ -1175,39 +1234,79 @@ impl ProviderClient {
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .body(body);
         let builder = apply_auth_header(builder, prepared.provider_type, api_key);
-        let response = tokio::select! { () = cancellation.cancelled() => return Err(cancelled_error().into()), response = builder.send() => response };
-        let response = response.map_err(|error| stream_send_error(&error))?;
+        let headers_timeout = self
+            .limits
+            .stream_idle_timeout
+            .min(self.limits.stream_total_timeout);
+        let response = send_request_bounded(builder, headers_timeout, cancellation, true)
+            .await
+            .map_err(StreamAttemptFailure::from)?;
+        let response_headers_ms = elapsed_millis(started);
         let status = response.status();
         if !status.is_success() {
             let delay = retry_after(&response);
-            let error_bytes = read_bounded(response, 64 * 1024, cancellation).await?;
+            let error_bytes = read_bounded(
+                response,
+                64 * 1024,
+                self.limits.stream_idle_timeout,
+                cancellation,
+            )
+            .await
+            .map_err(|mut err| {
+                if *emitted {
+                    err.retryable = false;
+                }
+                StreamAttemptFailure::from(err)
+            })?;
             return Err(StreamAttemptFailure {
                 error: classify_http_error(status.as_u16(), &error_bytes),
                 retry_after: delay,
             });
         }
+        let mut first_wire_event_ms = None;
+        let mut first_delta_ms = None;
         if !is_sse_content_type(&response) {
-            let bytes =
-                read_bounded(response, self.limits.max_response_bytes, cancellation).await?;
+            let bytes = read_bounded(
+                response,
+                self.limits.max_response_bytes,
+                self.limits.stream_idle_timeout,
+                cancellation,
+            )
+            .await?;
+            first_wire_event_ms = Some(elapsed_millis(started));
             let mut result = provider.parse_stream_fallback(&bytes, &prompt.delimiter)?;
+            let finish_reason = extract_non_stream_finish_reason(prepared.provider_type, &bytes);
             result
                 .warnings
                 .push("Provider 未返回 SSE，已回退为非流式响应。".to_owned());
             if !result.translated_text.is_empty() {
                 on_delta(&result.translated_text);
                 *emitted = true;
+                first_delta_ms = Some(elapsed_millis(started));
             }
             if cancellation.is_cancelled() {
                 return Err(cancelled_error().into());
             }
+            let has_response_body = !result.translated_text.trim().is_empty();
+            let upstream_confirmed = !result.is_partial;
             return Ok(TranslationResponse {
                 result,
-                diagnostics: stream_diagnostics(prepared, status.as_u16()),
+                diagnostics: stream_diagnostics(
+                    prepared,
+                    status.as_u16(),
+                    response_headers_ms,
+                    first_wire_event_ms,
+                    first_delta_ms,
+                    finish_reason,
+                    upstream_confirmed,
+                    has_response_body,
+                ),
             });
         }
         let mut decoder = SseDecoder::default();
         let mut assembler = TextFirstAssembler::new(prompt.delimiter.clone());
         let mut completion = StreamCompletion::default();
+        let mut saw_upstream_text = false;
         let mut total_bytes = 0_usize;
         let mut stream = response.bytes_stream();
         loop {
@@ -1226,9 +1325,13 @@ impl ProviderClient {
             };
             let Some(chunk) = next else { break };
             let chunk = chunk.map_err(|_| {
-                ProviderError::new(ProviderErrorKind::Transport, "流式 Provider 响应中断。")
-                    .retryable()
+                let err =
+                    ProviderError::new(ProviderErrorKind::Transport, "流式 Provider 响应中断。");
+                if *emitted { err } else { err.retryable() }
             })?;
+            if first_wire_event_ms.is_none() {
+                first_wire_event_ms = Some(elapsed_millis(started));
+            }
             total_bytes = total_bytes.saturating_add(chunk.len());
             if total_bytes > self.limits.max_response_bytes {
                 return Err(ProviderError::new(
@@ -1241,13 +1344,20 @@ impl ProviderClient {
                 .push(&chunk)
                 .map_err(|error| invalid_response(format!("SSE 解码失败：{error}")))?
             {
+                let mut emit = |visible: &str| {
+                    on_delta(visible);
+                    *emitted = true;
+                    if first_delta_ms.is_none() {
+                        first_delta_ms = Some(elapsed_millis(started));
+                    }
+                };
                 process_provider_stream_event(
                     provider,
                     &event.event,
                     &event.data,
                     &mut assembler,
-                    on_delta,
-                    emitted,
+                    &mut emit,
+                    &mut saw_upstream_text,
                     &mut completion,
                 )?;
                 if completion.completed || cancellation.is_cancelled() {
@@ -1266,13 +1376,20 @@ impl ProviderClient {
                 .finish()
                 .map_err(|error| invalid_response(format!("SSE 解码失败：{error}")))?
             {
+                let mut emit = |visible: &str| {
+                    on_delta(visible);
+                    *emitted = true;
+                    if first_delta_ms.is_none() {
+                        first_delta_ms = Some(elapsed_millis(started));
+                    }
+                };
                 process_provider_stream_event(
                     provider,
                     &event.event,
                     &event.data,
                     &mut assembler,
-                    on_delta,
-                    emitted,
+                    &mut emit,
+                    &mut saw_upstream_text,
                     &mut completion,
                 )?;
                 if completion.completed {
@@ -1284,9 +1401,17 @@ impl ProviderClient {
         if !tail.is_empty() {
             on_delta(&tail);
             *emitted = true;
+            if first_delta_ms.is_none() {
+                first_delta_ms = Some(elapsed_millis(started));
+            }
         }
         let assembly = assembler.finish();
         let incomplete = !completion.completed || completion.truncated.is_some();
+        let finish_reason = completion
+            .finish_reason
+            .clone()
+            .or_else(|| (!completion.completed).then_some("eof_without_completion".to_owned()));
+        let upstream_confirmed = completion.completed && completion.truncated.is_none();
         let mut result = stream_result(assembly, incomplete);
         match (completion.truncated, incomplete) {
             (Some(reason), _) => result.warnings.push(reason.to_owned()),
@@ -1295,9 +1420,19 @@ impl ProviderClient {
                 .push("SSE 流在协议完成事件前正常结束；译文可能不完整。".to_owned()),
             (None, false) => {}
         }
+        let has_response_body = !result.translated_text.trim().is_empty();
         Ok(TranslationResponse {
             result,
-            diagnostics: stream_diagnostics(prepared, status.as_u16()),
+            diagnostics: stream_diagnostics(
+                prepared,
+                status.as_u16(),
+                response_headers_ms,
+                first_wire_event_ms,
+                first_delta_ms,
+                finish_reason,
+                upstream_confirmed,
+                has_response_body,
+            ),
         })
     }
 
@@ -1305,13 +1440,14 @@ impl ProviderClient {
         &self,
         retry_after: Option<Duration>,
         cancellation: &CancellationToken,
-    ) -> Result<(), ProviderError> {
+    ) -> Result<u64, ProviderError> {
         let delay = retry_after
             .unwrap_or(self.limits.retry_delay)
             .min(Duration::from_secs(2));
+        let started = Instant::now();
         tokio::select! {
             () = cancellation.cancelled() => Err(cancelled_error()),
-            () = tokio::time::sleep(delay) => Ok(()),
+            () = tokio::time::sleep(delay) => Ok(elapsed_millis(started)),
         }
     }
 }
@@ -1620,7 +1756,8 @@ fn parse_openai_chat_stream_event(
         .unwrap_or_default();
     let finish_reason = value
         .pointer("/choices/0/finish_reason")
-        .and_then(Value::as_str);
+        .and_then(Value::as_str)
+        .filter(|reason| !reason.is_empty());
     let truncation = openai_chat_truncation_reason(&value);
     if let Some(reason) = truncation {
         return Ok(Some(ProviderStreamEvent::Truncated {
@@ -1629,11 +1766,21 @@ fn parse_openai_chat_stream_event(
         }));
     }
     let finished = finish_reason.is_some();
-    if !delta.is_empty() {
+    let effective_delta = if !delta.is_empty() {
+        delta
+    } else if finished {
+        value
+            .pointer("/choices/0/message/content")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+    } else {
+        ""
+    };
+    if !effective_delta.is_empty() {
         return Ok(Some(if finished {
-            ProviderStreamEvent::TextDeltaCompleted(delta.to_owned())
+            ProviderStreamEvent::TextDeltaCompleted(effective_delta.to_owned())
         } else {
-            ProviderStreamEvent::TextDelta(delta.to_owned())
+            ProviderStreamEvent::TextDelta(effective_delta.to_owned())
         }));
     }
     if finished {
@@ -1668,9 +1815,7 @@ fn parse_openai_responses_stream_event(
         let reason = response
             .pointer("/incomplete_details/reason")
             .and_then(Value::as_str);
-        let delta = openai_responses_output_text(response)
-            .unwrap_or_default()
-            .to_owned();
+        let delta = openai_responses_output_text(response).unwrap_or_default();
         return Ok(Some(ProviderStreamEvent::Truncated {
             delta,
             reason: openai_responses_truncation_reason(reason),
@@ -1721,12 +1866,16 @@ fn parse_anthropic_stream_event(
     }
     if event_type == "message_delta"
         && let Some(stop_reason) = value.pointer("/delta/stop_reason").and_then(Value::as_str)
-        && let Some(reason) = anthropic_truncation_reason(stop_reason)
     {
-        return Ok(Some(ProviderStreamEvent::Truncated {
-            delta: String::new(),
-            reason,
-        }));
+        if let Some(reason) = anthropic_truncation_reason(stop_reason) {
+            return Ok(Some(ProviderStreamEvent::Truncated {
+                delta: String::new(),
+                reason,
+            }));
+        }
+        if matches!(stop_reason, "end_turn" | "stop_sequence") {
+            return Ok(Some(ProviderStreamEvent::Completed));
+        }
     }
     if event_type == "message_stop" {
         return Ok(Some(ProviderStreamEvent::Completed));
@@ -2181,9 +2330,49 @@ fn build_headers(
     Ok(headers)
 }
 
+fn format_timeout_duration(duration: Duration) -> String {
+    if duration.as_secs() >= 1 {
+        format!("{} 秒", duration.as_secs())
+    } else {
+        format!("{} 毫秒", duration.as_millis())
+    }
+}
+
+async fn send_request_bounded(
+    builder: reqwest::RequestBuilder,
+    headers_timeout: Duration,
+    cancellation: &CancellationToken,
+    is_stream: bool,
+) -> Result<reqwest::Response, ProviderError> {
+    tokio::select! {
+        () = cancellation.cancelled() => Err(cancelled_error()),
+        res = tokio::time::timeout(headers_timeout, builder.send()) => match res {
+            Ok(Ok(response)) => Ok(response),
+            Ok(Err(error)) => Err(send_error_to_provider(&error, is_stream)),
+            Err(_) => Err(ProviderError {
+                kind: ProviderErrorKind::Timeout,
+                message: if is_stream {
+                    format!(
+                        "等待模型流式响应头超时（{}），请检查网络或代理。",
+                        format_timeout_duration(headers_timeout)
+                    )
+                } else {
+                    format!(
+                        "等待模型响应超时（{}），请检查网络或代理。",
+                        format_timeout_duration(headers_timeout)
+                    )
+                },
+                status_code: None,
+                retryable: true,
+            }),
+        },
+    }
+}
+
 async fn read_bounded(
     response: reqwest::Response,
     limit: usize,
+    idle_timeout: Duration,
     cancellation: &CancellationToken,
 ) -> Result<Vec<u8>, ProviderError> {
     if response
@@ -2200,11 +2389,29 @@ async fn read_bounded(
     loop {
         let next = tokio::select! {
             () = cancellation.cancelled() => return Err(cancelled_error()),
-            next = stream.next() => next,
+            next = tokio::time::timeout(idle_timeout, stream.next()) => match next {
+                Ok(polled) => polled,
+                Err(_) => {
+                    return Err(ProviderError {
+                        kind: ProviderErrorKind::Timeout,
+                        message: format!(
+                            "读取 Provider 响应超过 {} 秒无数据，已中断。",
+                            idle_timeout.as_secs()
+                        ),
+                        status_code: None,
+                        retryable: bytes.is_empty(),
+                    });
+                }
+            },
         };
         let Some(chunk) = next else { break };
         let chunk = chunk.map_err(|_| {
-            ProviderError::new(ProviderErrorKind::Transport, "读取 Provider 响应失败。")
+            let err = ProviderError::new(ProviderErrorKind::Transport, "读取 Provider 响应失败。");
+            if bytes.is_empty() {
+                err.retryable()
+            } else {
+                err
+            }
         })?;
         if bytes.len().saturating_add(chunk.len()) > limit {
             return Err(ProviderError::new(
@@ -2223,43 +2430,68 @@ fn process_provider_stream_event<F>(
     data: &str,
     assembler: &mut TextFirstAssembler,
     on_delta: &mut F,
-    emitted: &mut bool,
+    saw_upstream_text: &mut bool,
     completion: &mut StreamCompletion,
 ) -> Result<(), ProviderError>
 where
     F: FnMut(&str),
 {
+    if let Some(reason) = extract_stream_finish_reason(provider.provider_type(), event, data) {
+        completion.finish_reason = Some(reason);
+    }
     match provider.parse_stream_event(event, data)? {
         Some(ProviderStreamEvent::TextDelta(delta)) => {
+            if !delta.is_empty() {
+                *saw_upstream_text = true;
+            }
             let visible = assembler.push(&delta);
             if !visible.is_empty() {
                 on_delta(&visible);
-                *emitted = true;
             }
         }
         Some(ProviderStreamEvent::TextDeltaCompleted(delta)) => {
+            if !delta.is_empty() {
+                *saw_upstream_text = true;
+            }
             let visible = assembler.push(&delta);
             if !visible.is_empty() {
                 on_delta(&visible);
-                *emitted = true;
             }
             completion.completed = true;
         }
         Some(ProviderStreamEvent::Truncated { delta, reason }) => {
             // 协议层面“完成”但要继续读完最后一帧：截断帧携带的 delta 先入
             // 汇编器，再把会话标记为截断（completed=true 停止读取，避免后续
-            // [DONE] 覆盖截断事实）。
-            if !delta.is_empty() {
+            // [DONE] 覆盖截断事实）。Responses `response.incomplete` 附带完整累积
+            // output_text，若流中已接收过增量则不再重复灌入汇编器。
+            let is_cumulative_duplicate =
+                provider.provider_type() == ProviderType::OpenAiResponses && *saw_upstream_text;
+            if !delta.is_empty() && !is_cumulative_duplicate {
+                *saw_upstream_text = true;
                 let visible = assembler.push(&delta);
                 if !visible.is_empty() {
                     on_delta(&visible);
-                    *emitted = true;
                 }
             }
             completion.completed = true;
             completion.truncated = Some(reason);
         }
-        Some(ProviderStreamEvent::Completed) => completion.completed = true,
+        Some(ProviderStreamEvent::Completed) => {
+            if !*saw_upstream_text
+                && provider.provider_type() == ProviderType::OpenAiResponses
+                && let Ok(value) = serde_json::from_str::<Value>(data)
+                && let Some(fallback) =
+                    openai_responses_output_text(value.get("response").unwrap_or(&value))
+                && !fallback.is_empty()
+            {
+                *saw_upstream_text = true;
+                let visible = assembler.push(&fallback);
+                if !visible.is_empty() {
+                    on_delta(&visible);
+                }
+            }
+            completion.completed = true;
+        }
         Some(ProviderStreamEvent::ProviderError(error)) => return Err(error),
         Some(ProviderStreamEvent::Usage { .. }) | None => {}
     }
@@ -2273,6 +2505,96 @@ where
 struct StreamCompletion {
     completed: bool,
     truncated: Option<&'static str>,
+    finish_reason: Option<String>,
+}
+
+fn extract_non_stream_finish_reason(
+    provider_type: ProviderType,
+    response: &[u8],
+) -> Option<String> {
+    let value: Value = serde_json::from_slice(response).ok()?;
+    match provider_type {
+        ProviderType::OpenAiCompatible => value
+            .pointer("/choices/0/finish_reason")
+            .and_then(Value::as_str)
+            .filter(|reason| !reason.is_empty())
+            .map(str::to_owned),
+        ProviderType::OpenAiResponses => value
+            .pointer("/incomplete_details/reason")
+            .and_then(Value::as_str)
+            .filter(|reason| !reason.is_empty())
+            .map(|reason| format!("incomplete:{reason}"))
+            .or_else(|| {
+                value
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .filter(|status| !status.is_empty())
+                    .map(str::to_owned)
+            }),
+        ProviderType::AnthropicMessages => value
+            .get("stop_reason")
+            .and_then(Value::as_str)
+            .filter(|reason| !reason.is_empty())
+            .map(str::to_owned),
+        ProviderType::GeminiGenerateContent => value
+            .pointer("/candidates/0/finishReason")
+            .and_then(Value::as_str)
+            .filter(|reason| !reason.is_empty())
+            .map(str::to_owned),
+    }
+}
+
+fn extract_stream_finish_reason(
+    provider_type: ProviderType,
+    event: &str,
+    data: &str,
+) -> Option<String> {
+    if provider_type == ProviderType::OpenAiCompatible && data.trim() == "[DONE]" {
+        return Some("[DONE]".to_owned());
+    }
+    let value: Value = serde_json::from_str(data).ok()?;
+    match provider_type {
+        ProviderType::OpenAiCompatible => value
+            .pointer("/choices/0/finish_reason")
+            .and_then(Value::as_str)
+            .filter(|reason| !reason.is_empty())
+            .map(str::to_owned),
+        ProviderType::OpenAiResponses => {
+            let event_type = value.get("type").and_then(Value::as_str).unwrap_or(event);
+            if event_type == "response.incomplete" {
+                let response = value.get("response").unwrap_or(&value);
+                let reason = response
+                    .pointer("/incomplete_details/reason")
+                    .and_then(Value::as_str)
+                    .filter(|r| !r.is_empty())
+                    .unwrap_or("incomplete");
+                Some(format!("incomplete:{reason}"))
+            } else if event_type == "response.completed" {
+                Some("completed".to_owned())
+            } else {
+                None
+            }
+        }
+        ProviderType::AnthropicMessages => {
+            let event_type = value.get("type").and_then(Value::as_str).unwrap_or(event);
+            if event_type == "message_delta" {
+                value
+                    .pointer("/delta/stop_reason")
+                    .and_then(Value::as_str)
+                    .filter(|reason| !reason.is_empty())
+                    .map(str::to_owned)
+            } else if event_type == "message_stop" {
+                Some("message_stop".to_owned())
+            } else {
+                None
+            }
+        }
+        ProviderType::GeminiGenerateContent => value
+            .pointer("/candidates/0/finishReason")
+            .and_then(Value::as_str)
+            .filter(|reason| !reason.is_empty())
+            .map(str::to_owned),
+    }
 }
 
 fn stream_result(
@@ -2297,7 +2619,17 @@ fn stream_result(
     }
 }
 
-fn stream_diagnostics(prepared: &PreparedProviderRequest, status_code: u16) -> ProviderDiagnostics {
+#[allow(clippy::too_many_arguments)]
+fn stream_diagnostics(
+    prepared: &PreparedProviderRequest,
+    status_code: u16,
+    response_headers_ms: u64,
+    first_wire_event_ms: Option<u64>,
+    first_delta_ms: Option<u64>,
+    finish_reason: Option<String>,
+    upstream_confirmed: bool,
+    has_response_body: bool,
+) -> ProviderDiagnostics {
     ProviderDiagnostics {
         request_id: String::new(),
         provider_type: prepared.provider_type,
@@ -2305,6 +2637,15 @@ fn stream_diagnostics(prepared: &PreparedProviderRequest, status_code: u16) -> P
         attempts: 0,
         status_code,
         elapsed_ms: 0,
+        response_headers_ms,
+        first_wire_event_ms,
+        first_delta_ms,
+        retry_delay_ms: 0,
+        model_id: String::new(),
+        finish_reason,
+        effective_reasoning: None,
+        upstream_confirmed,
+        has_response_body,
     }
 }
 
@@ -2345,11 +2686,27 @@ fn certificate_configuration_error() -> ProviderError {
     )
 }
 
-fn stream_send_error(error: &reqwest::Error) -> ProviderError {
+fn send_error_to_provider(error: &reqwest::Error, is_stream: bool) -> ProviderError {
     if is_certificate_failure(error) {
         return certificate_configuration_error();
     }
     let retryable = error.is_connect() || error.is_timeout();
+    if error.is_connect() {
+        return ProviderError {
+            kind: if error.is_timeout() {
+                ProviderErrorKind::Timeout
+            } else {
+                ProviderErrorKind::Transport
+            },
+            message: if error.is_timeout() {
+                "连接模型提供商超时，请检查网络、代理与 Base URL。".to_owned()
+            } else {
+                "无法连接模型提供商，请检查网络与 Base URL。".to_owned()
+            },
+            status_code: None,
+            retryable,
+        };
+    }
     ProviderError {
         kind: if error.is_timeout() {
             ProviderErrorKind::Timeout
@@ -2357,7 +2714,11 @@ fn stream_send_error(error: &reqwest::Error) -> ProviderError {
             ProviderErrorKind::Transport
         },
         message: if error.is_timeout() {
-            "Provider 流式请求超时。".to_owned()
+            if is_stream {
+                "Provider 流式请求超时。".to_owned()
+            } else {
+                "Provider 请求超时。".to_owned()
+            }
         } else {
             "无法连接模型提供商，请检查网络与 Base URL。".to_owned()
         },
@@ -2588,28 +2949,27 @@ fn apply_truncation(result: &mut TranslationResult, truncation: Option<&'static 
     }
 }
 
-fn openai_responses_output_text(value: &Value) -> Option<&str> {
-    value
-        .get("output_text")
-        .and_then(Value::as_str)
-        .or_else(|| {
-            value
-                .get("output")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .flat_map(|item| {
-                    item.get("content")
-                        .and_then(Value::as_array)
-                        .into_iter()
-                        .flatten()
-                })
-                .find_map(|content| {
-                    (content.get("type").and_then(Value::as_str) == Some("output_text"))
-                        .then(|| content.get("text").and_then(Value::as_str))
-                        .flatten()
-                })
-        })
+fn openai_responses_output_text(value: &Value) -> Option<String> {
+    if let Some(top) = value.get("output_text").and_then(Value::as_str) {
+        return Some(top.to_owned());
+    }
+    let items = value.get("output").and_then(Value::as_array)?;
+    let mut combined = String::new();
+    let mut found = false;
+    for item in items {
+        let Some(contents) = item.get("content").and_then(Value::as_array) else {
+            continue;
+        };
+        for content in contents {
+            if content.get("type").and_then(Value::as_str) == Some("output_text")
+                && let Some(text) = content.get("text").and_then(Value::as_str)
+            {
+                combined.push_str(text);
+                found = true;
+            }
+        }
+    }
+    found.then_some(combined)
 }
 
 fn openai_responses_content(
@@ -2626,7 +2986,7 @@ fn openai_responses_content(
                     .and_then(Value::as_str),
             )
         });
-    Ok((text.to_owned(), truncation))
+    Ok((text, truncation))
 }
 
 fn parse_text_first_fallback(model_text: &str, delimiter: &str) -> TranslationResult {
@@ -3734,6 +4094,153 @@ mod tests {
         assert_eq!(
             url.as_str(),
             "https://generativelanguage.googleapis.com/v1beta/models/gemini-x:generateContent"
+        );
+    }
+
+    #[test]
+    fn openai_chat_empty_finish_reason_string_and_anthropic_end_turn_behave_cleanly() {
+        let mut assembler = TextFirstAssembler::new("");
+        let mut emitted = Vec::new();
+        let mut saw_text = false;
+        let mut completion = StreamCompletion::default();
+
+        let first_chunk = r#"{"choices":[{"delta":{"content":"**Closed"},"finish_reason":""}]}"#;
+        let mut emit = |s: &str| emitted.push(s.to_owned());
+        process_provider_stream_event(
+            &OpenAiChatProvider,
+            "message",
+            first_chunk,
+            &mut assembler,
+            &mut emit,
+            &mut saw_text,
+            &mut completion,
+        )
+        .unwrap();
+        assert!(
+            !completion.completed,
+            "empty finish_reason string must not terminate stream early"
+        );
+        assert_eq!(emitted, vec!["**Closed"]);
+
+        let final_chunk =
+            r#"{"choices":[{"delta":{},"message":{"content":" loop**"},"finish_reason":"stop"}]}"#;
+        let mut emit2 = |s: &str| emitted.push(s.to_owned());
+        process_provider_stream_event(
+            &OpenAiChatProvider,
+            "message",
+            final_chunk,
+            &mut assembler,
+            &mut emit2,
+            &mut saw_text,
+            &mut completion,
+        )
+        .unwrap();
+        assert!(completion.completed);
+        assert_eq!(emitted, vec!["**Closed", " loop**"]);
+
+        let end_turn = r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"}}"#;
+        assert_eq!(
+            parse_anthropic_stream_event("message_delta", end_turn).unwrap(),
+            Some(ProviderStreamEvent::Completed)
+        );
+    }
+
+    #[test]
+    fn openai_responses_completed_fallback_and_incomplete_dedup_work() {
+        let mut assembler = TextFirstAssembler::new("");
+        let mut out = String::new();
+        let mut saw_text = false;
+        let mut completion = StreamCompletion::default();
+        let completed_payload = json!({
+            "type": "response.completed",
+            "response": { "output_text": "**闭环**" }
+        })
+        .to_string();
+        process_provider_stream_event(
+            &OpenAiResponsesProvider,
+            "response.completed",
+            &completed_payload,
+            &mut assembler,
+            &mut |s| out.push_str(s),
+            &mut saw_text,
+            &mut completion,
+        )
+        .unwrap();
+        assert!(completion.completed);
+        assert_eq!(out, "**闭环**");
+
+        let mut assembler2 = TextFirstAssembler::new("");
+        let mut out2 = String::new();
+        let mut saw_text2 = false;
+        let mut completion2 = StreamCompletion::default();
+        let delta_payload = r#"{"type":"response.output_text.delta","delta":"闭环"}"#;
+        process_provider_stream_event(
+            &OpenAiResponsesProvider,
+            "response.output_text.delta",
+            delta_payload,
+            &mut assembler2,
+            &mut |s| out2.push_str(s),
+            &mut saw_text2,
+            &mut completion2,
+        )
+        .unwrap();
+        let incomplete_payload = json!({
+            "type": "response.incomplete",
+            "response": {
+                "incomplete_details": { "reason": "max_output_tokens" },
+                "output_text": "闭环"
+            }
+        })
+        .to_string();
+        process_provider_stream_event(
+            &OpenAiResponsesProvider,
+            "response.incomplete",
+            &incomplete_payload,
+            &mut assembler2,
+            &mut |s| out2.push_str(s),
+            &mut saw_text2,
+            &mut completion2,
+        )
+        .unwrap();
+        assert_eq!(
+            out2, "闭环",
+            "response.incomplete must not duplicate streamed delta"
+        );
+        assert_eq!(
+            completion2.truncated,
+            Some("模型输出达到长度上限，译文可能被截断。")
+        );
+    }
+
+    #[test]
+    fn openai_responses_output_text_concatenates_multiple_blocks_in_order() {
+        let payload = json!({
+            "output": [
+                {
+                    "type": "reasoning",
+                    "content": [{ "type": "reasoning_text", "text": "internal thought" }]
+                },
+                {
+                    "type": "message",
+                    "content": [
+                        { "type": "output_text", "text": "First block " },
+                        { "type": "refusal", "refusal": "ignored" },
+                        { "type": "output_text", "text": "second block." }
+                    ]
+                },
+                {
+                    "type": "message",
+                    "content": [
+                        { "type": "output_text", "text": " Third block!" }
+                    ]
+                }
+            ]
+        });
+
+        let extracted = openai_responses_output_text(&payload);
+        assert_eq!(
+            extracted.as_deref(),
+            Some("First block second block. Third block!")
         );
     }
 }

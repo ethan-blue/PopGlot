@@ -14,14 +14,14 @@
   <div class="fp-topbar" id="fpTopbar">
     <div class="row" style="gap:2px">
       <button class="icon-btn icon-btn-sm active" id="fpPinBtn" type="button" title="置顶浮窗" aria-label="置顶浮窗" aria-pressed="true"></button>
-      <button class="icon-btn icon-btn-sm" id="fpRouteBtn" type="button" title="切换翻译引擎" aria-label="切换翻译引擎"></button>
-      <button class="icon-btn icon-btn-sm" id="fpStyleBtn" type="button" title="切换译文风格" aria-label="切换译文风格"></button>
+      <button class="icon-btn icon-btn-sm" id="fpRouteBtn" type="button" title="切换翻译引擎" aria-label="切换翻译引擎" aria-haspopup="menu" aria-expanded="false"></button>
+      <button class="icon-btn icon-btn-sm" id="fpStyleBtn" type="button" title="切换译文风格" aria-label="切换译文风格" aria-haspopup="menu" aria-expanded="false"></button>
     </div>
 
     <div class="fp-lang-pill" role="group" aria-label="语言方向">
-      <button class="fp-lang-part" id="fpSrcLangBtn" type="button" title="源语言">自动</button>
+      <button class="fp-lang-part" id="fpSrcLangBtn" type="button" title="源语言" aria-haspopup="menu" aria-expanded="false">自动</button>
       <button class="fp-lang-swap" id="fpSwapLangBtn" type="button" title="交换语言 (Ctrl+L)" aria-label="交换语言">⇄</button>
-      <button class="fp-lang-part" id="fpTgtLangBtn" type="button" title="目标语言">简中</button>
+      <button class="fp-lang-part" id="fpTgtLangBtn" type="button" title="目标语言" aria-haspopup="menu" aria-expanded="false">简中</button>
     </div>
 
     <div class="row" style="gap:2px">

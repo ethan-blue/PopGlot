@@ -209,6 +209,12 @@ internal static class TranslationComparisonTests
             {
                 var buf = new TranslationStreamBuffer(sid, sid, epoch);
                 // Ignore CancellationToken intentionally to simulate uncancelled native HTTP drain.
+                if (epoch != 9)
+                {
+                    buf.TryAppend("fresh");
+                    buf.Complete();
+                    return new TranslationStreamSession(buf, Task.FromResult(Response("fresh", "fresh")));
+                }
                 var tcs = new TaskCompletionSource<TranslationResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
                 lock (stalledTransports)
                 {
@@ -222,7 +228,10 @@ internal static class TranslationComparisonTests
             },
         };
 
-        var coordinator = new TranslationCoordinator(executor: executor);
+        var coordinator = new TranslationCoordinator(executor: executor)
+        {
+            ComparisonQueueTimeout = TimeSpan.FromMilliseconds(250),
+        };
         var routes = coordinator.ResolveComparisonRoutes(new ComparisonSettings(
             true, profiles.Select(p => ComparisonEngineRef.ForProfile(p.Id)).ToList()));
 
@@ -239,11 +248,32 @@ internal static class TranslationComparisonTests
         Equal(0, TranslationCoordinator.AvailableComparisonSlotsForTest,
             "comparison semaphore slots must remain held while stalled transport tasks are incomplete");
 
-        lock (stalledTransports)
+        try
         {
-            foreach (var tcs in stalledTransports)
+            var updates = new System.Collections.Concurrent.ConcurrentQueue<ComparisonSlotUpdate>();
+            var queued = await coordinator.TranslateComparisonTextAsync(
+                "Immediate retry", "en", "zh-CN", TranslationInputSource.Manual,
+                resolvedRoutes: routes, epoch: 10, attemptId: 1,
+                progress: new SyncProgress<ComparisonSlotUpdate>(updates.Enqueue)).WaitAsync(TimeSpan.FromSeconds(5));
+            True(queued.SlotSessions.All(s => s is { Stage: TranslationSessionStage.Failed, Error.Kind: TranslationErrorKind.Timeout }),
+                "retry must report a queue timeout while old transports still hold every permit");
+            Equal(maxSlots, updates.Count(u => u.Stage == ComparisonSlotStage.Failed),
+                "each queued slot must emit one terminal update");
+            Equal(maxSlots, updates.Where(u => u.Stage == ComparisonSlotStage.Failed).Select(u => u.SlotIndex).Distinct().Count(),
+                "terminal updates must cover each distinct slot");
+            True(updates.All(u => u.Epoch == 10 && u.Stage is ComparisonSlotStage.Waiting or ComparisonSlotStage.Failed),
+                "only current waiting and terminal updates may be published during a saturated retry");
+            Equal(0, TranslationCoordinator.AvailableComparisonSlotsForTest,
+                "queue timeouts must not release old permits or start more transports");
+        }
+        finally
+        {
+            lock (stalledTransports)
             {
-                tcs.TrySetResult(Response("late", "late"));
+                foreach (var tcs in stalledTransports)
+                {
+                    tcs.TrySetResult(Response("late", "late"));
+                }
             }
         }
         // Allow synchronous continuation to run
@@ -253,6 +283,11 @@ internal static class TranslationComparisonTests
         }
         Equal(maxSlots, TranslationCoordinator.AvailableComparisonSlotsForTest,
             $"all {maxSlots} comparison semaphore slots must release once transports settle");
+        var recovered = await coordinator.TranslateComparisonTextAsync(
+            "After transport cleanup", "en", "zh-CN", TranslationInputSource.Manual,
+            resolvedRoutes: routes, epoch: 11, attemptId: 1).WaitAsync(TimeSpan.FromSeconds(5));
+        True(recovered.SlotSessions.All(s => s is { Stage: TranslationSessionStage.Completed, TranslatedText: "fresh" }),
+            "new comparisons must recover after transport cleanup");
     });
 
     public static Task ComparisonWritesOneHistoryEntryAsync() => RunIsolatedAsync(async () =>

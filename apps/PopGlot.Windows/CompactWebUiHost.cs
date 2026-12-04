@@ -711,6 +711,309 @@ internal static partial class CompactWebUiHost
         var tag => LanguageCatalog.DisplayName(tag),
     };
 
+    private static readonly FreeEngineProvider[] BuiltInWebFreeRoutes =
+    [
+        FreeEngineProvider.Auto,
+        FreeEngineProvider.Google,
+        FreeEngineProvider.Bing,
+        FreeEngineProvider.MyMemory,
+        FreeEngineProvider.Yandex,
+        FreeEngineProvider.Tencent,
+        FreeEngineProvider.Volcengine,
+    ];
+
+    internal static bool HasAnyAiComparisonRoute(ComparisonSettings? comparison)
+    {
+        if (comparison is not { IsComparisonActive: true, Engines.Count: > 0 })
+        {
+            return false;
+        }
+        try
+        {
+            var config = ProfileManager.Load();
+            foreach (var entry in comparison.Engines)
+            {
+                if (entry.Kind != ComparisonEngineKind.Profile)
+                {
+                    continue;
+                }
+                var profile = config.Profiles.FirstOrDefault(p =>
+                    string.Equals(p.Id, entry.Id, StringComparison.Ordinal));
+                if (profile is { IsEnabled: true, SupportsText: true })
+                {
+                    return true;
+                }
+            }
+        }
+        catch
+        {
+            // Fall back conservatively when config cannot be read.
+        }
+        return false;
+    }
+
+    internal static object BuildRouteMenuSnapshot(
+        bool includeComparison,
+        ComparisonSettings? effectiveComparison = null)
+    {
+        var profiles = new List<object>();
+        var freeRoutes = new List<object>();
+        var customApis = new List<object>();
+        var activeKey = string.Empty;
+        var isComparisonActive = false;
+        var comparisonCount = 0;
+        var comparisonKeys = Array.Empty<string>();
+
+        try
+        {
+            var config = ProfileManager.Load();
+            var shell = ShellSettingsStore.Load();
+            var current = TextRouteMenu.ReadCurrent();
+            var persistedComparison = ComparisonSettings.NormalizeOrEmpty(shell.TranslationComparison);
+            var activeComparison = effectiveComparison ?? persistedComparison;
+            isComparisonActive = includeComparison && activeComparison.IsComparisonActive;
+            comparisonCount = persistedComparison.Engines?.Count ?? 0;
+            comparisonKeys = isComparisonActive && activeComparison.Engines is { Count: > 0 }
+                ? activeComparison.Engines.Select(e => e.CanonicalKey).ToArray()
+                : [];
+            var comparisonKeySet = new HashSet<string>(comparisonKeys, StringComparer.OrdinalIgnoreCase);
+
+            var activeProfileId = current.Profile?.Id;
+            var freeSelected = current.IsFree;
+
+            if (!isComparisonActive)
+            {
+                if (!string.IsNullOrWhiteSpace(activeProfileId))
+                {
+                    activeKey = $"Profile:{activeProfileId}";
+                }
+                else if (freeSelected)
+                {
+                    if (shell.FreeEngineProvider == FreeEngineProvider.Custom)
+                    {
+                        var activeCustom = CustomTranslationApi.LoadActive(shell.ActiveCustomTranslationApiId);
+                        activeKey = !string.IsNullOrWhiteSpace(activeCustom.Id)
+                            ? $"CustomApi:{activeCustom.Id}"
+                            : "FreeProvider:Custom";
+                    }
+                    else
+                    {
+                        activeKey = $"FreeProvider:{shell.FreeEngineProvider}";
+                    }
+                }
+            }
+
+            foreach (var profile in config.Profiles.Where(p => p.SupportsText && p.IsEnabled))
+            {
+                var shortName = TextRouteMenu.ShortName(profile);
+                var rawModel = TextRouteMenu.ModelName(profile);
+                var compactModel = TextRouteMenu.CompactModelName(rawModel);
+                var modelTag = !string.IsNullOrWhiteSpace(compactModel) &&
+                    !string.Equals(compactModel, shortName, StringComparison.OrdinalIgnoreCase)
+                    ? compactModel
+                    : string.Empty;
+                var key = $"Profile:{profile.Id}";
+                var isActive = !isComparisonActive && string.Equals(profile.Id, activeProfileId, StringComparison.Ordinal);
+                profiles.Add(new
+                {
+                    key,
+                    kind = "Profile",
+                    id = profile.Id,
+                    shortName,
+                    modelTag,
+                    brandKey = MapCompactBrandKey(ResolveBrandKeyForProfile(profile, rawModel)),
+                    detail = string.IsNullOrWhiteSpace(modelTag) ? shortName : $"{shortName} · {modelTag}",
+                    active = isActive,
+                    inComparison = isComparisonActive && comparisonKeySet.Contains(key),
+                });
+            }
+
+            foreach (var provider in BuiltInWebFreeRoutes)
+            {
+                var isCurrentFree = freeSelected && shell.FreeEngineProvider == provider;
+                if (shell.IsFreeRouteDisabled(provider) && !isCurrentFree)
+                {
+                    continue;
+                }
+                var key = $"FreeProvider:{provider}";
+                var isActive = !isComparisonActive && isCurrentFree;
+                freeRoutes.Add(new
+                {
+                    key,
+                    kind = "FreeProvider",
+                    id = provider.ToString(),
+                    shortName = TextRouteMenu.FreeName(provider),
+                    hint = TextRouteMenu.MenuHintFor(provider) ?? string.Empty,
+                    brandKey = MapCompactBrandKey(ResolveBrandKeyForFree(provider)),
+                    detail = TextRouteMenu.DetailFor(provider),
+                    active = isActive,
+                    inComparison = isComparisonActive && comparisonKeySet.Contains(key),
+                });
+            }
+
+            var customEntries = CustomTranslationApi.LoadAll();
+            if (customEntries.Count > 0)
+            {
+                var activeCustomId = CustomTranslationApi.LoadActive(shell.ActiveCustomTranslationApiId).Id;
+                foreach (var entry in customEntries.Where(x =>
+                    x.IsEnabled || (freeSelected && shell.FreeEngineProvider == FreeEngineProvider.Custom && x.Id == activeCustomId)))
+                {
+                    var key = $"CustomApi:{entry.Id}";
+                    var isActive = !isComparisonActive &&
+                        freeSelected &&
+                        shell.FreeEngineProvider == FreeEngineProvider.Custom &&
+                        string.Equals(entry.Id, activeCustomId, StringComparison.Ordinal);
+                    var host = Uri.TryCreate(entry.Endpoint, UriKind.Absolute, out var uri) ? uri.Host : "JSON POST";
+                    var name = string.IsNullOrWhiteSpace(entry.Name) ? TextRouteMenu.FreeName(FreeEngineProvider.Custom) : entry.Name.Trim();
+                    customApis.Add(new
+                    {
+                        key,
+                        kind = "CustomApi",
+                        id = entry.Id,
+                        shortName = name,
+                        hint = host,
+                        brandKey = MapCompactBrandKey(ResolveBrandKeyForCustom(name, entry.Endpoint)),
+                        detail = $"{name}\n{entry.Endpoint}",
+                        active = isActive,
+                        inComparison = isComparisonActive && comparisonKeySet.Contains(key),
+                    });
+                }
+            }
+            else if (!shell.IsFreeRouteDisabled(FreeEngineProvider.Custom) ||
+                     (freeSelected && shell.FreeEngineProvider == FreeEngineProvider.Custom))
+            {
+                var isActive = !isComparisonActive && freeSelected && shell.FreeEngineProvider == FreeEngineProvider.Custom;
+                customApis.Add(new
+                {
+                    key = "FreeProvider:Custom",
+                    kind = "FreeProvider",
+                    id = nameof(FreeEngineProvider.Custom),
+                    shortName = TextRouteMenu.FreeName(FreeEngineProvider.Custom),
+                    hint = TextRouteMenu.MenuHintFor(FreeEngineProvider.Custom) ?? "JSON POST",
+                    brandKey = "custom",
+                    detail = TextRouteMenu.DetailFor(FreeEngineProvider.Custom),
+                    active = isActive,
+                    inComparison = false,
+                });
+            }
+        }
+        catch
+        {
+            // Keep empty resilient snapshot if local config cannot be read.
+        }
+
+        return new
+        {
+            activeKey,
+            includeComparison,
+            isComparisonActive,
+            comparisonCount,
+            comparisonActiveCount = comparisonKeys.Length,
+            comparisonKeys,
+            minComparisonEngines = ComparisonSettings.MinActiveEngines,
+            maxComparisonEngines = ComparisonSettings.MaxEngines,
+            canEnableComparison = comparisonCount >= ComparisonSettings.MinActiveEngines,
+            profiles,
+            freeRoutes,
+            customApis,
+        };
+    }
+
+    internal static object BuildStyleMenuSnapshot(bool hasAiComparisonRoute = false)
+    {
+        var probe = TranslationStyleMenu.ProbeNextTextRoute();
+        if (probe == TranslationStyleSupport.FreeEngine && hasAiComparisonRoute)
+        {
+            probe = TranslationStyleSupport.Supported;
+        }
+
+        var builtIn = new List<object>();
+        var custom = new List<object>();
+        var activeId = TranslationStyleMenu.FaithfulTemplateId;
+        var activeLabel = "准确";
+        string? activeDesc = null;
+
+        try
+        {
+            var templates = CoreBridge.ListPromptTemplates();
+            var active = CoreBridge.GetActivePromptTemplate();
+            activeId = active.Id;
+            activeLabel = TranslationStyleMenu.ShortLabel(active);
+            activeDesc = active.Description;
+
+            foreach (var template in templates.Where(t => t.Enabled && t.IsBuiltIn))
+            {
+                builtIn.Add(new
+                {
+                    id = template.Id,
+                    label = TranslationStyleMenu.ShortLabel(template),
+                    description = template.Description ?? string.Empty,
+                    active = string.Equals(template.Id, activeId, StringComparison.Ordinal),
+                });
+            }
+
+            foreach (var template in templates.Where(t => t.Enabled && !t.IsBuiltIn))
+            {
+                custom.Add(new
+                {
+                    id = template.Id,
+                    label = TranslationStyleMenu.ShortLabel(template),
+                    description = template.Description ?? string.Empty,
+                    active = string.Equals(template.Id, activeId, StringComparison.Ordinal),
+                });
+            }
+        }
+        catch
+        {
+            // Degrade quietly when prompt store is temporarily unreadable.
+        }
+
+        var enabled = probe != TranslationStyleSupport.FreeEngine;
+        var visible = enabled;
+        string tooltip;
+        if (!enabled)
+        {
+            tooltip = $"当前选定：{activeLabel}（公共直译下未应用；切换专属引擎后生效）";
+        }
+        else if (probe == TranslationStyleSupport.Unknown)
+        {
+            tooltip = TranslationStyleMenu.UnknownToolTip;
+        }
+        else
+        {
+            var descPart = string.IsNullOrWhiteSpace(activeDesc) ? string.Empty : $" · {activeDesc}";
+            tooltip = $"当前风格：{activeLabel}{descPart}\n点击选择风格 ({InterfaceKeys.StyleHotkey.DisplayName})";
+        }
+
+        return new
+        {
+            activeId,
+            activeLabel,
+            support = probe.ToString(),
+            visible,
+            enabled,
+            tooltip,
+            builtIn,
+            custom,
+        };
+    }
+
+    internal static object BuildLanguageMenuSnapshot() => new
+    {
+        sources = LanguageCatalog.Sources.Select(o => new
+        {
+            tag = o.Tag,
+            name = o.DisplayName,
+            @short = ShortLanguageLabel(o.Tag),
+        }).ToArray(),
+        targets = LanguageCatalog.Targets.Select(o => new
+        {
+            tag = o.Tag,
+            name = o.DisplayName,
+            @short = ShortLanguageLabel(o.Tag),
+        }).ToArray(),
+    };
+
     internal static string MapCompactBrandKey(string? key) => (key ?? string.Empty).Trim().ToLowerInvariant() switch
     {
         "openai" => "openai",
@@ -733,6 +1036,8 @@ internal static partial class CompactWebUiHost
         "route:youdao" or "youdao" => "youdao",
         "route:mymemory" or "mymemory" => "mymemory",
         "route:yandex" or "yandex" => "yandex",
+        "route:tencent" or "tencent" => "tencent",
+        "route:volcengine" or "volcengine" => "volcengine",
         "route:auto" or "auto" => "auto",
         "zhipu" => "zhipu",
         "siliconflow" => "siliconflow",
@@ -749,6 +1054,8 @@ internal static partial class CompactWebUiHost
         FreeEngineProvider.Youdao => "youdao",
         FreeEngineProvider.MyMemory => "mymemory",
         FreeEngineProvider.Yandex => "yandex",
+        FreeEngineProvider.Tencent => "tencent",
+        FreeEngineProvider.Volcengine => "volcengine",
         FreeEngineProvider.Auto => "auto",
         _ => "custom",
     };
@@ -778,6 +1085,8 @@ internal static partial class CompactWebUiHost
         if (url.Contains("dashscope.aliyuncs.com", StringComparison.OrdinalIgnoreCase)) return "qwen";
         if (url.Contains("api.moonshot.cn", StringComparison.OrdinalIgnoreCase)) return "kimi";
         if (url.Contains("volces.com", StringComparison.OrdinalIgnoreCase)) return "doubao";
+        if (url.Contains("translate.volcengine.com", StringComparison.OrdinalIgnoreCase)) return "volcengine";
+        if (url.Contains("transmart.qq.com", StringComparison.OrdinalIgnoreCase)) return "tencent";
         if (url.Contains("api.mistral.ai", StringComparison.OrdinalIgnoreCase)) return "mistral";
         if (url.Contains("api.x.ai", StringComparison.OrdinalIgnoreCase)) return "grok";
         if (url.Contains("deepl", StringComparison.OrdinalIgnoreCase)) return "deepl";
@@ -810,6 +1119,8 @@ internal static partial class CompactWebUiHost
         if (text.Contains("youdao", StringComparison.OrdinalIgnoreCase) || text.Contains("有道", StringComparison.Ordinal)) return "youdao";
         if (text.Contains("mymemory", StringComparison.OrdinalIgnoreCase)) return "mymemory";
         if (text.Contains("yandex", StringComparison.OrdinalIgnoreCase)) return "yandex";
+        if (text.Contains("transmart", StringComparison.OrdinalIgnoreCase) || text.Contains("tencent", StringComparison.OrdinalIgnoreCase) || text.Contains("腾讯翻译", StringComparison.Ordinal)) return "tencent";
+        if (text.Contains("volcengine", StringComparison.OrdinalIgnoreCase) || text.Contains("火山翻译", StringComparison.Ordinal)) return "volcengine";
         if (text.Contains("bing", StringComparison.OrdinalIgnoreCase)) return "bing";
         if (text.Contains("google", StringComparison.OrdinalIgnoreCase)) return "google";
         if (text.Contains("omp", StringComparison.OrdinalIgnoreCase) || text.Contains("oh my pi", StringComparison.OrdinalIgnoreCase)) return "omp";

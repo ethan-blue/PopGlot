@@ -290,134 +290,10 @@ internal static partial class Program
 
     private static async Task YoudaoParsingValidationAndDegradationAsync()
     {
-        var originalSender = FreeTranslateService.HttpSenderOverride;
-        var originalLoader = OutboundPolicy.SettingsLoader;
-        FreeTranslateService.ResetRateLimitStateForTest();
-        FreeTranslateService.ResetTransportStateForTest();
-        FreeTranslateService.ResetQuotaForTest();
-
-        long sends = 0;
-        string? lastUrl = null;
-        FreeTranslateService.HttpSenderOverride = (request, _) =>
-        {
-            Interlocked.Increment(ref sends);
-            lastUrl = request.RequestUri?.ToString();
-            const string youdaoJson = """
-                {
-                  "ec": {
-                    "word": [
-                      {
-                        "usphone": "həˈloʊ",
-                        "trs": [
-                          { "tr": [ { "l": { "i": ["int. 你好；喂"] } } ] },
-                          { "tr": [ { "l": { "i": ["n. 招呼，问候"] } } ] }
-                        ]
-                      }
-                    ]
-                  }
-                }
-                """;
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-            {
-                Content = new StringContent(youdaoJson, Encoding.UTF8, "application/json"),
-            });
-        };
-        OutboundPolicy.SettingsLoader = () => ShellSettings.Default with
-        {
-            FreeEngineConsent = FreeEngineConsent.Allowed,
-            FreeEngineProvider = FreeEngineProvider.Youdao,
-        };
-        var auth = new FreeEngineAuthorization(DemoSettings());
-
-        try
-        {
-            var dictResult = await FreeTranslateService.TranslateAsync(
-                $"hello-{Guid.NewGuid():N}"[..5], "en", "zh-CN", auth, provider: FreeEngineProvider.Youdao);
-            True(dictResult.Result.TranslatedText.Contains("你好", StringComparison.Ordinal), "ec.word.trs parsed");
-            Equal("/həˈloʊ/", dictResult.Result.Phonetic, "usphone parsed");
-            Equal("有道词典（词句最佳）", dictResult.EngineLabel, "Youdao label clearly identifies dictionary focus");
-            True(lastUrl is not null && lastUrl.Contains("dict.youdao.com/jsonapi", StringComparison.Ordinal),
-                "Youdao endpoint hit");
-            Equal(1L, Interlocked.Read(ref sends), "one request sent");
-
-            // Direct parser tests for fanyi.tran and web_trans fallback
-            var fanyiParsed = FreeTranslateService.ParseYoudao("""{"fanyi":{"input":"good morning","tran":"早上好"}}""");
-            Equal("早上好", fanyiParsed.Translated, "fanyi.tran fallback parsed");
-
-            var webParsed = FreeTranslateService.ParseYoudao("""
-                {"web_trans":{"web-translation":[{"trans":[{"value":"热更新"},{"value":"热重载"}]}]}}
-                """);
-            Equal("热更新；热重载", webParsed.Translated, "web_trans fallback parsed");
-
-            // Validation checks: non-EN/ZH target, >120 chars, multi-sentence -> 0 sends!
-            var nonEnZh = await CaptureAsync<FreeTranslateException>(() =>
-                FreeTranslateService.TranslateAsync("hello", "en", "ja", auth, provider: FreeEngineProvider.Youdao));
-            True(nonEnZh.Message.Contains("有道词典仅支持中英单词与短语", StringComparison.Ordinal),
-                "non-EN/ZH target rejected clearly");
-
-            var over120 = await CaptureAsync<FreeTranslateException>(() =>
-                FreeTranslateService.TranslateAsync(new string('a', 125), "en", "zh-CN", auth, provider: FreeEngineProvider.Youdao));
-            Equal(FreeTranslateFailureKind.LongContent, over120.Kind, ">120 chars rejected as LongContent");
-
-            var multiSentence = await CaptureAsync<FreeTranslateException>(() =>
-                FreeTranslateService.TranslateAsync("First sentence. Second sentence.", "en", "zh-CN", auth, provider: FreeEngineProvider.Youdao));
-            Equal(FreeTranslateFailureKind.LongContent, multiSentence.Kind, "multi-sentence rejected locally");
-
-            Equal(1L, Interlocked.Read(ref sends), "invalid Youdao inputs must send nothing");
-
-            // Valid Youdao meta-only response (no dictionary hit for sentence) yields clear Unavailable error, not Unparsable.
-            FreeTranslateService.HttpSenderOverride = (_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-            {
-                Content = new StringContent(
-                    """{"input":"把修复后的文件复制并覆盖到软件的安","meta":{"isHasSimpleDict":"0","dicts":["meta"]}}""",
-                    Encoding.UTF8,
-                    "application/json"),
-            });
-            var noEntry = await CaptureAsync<FreeTranslateException>(() =>
-                FreeTranslateService.TranslateAsync("把修复后的文件复制并覆盖到软件的安", "auto", "en", auth, provider: FreeEngineProvider.Youdao));
-            Equal(FreeTranslateFailureKind.Unavailable, noEntry.Kind, "meta-only Youdao response should classify as Unavailable");
-            True(noEntry.Message.Contains("未收录该句释义", StringComparison.Ordinal),
-                $"meta-only Youdao message should explain dictionary scope, got: {noEntry.Message}");
-            FreeTranslateService.HttpSenderOverride = (request, _) =>
-            {
-                lastUrl = request.RequestUri?.ToString();
-                Interlocked.Increment(ref sends);
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-                {
-                    Content = new StringContent("""{"ec":{"word":[{"usphone":"həˈloʊ","trs":[{"pos":"int.","tran":"你好"}]}]}}""", Encoding.UTF8, "application/json"),
-                });
-            };
-
-            // Synchronous probe failure (e.g. null authorization) must not wedge HealthProbes after TTL expires.
-            var origClock = FreeTranslateService.MonotonicClockOverrideForTest;
-            long healthNow = 50_000;
-            FreeTranslateService.MonotonicClockOverrideForTest = () => Interlocked.Read(ref healthNow);
-            try
-            {
-                FreeTranslateService.ResetHealthCacheForTest();
-                var deniedHealth = await FreeTranslateService.GetHealthAsync(
-                    FreeEngineProvider.Youdao, force: false, authorization: null);
-                True(!deniedHealth.Ok, "null authorization probe fails");
-
-                Interlocked.Add(ref healthNow, 660_000);
-                var recoveredHealth = await FreeTranslateService.GetHealthAsync(
-                    FreeEngineProvider.Youdao, force: false, authorization: auth);
-                True(recoveredHealth.Ok,
-                    "expired failed synchronous probe must not wedge subsequent healthy GetHealthAsync calls");
-            }
-            finally
-            {
-                FreeTranslateService.MonotonicClockOverrideForTest = origClock;
-                FreeTranslateService.ResetHealthCacheForTest();
-            }
-        }
-        finally
-        {
-            FreeTranslateService.HttpSenderOverride = originalSender;
-            OutboundPolicy.SettingsLoader = originalLoader;
-            FreeTranslateService.ResetRateLimitStateForTest();
-            FreeTranslateService.ResetTransportStateForTest();
-        }
+        var failure = await CaptureAsync<FreeTranslateException>(() =>
+            FreeTranslateService.TranslateAsync("hello", "en", "zh-CN",
+                new FreeEngineAuthorization(DemoSettings()), provider: FreeEngineProvider.Youdao));
+        Equal(FreeTranslateFailureKind.Configuration, failure.Kind, "removed route rejected locally");
     }
 
     private static async Task BingEdgeRequestAndFailureAsync()
@@ -489,7 +365,7 @@ internal static partial class Program
         FreeTranslateService.ResetQuotaForTest();
 
         // Privacy disclosure check: all 4 providers explicitly disclosed
-        foreach (var host in new[] { "translate.googleapis.com", "edge.microsoft.com", "dict.youdao.com", "api.mymemory.translated.net" })
+        foreach (var host in new[] { "translate.googleapis.com", "edge.microsoft.com", "api.mymemory.translated.net" })
         {
             True(OutboundPolicy.FreeEngineDestination.Contains(host, StringComparison.Ordinal),
                 $"OutboundPolicy.FreeEngineDestination must disclose {host}");
@@ -538,12 +414,10 @@ internal static partial class Program
         try
         {
             // 1. Short word selects Youdao; CJK sentences must NOT select Youdao dictionary
-            Equal(FreeEngineProvider.Youdao, FreeTranslateService.SelectAutoProvider("apple", "en", "zh-CN"),
-                "short EN->ZH word selects Youdao");
-            Equal(FreeEngineProvider.Youdao, FreeTranslateService.SelectAutoProvider("热更新", "auto", "en"),
-                "short ZH word (<= 6 chars) still selects Youdao");
-            True(!FreeTranslateService.IsYoudaoShortLookup("把修复后的文件复制并覆盖到软件的安", "auto", "en"),
-                "17-char Chinese sentence without spaces must NOT be classified as a Youdao short lookup");
+            Equal(FreeEngineProvider.Google, FreeTranslateService.SelectAutoProvider("apple", "en", "zh-CN"),
+                "short EN->ZH word selects Google");
+            Equal(FreeEngineProvider.Google, FreeTranslateService.SelectAutoProvider("热更新", "auto", "en"),
+                "short ZH word (<= 6 chars) still selects Google");
             Equal(FreeEngineProvider.Google,
                 FreeTranslateService.SelectAutoProvider("把修复后的文件复制并覆盖到软件的安", "auto", "en"),
                 "Chinese sentence selects Google rather than Youdao dictionary");
@@ -650,6 +524,8 @@ internal static partial class Program
         True(customHandler.Proxy!.IsBypassed(new Uri("http://localhost:11434/v1/models")), "localhost bypassed");
         True(customHandler.Proxy.IsBypassed(new Uri("http://192.168.1.50:8080/v1")), "LAN IP bypassed");
         True(customHandler.Proxy.IsBypassed(new Uri("https://dict.youdao.com/jsonapi?q=hi")), "Youdao bypassed");
+        True(customHandler.Proxy.IsBypassed(new Uri("https://transmart.qq.com/api/imt")), "Tencent free route bypassed");
+        True(customHandler.Proxy.IsBypassed(new Uri("https://translate.volcengine.com/crx/translate/v1/")), "Volcengine free route bypassed");
         True(!customHandler.Proxy.IsBypassed(new Uri("https://edge.microsoft.com/translate/translatetext")), "Edge follows the configured proxy");
         True(customHandler.Proxy.IsBypassed(new Uri("https://api.deepseek.com/v1/chat/completions")), "DeepSeek bypassed");
         True(customHandler.Proxy.IsBypassed(new Uri("https://open.bigmodel.cn/api/paas/v4/chat/completions")), "Zhipu bypassed");

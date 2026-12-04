@@ -59,12 +59,17 @@ internal static class ComparisonSettingsTests
         Equal("Profile:p-1", normalized.Engines[2].CanonicalKey, "third order must be preserved");
         Equal("CustomApi:ca-1", normalized.Engines[3].CanonicalKey, "fourth order must be preserved");
         Equal("FreeProvider:bing", normalized.Engines[4].CanonicalKey, "fifth order must be preserved");
-        Equal("FreeProvider:youdao", normalized.Engines[5].CanonicalKey, "sixth order must be preserved");
+        Equal("FreeProvider:mymemory", normalized.Engines[5].CanonicalKey, "sixth order must be preserved");
 
         // 3. Single item -> Enabled normalizes to false, while keeping item in list
         var single = new ComparisonSettings(Enabled: true, Engines: [ComparisonEngineRef.ForProfile("p-only")]).Normalize();
         True(!single.Enabled && !single.IsComparisonActive, "single engine must disable comparison");
         Equal(1, single.Engines!.Count, "single item itself stays normalized");
+
+        var cmpTencent = ComparisonEngineRef.TryNormalize(ComparisonEngineKind.FreeProvider, "tencent");
+        var cmpVolc = ComparisonEngineRef.TryNormalize(ComparisonEngineKind.FreeProvider, "volcengine");
+        True(cmpTencent is not null && cmpTencent.CanonicalKey == "FreeProvider:tencent", "Tencent must be selectable in comparison");
+        True(cmpVolc is not null && cmpVolc.CanonicalKey == "FreeProvider:volcengine", "Volcengine must be selectable in comparison");
 
         // 4. Round-trip save -> load and backup v2 round-trip (preserving order & zero credentials)
         var settingsToSave = ShellSettings.Default with { TranslationComparison = normalized };

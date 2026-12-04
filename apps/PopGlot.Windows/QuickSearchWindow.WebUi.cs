@@ -2,7 +2,6 @@ using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using Microsoft.Web.WebView2.Wpf;
-using PopGlot.Windows.Sections;
 using PopGlot.Windows.Services;
 
 namespace PopGlot.Windows;
@@ -24,9 +23,40 @@ public partial class QuickSearchWindow
     private long _cachedRecentWordsRevision = -1;
     private string[] _cachedRecentWords = [];
     private System.Windows.Controls.ContextMenu? _webUiLangMenu;
+    private System.Windows.Controls.ContextMenu? _webUiStyleMenu;
+    private bool _webUiPopoverOpen;
     private static readonly JsonElement EmptyWebUiObjectJson = JsonDocument.Parse("{}").RootElement.Clone();
 
+    private void SetWebUiPopoverOpen(bool open)
+    {
+        if (open == _webUiPopoverOpen)
+        {
+            return;
+        }
+        _webUiPopoverOpen = open;
+        if (open)
+        {
+            _openDropDowns++;
+        }
+        else
+        {
+            _openDropDowns = Math.Max(0, _openDropDowns - 1);
+        }
+    }
+
+    internal bool TryOpenWebUiPopover(string kind)
+    {
+        if (!IsWebUiActive || _webView is null)
+        {
+            return false;
+        }
+        CompactWebUiHost.PostSnapshot(_webView, new { type = "openPopover", kind });
+        return true;
+    }
+
     internal bool IsWebUiActive => _webUiEnabled && _webUiReady && _webUiPageReady && WebUiHostContainer?.Visibility == Visibility.Visible;
+
+    internal WebView2? WebViewForTest => _webView;
 
     private void OnWebUiLoaded()
     {
@@ -72,12 +102,21 @@ public partial class QuickSearchWindow
         {
             return;
         }
+        if (!isVisible)
+        {
+            SetWebUiPopoverOpen(false);
+            if (_webUiPageReady && _webView is not null)
+            {
+                CompactWebUiHost.PostSnapshot(_webView, new { type = "closePopover" });
+            }
+        }
         _webUiIdleSuspender ??= new CompactWebUiHost.WebViewIdleSuspender(this, () => _webView);
         _webUiIdleSuspender.OnVisibilityChanged(isVisible);
     }
 
     private void DisposeWebUi()
     {
+        SetWebUiPopoverOpen(false);
         _webUiPageReady = false;
         _webUiReady = false;
         _webUiIdleSuspender?.Dispose();
@@ -282,7 +321,7 @@ public partial class QuickSearchWindow
         string? resultTitle = null;
 
         if (_state.IsRichBoxVisible && !_richRenderFailed && !string.IsNullOrWhiteSpace(finalText) &&
-            TryParseNativeDictionaryEntry(_state.CurrentQuery, finalText, _state.Phonetic, out var dictEntry))
+            TryParseNativeDictionaryEntry(_state.CurrentQuery, finalText, _state.Phonetic, out var dictEntry, preserveInlineMarkdown: true))
         {
             resultTitle = _state.CurrentQuery;
             structuredDict = new
@@ -365,6 +404,10 @@ public partial class QuickSearchWindow
                     _ => "dim",
                 };
 
+        var routeMenu = CompactWebUiHost.BuildRouteMenuSnapshot(includeComparison: false);
+        var styleMenu = CompactWebUiHost.BuildStyleMenuSnapshot(hasAiComparisonRoute: false);
+        var languageMenu = CompactWebUiHost.BuildLanguageMenuSnapshot();
+
         return new
         {
             type = "snapshot",
@@ -376,6 +419,9 @@ public partial class QuickSearchWindow
             engineLabel = RouteSelectorLabel?.Text ?? "选择模型",
             engineTooltip = RouteSelectorButton?.ToolTip as string,
             routeBusy = _switchingRoute,
+            routeMenu,
+            styleMenu,
+            languageMenu,
             query = queryText,
             sourceLang = new
             {
@@ -600,6 +646,75 @@ public partial class QuickSearchWindow
                 PushWebUiSnapshot();
                 break;
 
+            case "popoverState":
+            {
+                var isOpen = root.TryGetProperty("open", out var openEl) && openEl.ValueKind == JsonValueKind.True;
+                SetWebUiPopoverOpen(isOpen);
+                break;
+            }
+
+            case "selectRoute":
+            {
+                var kind = root.TryGetProperty("kind", out var kEl) && kEl.ValueKind == JsonValueKind.String ? kEl.GetString() : null;
+                var id = root.TryGetProperty("id", out var idEl) && idEl.ValueKind == JsonValueKind.String ? idEl.GetString() : null;
+                if (string.IsNullOrWhiteSpace(kind) || string.IsNullOrWhiteSpace(id)) break;
+                if (string.Equals(kind, "Profile", StringComparison.OrdinalIgnoreCase))
+                {
+                    await SwitchProfileRouteAsync(id);
+                }
+                else if (string.Equals(kind, "CustomApi", StringComparison.OrdinalIgnoreCase))
+                {
+                    await SwitchCustomApiRouteAsync(id);
+                }
+                else if (string.Equals(kind, "FreeProvider", StringComparison.OrdinalIgnoreCase) &&
+                         Enum.TryParse<FreeEngineProvider>(id, ignoreCase: true, out var freeProvider))
+                {
+                    await SwitchPublicRouteAsync(freeProvider);
+                }
+                break;
+            }
+
+            case "selectStyle":
+            {
+                var templateId = root.TryGetProperty("templateId", out var tidEl) && tidEl.ValueKind == JsonValueKind.String
+                    ? tidEl.GetString()
+                    : null;
+                if (string.IsNullOrWhiteSpace(templateId)) break;
+                try
+                {
+                    var templates = CoreBridge.ListPromptTemplates();
+                    var chosen = templates.FirstOrDefault(t =>
+                        t.Enabled && string.Equals(t.Id, templateId, StringComparison.Ordinal));
+                    if (chosen is not null)
+                    {
+                        await ChooseStyleAsync(chosen);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    FooterStatus.Text = $"切换风格失败：{ex.Message}";
+                    PostWebUiToast(FooterStatus.Text);
+                    PushWebUiSnapshot();
+                }
+                break;
+            }
+
+            case "setSourceLang":
+                if (root.TryGetProperty("tag", out var srcTagEl) && srcTagEl.ValueKind == JsonValueKind.String)
+                {
+                    SourceLangCombo.SelectedItem = LanguageCatalog.ResolveSource(srcTagEl.GetString());
+                    PushWebUiSnapshot();
+                }
+                break;
+
+            case "setTargetLang":
+                if (root.TryGetProperty("tag", out var tgtTagEl) && tgtTagEl.ValueKind == JsonValueKind.String)
+                {
+                    TargetLangCombo.SelectedItem = LanguageCatalog.ResolveTarget(tgtTagEl.GetString());
+                    PushWebUiSnapshot();
+                }
+                break;
+
             case "openSourceLangMenu":
                 OpenWebUiLanguageMenu(isSource: true, root);
                 break;
@@ -630,7 +745,7 @@ public partial class QuickSearchWindow
             case "copySource":
                 if (!string.IsNullOrWhiteSpace(SearchBox.Text))
                 {
-                    var ok = await Helpers.CopyToClipboardAsync(SearchBox.Text);
+                    var ok = await UiHelpers.CopyToClipboardAsync(SearchBox.Text);
                     FooterStatus.Text = ok ? "已复制原文到剪贴板" : "剪贴板被占用，未复制";
                     PostWebUiToast(FooterStatus.Text);
                     PushWebUiSnapshot();
@@ -687,7 +802,7 @@ public partial class QuickSearchWindow
             : _state.AccumulatedText;
         if (string.IsNullOrWhiteSpace(textToCopy)) return;
         var clean = MarkdownPresenter.ToPlainText(textToCopy, preserveListStructure: true);
-        var ok = await Helpers.CopyToClipboardAsync(clean);
+        var ok = await UiHelpers.CopyToClipboardAsync(clean);
         FooterStatus.Text = ok ? "已复制译文到剪贴板" : "剪贴板被占用，未复制";
         PostWebUiToast(ok ? "已复制译文" : FooterStatus.Text);
         PushWebUiSnapshot();
@@ -748,20 +863,31 @@ public partial class QuickSearchWindow
 
     private void OpenWebUiStyleMenu(JsonElement root)
     {
-        if (_isClosed || WebUiHostContainer is null) return;
+        if (_isClosed || WebUiHostContainer is null || !StyleSelectorButton.IsEnabled) return;
         if (root.ValueKind != JsonValueKind.Object) root = EmptyWebUiObjectJson;
+        if (_webUiStyleMenu is { IsOpen: true })
+        {
+            _webUiStyleMenu.IsOpen = false;
+            return;
+        }
         RefreshStyleSelector();
         var menu = TranslationStyleMenu.Build(
             styleChosen: template => _ = ChooseStyleAsync(template),
             reportStatus: message =>
             {
                 FooterStatus.Text = message;
+                PostWebUiToast(message);
                 PushWebUiSnapshot();
             },
             managePrompts: () => OpenSettings("Prompt"));
         if (menu is null) return;
+        _webUiStyleMenu = menu;
         _openDropDowns++;
-        menu.Closed += (_, _) => _openDropDowns = Math.Max(0, _openDropDowns - 1);
+        menu.Closed += (_, _) =>
+        {
+            _openDropDowns = Math.Max(0, _openDropDowns - 1);
+            if (ReferenceEquals(_webUiStyleMenu, menu)) _webUiStyleMenu = null;
+        };
         CompactWebUiHost.ShowContextMenuAtWebRect(this, WebUiHostContainer, menu, root);
     }
 
@@ -769,6 +895,7 @@ public partial class QuickSearchWindow
     {
         if (_webUiLangMenu is { IsOpen: true }) { _webUiLangMenu.IsOpen = false; return; }
         if (_routeMenu is { IsOpen: true }) { _routeMenu.IsOpen = false; return; }
+        if (_webUiStyleMenu is { IsOpen: true }) { _webUiStyleMenu.IsOpen = false; return; }
         if (_cts is { IsCancellationRequested: false })
         {
             CancelRunningRequest();
@@ -836,12 +963,18 @@ public partial class QuickSearchWindow
                 }
                 break;
             case "model":
-                OpenWebUiRouteMenu(root);
+                if (!TryOpenWebUiPopover("route"))
+                {
+                    OpenWebUiRouteMenu(root);
+                }
                 break;
             case "style":
                 if (_windowMode == QuickSearchWindowMode.Expanded && StyleSelectorButton.IsEnabled)
                 {
-                    OpenWebUiStyleMenu(root);
+                    if (!TryOpenWebUiPopover("style"))
+                    {
+                        OpenWebUiStyleMenu(root);
+                    }
                 }
                 break;
             case "settings":

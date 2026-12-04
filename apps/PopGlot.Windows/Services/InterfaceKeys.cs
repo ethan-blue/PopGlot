@@ -48,7 +48,6 @@ internal static class InterfaceKeys
         foreach (Window window in app.Windows)
         {
             RefreshHints(window);
-            if (window.FindName("TranslateSection") is FrameworkElement section) RefreshHints(section);
         }
     }
 

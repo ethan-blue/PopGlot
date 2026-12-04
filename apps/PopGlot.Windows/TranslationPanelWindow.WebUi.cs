@@ -3,7 +3,6 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
 using Microsoft.Web.WebView2.Wpf;
-using PopGlot.Windows.Sections;
 using PopGlot.Windows.Services;
 using PopGlot.Windows.Services.AiConnections;
 
@@ -25,11 +24,41 @@ public partial class TranslationPanelWindow
     private int? _copiedComparisonCardIndex;
     private long _copyFeedbackGeneration;
     private System.Windows.Controls.ContextMenu? _webUiLangMenu;
+    private bool _webUiPopoverOpen;
     private readonly Dictionary<int, string> _webUiEditedTranslations = new();
     private string? _lastSnapshotSourceSignature;
     private static readonly JsonElement EmptyWebUiObjectJson = JsonDocument.Parse("{}").RootElement.Clone();
 
+    private void SetWebUiPopoverOpen(bool open)
+    {
+        if (open == _webUiPopoverOpen)
+        {
+            return;
+        }
+        _webUiPopoverOpen = open;
+        if (open)
+        {
+            _openDropDowns++;
+        }
+        else
+        {
+            _openDropDowns = Math.Max(0, _openDropDowns - 1);
+        }
+    }
+
+    internal bool TryOpenWebUiPopover(string kind)
+    {
+        if (!IsWebUiActive || _webView is null)
+        {
+            return false;
+        }
+        CompactWebUiHost.PostSnapshot(_webView, new { type = "openPopover", kind });
+        return true;
+    }
+
     internal bool IsWebUiActive => _webUiEnabled && _webUiReady && _webUiPageReady && WebUiHostContainer?.Visibility == Visibility.Visible;
+
+    internal WebView2? WebViewForTest => _webView;
 
     private void OnWebUiLoaded()
     {
@@ -82,12 +111,21 @@ public partial class TranslationPanelWindow
         {
             return;
         }
+        if (!isVisible)
+        {
+            SetWebUiPopoverOpen(false);
+            if (_webUiPageReady && _webView is not null)
+            {
+                CompactWebUiHost.PostSnapshot(_webView, new { type = "closePopover" });
+            }
+        }
         _webUiIdleSuspender ??= new CompactWebUiHost.WebViewIdleSuspender(this, () => _webView);
         _webUiIdleSuspender.OnVisibilityChanged(isVisible);
     }
 
     private void DisposeWebUi()
     {
+        SetWebUiPopoverOpen(false);
         _webUiPageReady = false;
         _webUiReady = false;
         _webUiIdleSuspender?.Dispose();
@@ -319,6 +357,12 @@ public partial class TranslationPanelWindow
         var statusTone = ResolveFooterStatusTone();
         var routeLabel = RouteSelectorLabel?.Text ?? "模型";
         var styleLabel = StyleSelectorLabel?.Text ?? "准确";
+        var effectiveComparison = GetEffectiveComparisonSettings();
+        var hasAiComparisonRoute = CompactWebUiHost.HasAnyAiComparisonRoute(effectiveComparison);
+        var routeMenu = CompactWebUiHost.BuildRouteMenuSnapshot(includeComparison: true, effectiveComparison: effectiveComparison);
+        var styleMenu = CompactWebUiHost.BuildStyleMenuSnapshot(hasAiComparisonRoute: hasAiComparisonRoute);
+        var languageMenu = CompactWebUiHost.BuildLanguageMenuSnapshot();
+        var styleEnabled = StyleSelectorButton?.IsEnabled == true || hasAiComparisonRoute;
 
         return new
         {
@@ -350,10 +394,13 @@ public partial class TranslationPanelWindow
             showOcrEnglishNotice = OcrEnglishNoticeBar?.Visibility == Visibility.Visible,
             fixedRegion,
             busy = isBusy,
-            comparisonActive = _comparisonActive,
+            comparisonActive = _comparisonActive || (effectiveComparison?.IsComparisonActive == true),
             batchBanner,
             cards,
             translateKeyName = InterfaceKeys.TranslateKeyName,
+            routeMenu,
+            styleMenu,
+            languageMenu,
             footer = new
             {
                 statusText = StatusText?.Text ?? string.Empty,
@@ -362,7 +409,7 @@ public partial class TranslationPanelWindow
                 routeTooltip = RouteText?.ToolTip as string,
                 routeIdleHint = (RouteText?.Opacity ?? 1.0) < 0.9,
                 styleLabel,
-                styleEnabled = StyleSelectorButton?.IsEnabled ?? true,
+                styleEnabled,
                 styleTooltip = StyleSelectorButton?.ToolTip as string ?? TranslationStyleMenu.SupportedToolTip,
                 routeLabel,
                 routeTooltip2 = RouteSelectorButton?.ToolTip as string,
@@ -1022,6 +1069,79 @@ public partial class TranslationPanelWindow
                 }
                 break;
 
+            case "popoverState":
+            {
+                var isOpen = root.TryGetProperty("open", out var openEl) && openEl.ValueKind == JsonValueKind.True;
+                SetWebUiPopoverOpen(isOpen);
+                break;
+            }
+
+            case "selectRoute":
+            {
+                var kind = root.TryGetProperty("kind", out var kEl) && kEl.ValueKind == JsonValueKind.String ? kEl.GetString() : null;
+                var id = root.TryGetProperty("id", out var idEl) && idEl.ValueKind == JsonValueKind.String ? idEl.GetString() : null;
+                if (string.IsNullOrWhiteSpace(kind) || string.IsNullOrWhiteSpace(id)) break;
+                if (string.Equals(kind, "Profile", StringComparison.OrdinalIgnoreCase))
+                {
+                    await SwitchProfileRouteAsync(id);
+                }
+                else if (string.Equals(kind, "CustomApi", StringComparison.OrdinalIgnoreCase))
+                {
+                    await SwitchCustomApiRouteAsync(id);
+                }
+                else if (string.Equals(kind, "FreeProvider", StringComparison.OrdinalIgnoreCase) &&
+                         Enum.TryParse<FreeEngineProvider>(id, ignoreCase: true, out var freeProvider))
+                {
+                    await SwitchPublicRouteAsync(freeProvider);
+                }
+                break;
+            }
+
+            case "toggleComparison":
+                ToggleComparisonModeFromMenu();
+                break;
+
+            case "selectStyle":
+            {
+                var templateId = root.TryGetProperty("templateId", out var tidEl) && tidEl.ValueKind == JsonValueKind.String
+                    ? tidEl.GetString()
+                    : null;
+                if (string.IsNullOrWhiteSpace(templateId)) break;
+                try
+                {
+                    var templates = CoreBridge.ListPromptTemplates();
+                    var chosen = templates.FirstOrDefault(t =>
+                        t.Enabled && string.Equals(t.Id, templateId, StringComparison.Ordinal));
+                    if (chosen is not null)
+                    {
+                        await ChooseStyleAsync(chosen);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    StatusText.Text = $"切换风格失败：{ex.Message}";
+                    PostWebUiToast(StatusText.Text);
+                    PushWebUiSnapshot();
+                }
+                break;
+            }
+
+            case "setSourceLang":
+                if (root.TryGetProperty("tag", out var srcTagEl) && srcTagEl.ValueKind == JsonValueKind.String)
+                {
+                    SourceLangCombo.SelectedItem = LanguageCatalog.ResolveSource(srcTagEl.GetString());
+                    PushWebUiSnapshot();
+                }
+                break;
+
+            case "setTargetLang":
+                if (root.TryGetProperty("tag", out var tgtTagEl) && tgtTagEl.ValueKind == JsonValueKind.String)
+                {
+                    TargetLangCombo.SelectedItem = LanguageCatalog.ResolveTarget(tgtTagEl.GetString());
+                    PushWebUiSnapshot();
+                }
+                break;
+
             case "openStyleMenu":
                 OpenWebUiStyleMenu(root);
                 break;
@@ -1380,10 +1500,16 @@ public partial class TranslationPanelWindow
                 }
                 break;
             case "model":
-                OpenWebUiRouteMenu(root);
+                if (!TryOpenWebUiPopover("route"))
+                {
+                    OpenWebUiRouteMenu(root);
+                }
                 break;
             case "style":
-                OpenWebUiStyleMenu(root);
+                if (!TryOpenWebUiPopover("style"))
+                {
+                    OpenWebUiStyleMenu(root);
+                }
                 break;
             case "settings":
                 _openSettings?.Invoke(null);

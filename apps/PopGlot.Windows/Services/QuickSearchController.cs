@@ -72,11 +72,6 @@ internal static class QuickSearchLivePolicy
             return new LiveTranslateGuardResult(false, MyMemoryTooLongHint);
         }
 
-        if (effective == FreeEngineProvider.Youdao &&
-            FreeTranslateService.IsYoudaoTooLongOrMultiSentence(trimmed))
-        {
-            return new LiveTranslateGuardResult(false, YoudaoTooLongHint);
-        }
 
         return new LiveTranslateGuardResult(true, null);
     }
@@ -277,7 +272,10 @@ internal sealed class QuickSearchState
             return true;
         }
 
-        AccumulatedText = update.AccumulatedText;
+        AccumulatedText = !update.HasMaterializedAccumulatedText &&
+                          update.DeltaStartOffset == AccumulatedText.Length
+            ? string.Concat(AccumulatedText, update.Delta)
+            : (update.AccumulatedText ?? string.Empty);
         IsResultVisible = true;
         IsStreamLayerVisible = true;
         IsRichBoxVisible = false;

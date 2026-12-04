@@ -30,6 +30,8 @@ internal static class DirectTests
     }
     private static HttpResponseMessage Json(object value) => new(HttpStatusCode.OK)
     { Content = new StringContent(JsonSerializer.Serialize(value), Encoding.UTF8, "application/json") };
+    private static string? _lastSeenReasoningJson;
+    private static int? _lastHadReasoningProperty;
     private sealed class Handler : HttpMessageHandler
     {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
@@ -64,6 +66,8 @@ internal static class DirectTests
             Program.Assert(uri.AbsolutePath == "/v1/responses", "use public Responses API");
             if (_scenario == "hold") { _requestEntered!.TrySetResult(); await Task.Delay(Timeout.Infinite, ct); }
             var text = await request.Content!.ReadAsStringAsync(ct); using var doc = JsonDocument.Parse(text); var root = doc.RootElement;
+            _lastHadReasoningProperty = root.TryGetProperty("reasoning", out var reasoningProp) ? 1 : 0;
+            _lastSeenReasoningJson = _lastHadReasoningProperty == 1 ? reasoningProp.GetRawText() : null;
             if (_expectedContext is { } inference)
                 Program.Assert(root.GetProperty("model").GetString() == inference.Model,
                     "an in-flight request must keep its captured model when the editable profile changes");
@@ -149,6 +153,49 @@ internal static class DirectTests
         Program.Assert(session.Stage == TranslationSessionStage.Completed && session.TextExecutor == TranslationTextExecutor.ChatGptDirect, "main route dispatches direct HTTP without spawning CLI");
         var summary = await coordinator.RunTextTaskAsync("Hello world", "en", "zh", TextTaskKind.Summarize);
         Program.Assert(summary.DirectDiagnostics is not null && summary.CliDiagnostics is null && summary.Diagnostics?.StatusCode == 200, "summary carries real HTTP diagnostics");
+        Program.Assert(_lastHadReasoningProperty == 0, "auto reasoning on ChatGPT Direct must omit reasoning instead of sending low");
+        Program.Assert(summary.DirectDiagnostics!.EffectiveReasoning == "omitted/follow-service" && summary.DirectDiagnostics.UpstreamConfirmed && summary.DirectDiagnostics.HasResponseBody, "direct diagnostics must report omitted/confirmed/body state");
+
+        // Off without none support must fail loudly instead of silently downgrading to minimal.
+        var rejectedOff = false;
+        try
+        {
+            using var gpt5 = new ChatGptDirectBackend(new DirectConnectionSettings
+            {
+                AccountId = profile.DirectConnection!.AccountId,
+                Enabled = profile.DirectConnection.Enabled,
+                ModelId = "gpt-5",
+            }, "off");
+            await gpt5.RunAsync("inst", "Closed loop", _ => { }, CancellationToken.None);
+        }
+        catch (InvalidOperationException ex) when (ex.Message.Contains("minimal", StringComparison.Ordinal))
+        {
+            rejectedOff = true;
+        }
+        Program.Assert(rejectedOff, "ChatGPT Direct off on gpt-5 must reject loudly instead of coercing to minimal");
+
+        // Explicit High sends high; Off on gpt-5.1 sends none.
+        using (var gpt5High = new ChatGptDirectBackend(new DirectConnectionSettings
+        {
+            AccountId = profile.DirectConnection!.AccountId,
+            Enabled = profile.DirectConnection.Enabled,
+            ModelId = "gpt-5",
+        }, "high"))
+        {
+            await gpt5High.RunAsync("You translate text.\nPGMETA-1234", "Closed loop", _ => { }, CancellationToken.None);
+            Program.Assert(_lastSeenReasoningJson?.Contains("\"high\"", StringComparison.Ordinal) == true, "high effort sent on wire");
+        }
+        using (var gpt51Off = new ChatGptDirectBackend(new DirectConnectionSettings
+        {
+            AccountId = profile.DirectConnection!.AccountId,
+            Enabled = profile.DirectConnection.Enabled,
+            ModelId = "gpt-5.1",
+        }, "off"))
+        {
+            await gpt51Off.RunAsync("You translate text.\nPGMETA-1234", "Closed loop", _ => { }, CancellationToken.None);
+            Program.Assert(_lastSeenReasoningJson?.Contains("\"none\"", StringComparison.Ordinal) == true, "gpt-5.1 off sends none");
+        }
+
         Program.Assert(ProfileManager.TrySwitchActiveProfile(profile.Id, out _), "quick switch supports saved direct login");
     }
     public static async Task AccountAndModelSnapshotIsolation()

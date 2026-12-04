@@ -236,6 +236,29 @@ internal static partial class CoreBridge
     }
 
     /// <summary>
+    /// 后台线程校验整组自定义模板并一次性原子替换（Rust 侧校验内置 ID 保护、
+    /// 配额与字段规则，失败时原模板、激活模板与磁盘文件均不受影响），返回替换前的
+    /// 自定义模板快照。走独立的 Prompt 串行队列。
+    /// </summary>
+    public static Task<IReadOnlyList<PromptTemplateDto>> ReplacePromptTemplatesAsync(
+        IReadOnlyList<PromptTemplateDto> templates,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(templates);
+        var normalized = templates
+            .Select(template => template with
+            {
+                PastRevisions = template.PastRevisions is { Count: > 0 } ? template.PastRevisions : null,
+            })
+            .ToList();
+        var templatesJson = JsonSerializer.Serialize(normalized, PromptJsonOptions);
+        return RunPromptPersistenceAsync(
+            () => EnsurePromptSuccess<IReadOnlyList<PromptTemplateDto>>(Invoke(
+                () => NativeMethods.ReplacePromptTemplates(templatesJson))),
+            cancellationToken);
+    }
+
+    /// <summary>
     /// 编译预览：把模板与变量交给核心的白名单占位符纯函数编译器。纯本地计算，
     /// 零网络、不发翻译请求、不触碰任何持久化状态，可在 UI 线程直接调用。
     /// </summary>
@@ -1074,12 +1097,29 @@ internal static partial class CoreBridge
     /// </summary>
     public static SessionCharBudgetDto PlanSessionBudget(ProviderSettings? settings = null)
     {
-        var contextTokens = settings?.ContextTokens ?? 0;
-        var outputTokens = settings?.OutputTokens ?? 0;
-        var reasoning = settings?.ReasoningLevel?.Trim().ToLowerInvariant() switch
-        { "off" => 1u, "low" => 2u, "medium" => 3u, "high" => 4u, _ => 0u };
+        if (settings is not null)
+        {
+            var assessment = AssessGenerationPolicy(settings, forVision: false);
+            if (assessment.MaxSegmentChars <= 0)
+            {
+                throw new InvalidOperationException(
+                    assessment.ConflictReason
+                    ?? "上下文或输出预算无法容纳所选思考级别及完整译文，请降低思考程度或调整上下文和输出上限。");
+            }
+            return new SessionCharBudgetDto(assessment.MaxSegmentChars, assessment.MaxSegments);
+        }
         return EnsureSuccess<SessionCharBudgetDto>(Invoke(() =>
-            NativeMethods.SessionCharBudget(contextTokens, outputTokens, reasoning)));
+            NativeMethods.SessionCharBudget(0, 0, 0)));
+    }
+
+    public static GenerationPolicyAssessmentDto AssessGenerationPolicy(
+        ProviderSettings settings,
+        bool forVision = false)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        var json = JsonSerializer.Serialize(settings, JsonOptions);
+        return EnsureSuccess<GenerationPolicyAssessmentDto>(Invoke(() =>
+            NativeMethods.AssessGenerationPolicy(json, forVision ? (byte)1 : (byte)0)));
     }
 
     public static void CancelActiveRequest()
@@ -1412,6 +1452,43 @@ internal sealed record NetworkProxyConfigDto(
     bool BypassLocal = true,
     string? NoProxy = null);
 
+internal enum GenerationCapabilityMode
+{
+    FollowModel,
+    None,
+    Effort,
+    EffortWithNone,
+    Toggle,
+    ManualBudget,
+    AdaptiveEffort,
+    ThinkingLevel,
+}
+
+internal sealed record GenerationPolicyAssessmentDto(
+    ProviderType ProviderType,
+    string RawModelId,
+    GenerationCapabilityMode EffectiveCapabilityMode,
+    string CapabilitySource,
+    string CapabilityLabel,
+    bool SupportsThinkingControl,
+    bool SupportsOff,
+    IReadOnlyList<string> SupportedLevels,
+    bool OmitsReasoningControl,
+    string EffectiveLevelLabel,
+    string WireControlPreview,
+    string OutputCapField,
+    bool SharesOutputBudget,
+    bool UsesManualBudget,
+    uint ManualThinkingBudget,
+    uint ReservedThinkingTokens,
+    uint MinRequiredOutputTokens,
+    uint EffectiveOutputTokensPreview,
+    int MaxSegmentChars,
+    int MaxSegments,
+    bool IsValid,
+    string? ConflictReason,
+    IReadOnlyList<string> Notes);
+
 internal sealed record ProviderSettings(
     uint SchemaVersion,
     ProviderType ProviderType,
@@ -1443,7 +1520,9 @@ internal sealed record ProviderSettings(
     /// <summary>单次请求输出上限 tokens；0 = 自适应（按原文长度预算）。</summary>
     uint OutputTokens = 0,
     /// <summary>可选的单请求代理覆盖；为 null 时跟随全局 ConfigureNetworkProxy。</summary>
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] NetworkProxyConfigDto? Proxy = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] NetworkProxyConfigDto? Proxy = null,
+    GenerationCapabilityMode CapabilityMode = GenerationCapabilityMode.FollowModel,
+    string CompatibleModelId = "")
 {
     public bool VisionIsConfigured => SupportsVision && !string.IsNullOrWhiteSpace(VisionModel);
     public bool TextIsConfigured => SupportsText && !string.IsNullOrWhiteSpace(TextModel);
@@ -1663,7 +1742,16 @@ internal sealed record ProviderDiagnostics(
     string Endpoint,
     byte Attempts,
     ushort StatusCode,
-    ulong ElapsedMs);
+    ulong ElapsedMs,
+    ulong ResponseHeadersMs = 0,
+    ulong? FirstWireEventMs = null,
+    ulong? FirstDeltaMs = null,
+    ulong RetryDelayMs = 0,
+    string ModelId = "",
+    string? FinishReason = null,
+    string? EffectiveReasoning = null,
+    bool UpstreamConfirmed = false,
+    bool HasResponseBody = false);
 
 /// <summary>
 /// P05: diagnostics for a CLI-executed turn. Deliberately a SEPARATE type
@@ -1679,7 +1767,12 @@ internal sealed record CliBackendDiagnostics(
     ulong? TurnElapsedMs,
     bool? ToolReportedCompletion,
     ulong? RequestPreparationMs = null,
-    ulong? FirstProtocolDeltaMs = null);
+    ulong? FirstProtocolDeltaMs = null,
+    string? FinishReason = null,
+    string? EffectiveReasoning = null,
+    bool? UpstreamConfirmed = null,
+    bool? HasResponseBody = null,
+    int Attempts = 1);
 
 internal sealed record TranslationResponse(
     TranslationResult Result,
@@ -1694,5 +1787,13 @@ internal sealed record TranslationResponse(
     public string EngineLabel => OverrideEngineLabel ?? (IsFreeEngine ? "免费引擎" : Diagnostics?.ProviderType.ToString() ?? CliDiagnostics?.Backend ?? "模型引擎");
     public ulong ElapsedMs => CliDiagnostics?.TurnElapsedMs ?? Diagnostics?.ElapsedMs ?? 0;
 }
-internal sealed record DirectBackendDiagnostics(string Backend, string? ModelId, ulong? PreparationMs, ulong? FirstProtocolDeltaMs);
+internal sealed record DirectBackendDiagnostics(
+    string Backend,
+    string? ModelId,
+    ulong? PreparationMs,
+    ulong? FirstProtocolDeltaMs,
+    string? FinishReason = null,
+    string? EffectiveReasoning = null,
+    bool UpstreamConfirmed = false,
+    bool HasResponseBody = false);
 

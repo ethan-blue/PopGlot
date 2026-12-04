@@ -77,6 +77,48 @@ internal static partial class CustomTranslationApi
         return item with { Id = id, Name = name };
     }
 
+    internal static CustomTranslationApiStore LoadStoreStrict()
+    {
+        lock (StoreGate)
+        {
+            var listPath = ListConfigPath;
+            var legacyPath = ConfigPath;
+
+            if (File.Exists(listPath))
+            {
+                var store = JsonSerializer.Deserialize<CustomTranslationApiStore>(File.ReadAllText(listPath))
+                    ?? throw new JsonException("自定义翻译 API 配置文件格式无效。");
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+                var items = new List<CustomTranslationApiOptions>();
+                foreach (var raw in store.Items ?? [])
+                {
+                    var normalized = NormalizeEntry(raw);
+                    if (seen.Add(normalized.Id))
+                    {
+                        items.Add(normalized);
+                    }
+                }
+                var activeId = !string.IsNullOrWhiteSpace(store.ActiveId) && items.Any(x => x.Id == store.ActiveId)
+                    ? store.ActiveId
+                    : items.FirstOrDefault(x => x.IsEnabled)?.Id ?? items.FirstOrDefault()?.Id;
+                return new CustomTranslationApiStore(activeId, items.AsReadOnly());
+            }
+
+            if (File.Exists(legacyPath))
+            {
+                var legacy = JsonSerializer.Deserialize<CustomTranslationApiOptions>(File.ReadAllText(legacyPath))
+                    ?? throw new JsonException("旧版自定义翻译 API 配置文件格式无效。");
+                if (!string.IsNullOrWhiteSpace(legacy.Endpoint))
+                {
+                    var normalized = NormalizeEntry(legacy, "default");
+                    return new CustomTranslationApiStore(normalized.Id, [normalized]);
+                }
+            }
+
+            return new CustomTranslationApiStore(null, []);
+        }
+    }
+
     internal static CustomTranslationApiStore LoadStore()
     {
         lock (StoreGate)
@@ -486,7 +528,7 @@ internal static partial class CustomTranslationApi
 
     internal static async Task<TranslationResponse> TranslateAsync(string text, string source, string target,
         FreeEngineAuthorization authorization, CancellationToken cancellationToken,
-        CustomTranslationApiOptions? optionsOverride = null, string? keyOverride = null)
+        CustomTranslationApiOptions? optionsOverride = null, string? keyOverride = null, bool clearKey = false)
     {
         var options = optionsOverride ?? Load();
         if (!options.IsEnabled)
@@ -495,7 +537,9 @@ internal static partial class CustomTranslationApi
                 TranslationErrorKind.Configuration,
                 $"自定义翻译 API「{options.Name}」已在设置中停用。");
         }
-        var key = keyOverride ?? LoadApiKeyFor(options) ?? string.Empty;
+        var key = clearKey
+            ? string.Empty
+            : (keyOverride is not null ? keyOverride : LoadApiKeyFor(options) ?? string.Empty);
         if (!OutboundPolicy.TryAuthorizeCustomApi(authorization.Settings, options, key, out var denial, out _))
         {
             throw new TranslationErrorException(

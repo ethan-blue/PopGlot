@@ -64,6 +64,8 @@ internal enum FreeEngineProvider
     Auto,
     Custom,
     Yandex,
+    Tencent,
+    Volcengine,
 }
 
 /// <summary>
@@ -105,7 +107,6 @@ internal static class FreeTranslateService
     private const int CacheCapacity = 256;
     private const long CacheMaxBytes = 16 * 1024 * 1024;
     private const int MaxSourceCharacters = 5_000;
-    private const int YoudaoMaxSourceCharacters = 120;
     // MyMemory's documented `q` contract is byte based rather than character
     // based. Reject locally before authorization is consumed or a body is sent.
     internal const int MyMemoryMaxQueryBytes = 500;
@@ -232,7 +233,7 @@ internal static class FreeTranslateService
             recommendedChunkChars = 0;
             return false;
         }
-        if (provider is FreeEngineProvider.Google or FreeEngineProvider.Youdao or FreeEngineProvider.Custom or FreeEngineProvider.Yandex)
+        if (provider is FreeEngineProvider.Google or FreeEngineProvider.Custom or FreeEngineProvider.Yandex or FreeEngineProvider.Tencent or FreeEngineProvider.Volcengine)
         {
             recommendedChunkChars = 0;
             return false;
@@ -287,6 +288,18 @@ internal static class FreeTranslateService
             FreeEngineProvider.Yandex,
             YandexPublicTranslation.BuildRequest),
         new FreeEndpoint(
+            FreeEndpointCatalog.HostOf(FreeEndpointCatalog.TencentTranslateUrl),
+            static (_, _, _) => FreeEndpointCatalog.TencentTranslateUrl,
+            TencentPublicTranslation.ParseResponse,
+            FreeEngineProvider.Tencent,
+            TencentPublicTranslation.BuildRequest),
+        new FreeEndpoint(
+            FreeEndpointCatalog.HostOf(FreeEndpointCatalog.VolcengineTranslateUrl),
+            static (_, _, _) => FreeEndpointCatalog.VolcengineTranslateUrl,
+            VolcenginePublicTranslation.ParseResponse,
+            FreeEngineProvider.Volcengine,
+            VolcenginePublicTranslation.BuildRequest),
+        new FreeEndpoint(
             FreeEndpointCatalog.HostOf(FreeEndpointCatalog.GtxSingleUrl),
             static (sl, tl, q) => FreeEndpointCatalog.GtxSingleUrl
                 .Replace("{sl}", sl)
@@ -306,12 +319,6 @@ internal static class FreeTranslateService
             ParseMyMemory,
             FreeEngineProvider.MyMemory,
             static (sl, tl, q) => BuildMyMemoryRequest(sl, tl, q)),
-        new FreeEndpoint(
-            FreeEndpointCatalog.HostOf(FreeEndpointCatalog.YoudaoDictUrl),
-            static (_, _, q) => FreeEndpointCatalog.YoudaoDictUrl
-                .Replace("{q}", Uri.EscapeDataString(q)),
-            ParseYoudao,
-            FreeEngineProvider.Youdao),
     ];
 
     public static async Task<TranslationResponse> TranslateAsync(
@@ -348,6 +355,8 @@ internal static class FreeTranslateService
         }
 
         var selected = provider ?? authorization.ResolvedProvider ?? ReadSelectedProvider();
+        if (selected == FreeEngineProvider.Youdao)
+            throw new FreeTranslateException(FreeTranslateFailureKind.Configuration, "该公共线路已移除，请选择其他翻译线路。");
         var isAuto = selected == FreeEngineProvider.Auto || authorization.WasAutoSelected;
         var effective = selected == FreeEngineProvider.Auto ? SelectAutoProvider(trimmed, sl, tl) : selected;
         if (IsRouteDisabledInSettings(effective))
@@ -377,7 +386,8 @@ internal static class FreeTranslateService
                     OverrideEngineLabel = $"{EngineWording.AutoEngineName} · {EngineWording.NameFor(effective)}",
                 };
             }
-            if (effective is FreeEngineProvider.Youdao or FreeEngineProvider.Yandex && string.IsNullOrEmpty(response.OverrideEngineLabel))
+            if (effective is FreeEngineProvider.Yandex or FreeEngineProvider.Tencent or FreeEngineProvider.Volcengine &&
+                string.IsNullOrEmpty(response.OverrideEngineLabel))
             {
                 return response with
                 {
@@ -423,10 +433,6 @@ internal static class FreeTranslateService
         if (selected == FreeEngineProvider.MyMemory)
         {
             sl = ResolveMyMemorySource(sl, trimmed);
-        }
-        if (selected == FreeEngineProvider.Youdao)
-        {
-            ValidateYoudaoRequest(trimmed, sl, tl);
         }
 
         var cacheKey = $"{selected}|{sl}|{tl}|{trimmed}";
@@ -612,14 +618,15 @@ internal static class FreeTranslateService
                     }
                     if (string.IsNullOrWhiteSpace(translated))
                     {
-                        if (endpoint.Provider == FreeEngineProvider.Youdao && IsYoudaoNoEntryResponse(json))
-                        {
-                            lastError = new FreeTranslateException(
-                                FreeTranslateFailureKind.Unavailable,
-                                "有道词典未收录该句释义（仅适合中英单词与短语），建议使用 Google、Bing 或 AI 引擎。");
-                            continue;
-                        }
                         lastError = UnparsableResponseError();
+                        continue;
+                    }
+                    if (endpoint.Provider is FreeEngineProvider.Tencent or FreeEngineProvider.Volcengine &&
+                        PublicTranslationEchoGuard.LooksLikeEcho(trimmed, translated, sl, tl))
+                    {
+                        lastError = new FreeTranslateException(
+                            FreeTranslateFailureKind.Unavailable,
+                            "免费翻译服务未返回有效译文（仅原样返回原文），请确认语言方向或切换其他线路。");
                         continue;
                     }
 
@@ -734,15 +741,7 @@ internal static class FreeTranslateService
             tl = "zh-CN";
         }
 
-        var isShortLookup = IsYoudaoShortLookup(trimmed, sl, tl);
-        var youdaoFallbackEligible = !isShortLookup &&
-            IsYoudaoLanguagePairSupported(sl, tl) &&
-            !IsYoudaoTooLongOrMultiSentence(trimmed);
-        var candidates = new List<FreeEngineProvider>(4);
-        if (isShortLookup)
-        {
-            candidates.Add(FreeEngineProvider.Youdao);
-        }
+        var candidates = new List<FreeEngineProvider>(3);
         // The anonymous Bing web protocol may return 401 even with a fresh token.
         // Do not route an unsuspecting first Auto query there without positive evidence.
         if (ProviderLastSuccessOrder(FreeEngineProvider.Bing) > 0 ||
@@ -768,10 +767,6 @@ internal static class FreeTranslateService
         }
 
         var enabledCandidates = candidates.Where(p => !IsRouteDisabled(p)).ToList();
-        if (enabledCandidates.Count == 0 && youdaoFallbackEligible && !IsRouteDisabled(FreeEngineProvider.Youdao))
-        {
-            enabledCandidates.Add(FreeEngineProvider.Youdao);
-        }
         if (enabledCandidates.Count == 0)
         {
             throw new FreeTranslateException(
@@ -802,21 +797,11 @@ internal static class FreeTranslateService
             }
         }
 
-        int ShapeRank(FreeEngineProvider p) => isShortLookup
-            ? p switch
-            {
-                FreeEngineProvider.Youdao => 0,
-                FreeEngineProvider.Bing => 1,
-                FreeEngineProvider.Google => 2,
-                FreeEngineProvider.MyMemory => 3,
-                _ => 4,
-            }
-            : p switch
+        int ShapeRank(FreeEngineProvider p) => p switch
             {
                 FreeEngineProvider.Bing => 0,
                 FreeEngineProvider.Google => 1,
                 FreeEngineProvider.MyMemory => 2,
-                FreeEngineProvider.Youdao => 3,
                 _ => 4,
             };
 
@@ -863,13 +848,13 @@ internal static class FreeTranslateService
             FreeEndpointCatalog.HostOf(FreeEndpointCatalog.DictChromeExUrl),
         ],
         FreeEngineProvider.Yandex => [FreeEndpointCatalog.HostOf(FreeEndpointCatalog.YandexTranslateUrl)],
+        FreeEngineProvider.Tencent => [FreeEndpointCatalog.HostOf(FreeEndpointCatalog.TencentTranslateUrl)],
+        FreeEngineProvider.Volcengine => [FreeEndpointCatalog.HostOf(FreeEndpointCatalog.VolcengineTranslateUrl)],
         FreeEngineProvider.MyMemory => [FreeEndpointCatalog.HostOf(FreeEndpointCatalog.MyMemoryUrl)],
-        FreeEngineProvider.Youdao => [FreeEndpointCatalog.HostOf(FreeEndpointCatalog.YoudaoDictUrl)],
         FreeEngineProvider.Bing => [FreeEndpointCatalog.HostOf(FreeEndpointCatalog.BingTranslateUrl)],
         FreeEngineProvider.Auto =>
         [
             FreeEndpointCatalog.HostOf(FreeEndpointCatalog.BingTranslateUrl),
-            FreeEndpointCatalog.HostOf(FreeEndpointCatalog.YoudaoDictUrl),
             FreeEndpointCatalog.HostOf(FreeEndpointCatalog.GtxSingleUrl),
         ],
         _ => [],
@@ -943,7 +928,6 @@ internal static class FreeTranslateService
         {
             FreeEngineProvider.Auto => new[]
             {
-                (Provider: FreeEngineProvider.Youdao, Host: FreeEndpointCatalog.HostOf(FreeEndpointCatalog.YoudaoDictUrl)),
                 (Provider: FreeEngineProvider.Google, Host: FreeEndpointCatalog.HostOf(FreeEndpointCatalog.GoogleWebsiteUrl)),
             }
             .Where(item => !settings.IsFreeRouteDisabled(item.Provider))
@@ -1076,13 +1060,17 @@ internal static class FreeTranslateService
     private static string TransportCooldownMessage(FreeEngineProvider provider) => provider switch
     {
         FreeEngineProvider.Google =>
-            "当前网络无法直连 Google 公共线路，可切换 Bing / 有道词典 / MyMemory，或检查代理设置。",
+            "当前网络无法直连 Google 公共线路，可切换 Bing / MyMemory，或检查代理设置。",
         FreeEngineProvider.Bing =>
-            "未能连接微软翻译服务。可检查代理设置，或切换有道词典 / MyMemory。",
+            "未能连接微软翻译服务。可检查代理设置，或切换MyMemory。",
         FreeEngineProvider.Youdao =>
             "当前网络无法连接有道词典，可切换 Bing / MyMemory，或检查网络设置。",
         FreeEngineProvider.MyMemory =>
-            "当前网络无法连接 MyMemory，可切换 Bing / 有道词典，或检查网络与代理设置。",
+            "当前网络无法连接 MyMemory，可切换 Bing，或检查网络与代理设置。",
+        FreeEngineProvider.Tencent =>
+            "当前网络无法连接腾讯翻译公共线路，可检查网络与代理设置，或手动切换火山翻译 / 其他线路。",
+        FreeEngineProvider.Volcengine =>
+            "当前网络无法连接火山翻译公共线路，可检查网络与代理设置，或手动切换其他线路。",
         _ =>
             "当前所有公共翻译线路均暂时不可达，可检查网络或代理设置，或在设置中配置自己的模型服务。",
     };
@@ -1133,377 +1121,6 @@ internal static class FreeTranslateService
             payload.Write(chunk, 0, read);
         }
         return Encoding.UTF8.GetString(payload.ToArray());
-    }
-
-    // ================= Youdao Dictionary Route =================
-
-    internal static bool IsYoudaoLanguagePairSupported(string sourceLang, string targetLang)
-    {
-        var sl = LanguageCatalog.Normalize(sourceLang);
-        var tl = LanguageCatalog.Normalize(targetLang);
-        if (tl == LanguageCatalog.Auto)
-        {
-            tl = "zh-CN";
-        }
-        var targetOk = tl is "zh-CN" or "zh-TW" or "en";
-        var sourceOk = sl is LanguageCatalog.Auto or "zh-CN" or "zh-TW" or "en";
-        return targetOk && sourceOk;
-    }
-
-    internal static bool IsYoudaoShortLookup(string text, string sourceLang, string targetLang)
-    {
-        if (string.IsNullOrWhiteSpace(text) || text.Length > 40)
-        {
-            return false;
-        }
-        if (!IsYoudaoLanguagePairSupported(sourceLang, targetLang) || IsYoudaoTooLongOrMultiSentence(text))
-        {
-            return false;
-        }
-        var trimmed = text.Trim();
-        foreach (var ch in trimmed)
-        {
-            if (ch is '.' or '。' or '!' or '！' or '?' or '？' or ',' or '，' or '、' or ';' or '；' or ':' or '：')
-            {
-                return false;
-            }
-        }
-        if (ContainsCjk(trimmed))
-        {
-            // Chinese/CJK phrases have no spaces between words; dict.youdao.com only
-            // reliably serves dictionary entries for single words/idioms (<= 6 chars),
-            // not multi-clause sentences.
-            return trimmed.Length <= 6;
-        }
-        var words = trimmed.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-        return words.Length <= 3;
-    }
-
-    private static bool ContainsCjk(string text)
-    {
-        foreach (var ch in text)
-        {
-            if (ch is (>= '\u3400' and <= '\u4DBF') or (>= '\u4E00' and <= '\u9FFF') or (>= '\uF900' and <= '\uFAFF'))
-            {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static bool IsYoudaoNoEntryResponse(string json)
-    {
-        try
-        {
-            using var document = JsonDocument.Parse(json);
-            var root = document.RootElement;
-            return root.ValueKind == JsonValueKind.Object &&
-                   root.TryGetProperty("meta", out var meta) &&
-                   meta.ValueKind == JsonValueKind.Object;
-        }
-        catch (JsonException)
-        {
-            return false;
-        }
-    }
-
-    internal static bool IsYoudaoTooLongOrMultiSentence(string text)
-    {
-        if (string.IsNullOrWhiteSpace(text))
-        {
-            return false;
-        }
-        if (text.Length > YoudaoMaxSourceCharacters)
-        {
-            return true;
-        }
-        var lines = text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        if (lines.Length > 1)
-        {
-            return true;
-        }
-        return IsMultiSentence(text);
-    }
-
-    private static bool IsMultiSentence(string text)
-    {
-        for (var i = 0; i < text.Length - 1; i++)
-        {
-            var ch = text[i];
-            if (ch is '。' or '！' or '？')
-            {
-                if (HasSubstantiveContentAfter(text, i + 1))
-                {
-                    return true;
-                }
-                continue;
-            }
-
-            if (ch is '!' or '?' or '.')
-            {
-                if (!char.IsWhiteSpace(text[i + 1]))
-                {
-                    continue;
-                }
-                if (ch == '.' && IsLikelyAbbreviation(text, i))
-                {
-                    continue;
-                }
-                if (HasSubstantiveContentAfter(text, i + 1))
-                {
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-
-    private static bool IsLikelyAbbreviation(string text, int dotIndex)
-    {
-        var start = dotIndex - 1;
-        while (start >= 0 && char.IsLetter(text[start]))
-        {
-            start--;
-        }
-        var tokenLength = dotIndex - 1 - start;
-        if (tokenLength <= 0 || tokenLength > 3)
-        {
-            return false;
-        }
-        var token = text.Substring(start + 1, tokenLength);
-        return token.Equals("Mr", StringComparison.OrdinalIgnoreCase) ||
-               token.Equals("Mrs", StringComparison.OrdinalIgnoreCase) ||
-               token.Equals("Ms", StringComparison.OrdinalIgnoreCase) ||
-               token.Equals("Dr", StringComparison.OrdinalIgnoreCase) ||
-               token.Equals("St", StringComparison.OrdinalIgnoreCase) ||
-               token.Equals("vs", StringComparison.OrdinalIgnoreCase) ||
-               token.Equals("etc", StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static bool HasSubstantiveContentAfter(string text, int startIndex)
-    {
-        var letterCount = 0;
-        for (var i = startIndex; i < text.Length; i++)
-        {
-            if (char.IsLetterOrDigit(text[i]))
-            {
-                letterCount++;
-                if (letterCount >= 2)
-                {
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-
-    private static void ValidateYoudaoRequest(string trimmed, string sl, string tl)
-    {
-        if (!IsYoudaoLanguagePairSupported(sl, tl))
-        {
-            throw new FreeTranslateException(
-                FreeTranslateFailureKind.Unavailable,
-                "有道词典仅支持中英单词与短语，长句建议切换 Bing 或自建引擎");
-        }
-        if (IsYoudaoTooLongOrMultiSentence(trimmed))
-        {
-            throw new FreeTranslateException(
-                FreeTranslateFailureKind.LongContent,
-                "有道词典仅支持中英单词与短语，长句建议切换 Bing 或自建引擎");
-        }
-    }
-
-    internal static (string Translated, string Phonetic) ParseYoudao(string json)
-    {
-        using var document = JsonDocument.Parse(json);
-        var root = document.RootElement;
-        if (root.ValueKind != JsonValueKind.Object)
-        {
-            return (string.Empty, string.Empty);
-        }
-
-        var phonetic = string.Empty;
-        var definitions = new List<string>();
-
-        if (root.TryGetProperty("ec", out var ec) && ec.ValueKind == JsonValueKind.Object &&
-            ec.TryGetProperty("word", out var ecWord))
-        {
-            ExtractYoudaoWordEntries(ecWord, definitions, ref phonetic);
-        }
-
-        if (definitions.Count == 0 &&
-            root.TryGetProperty("ce", out var ce) && ce.ValueKind == JsonValueKind.Object &&
-            ce.TryGetProperty("word", out var ceWord))
-        {
-            ExtractYoudaoWordEntries(ceWord, definitions, ref phonetic);
-        }
-
-        if (definitions.Count > 0)
-        {
-            return (string.Join("\n", definitions.Take(4)), phonetic);
-        }
-
-        if (root.TryGetProperty("fanyi", out var fanyi) && fanyi.ValueKind == JsonValueKind.Object &&
-            fanyi.TryGetProperty("tran", out var tran) && tran.ValueKind == JsonValueKind.String)
-        {
-            var fanyiText = tran.GetString()?.Trim();
-            if (!string.IsNullOrWhiteSpace(fanyiText))
-            {
-                return (fanyiText, phonetic);
-            }
-        }
-
-        if (root.TryGetProperty("web_trans", out var webTrans) && webTrans.ValueKind == JsonValueKind.Object &&
-            webTrans.TryGetProperty("web-translation", out var webList) && webList.ValueKind == JsonValueKind.Array)
-        {
-            var webValues = new List<string>();
-            foreach (var entry in webList.EnumerateArray())
-            {
-                if (entry.ValueKind != JsonValueKind.Object ||
-                    !entry.TryGetProperty("trans", out var transArray) ||
-                    transArray.ValueKind != JsonValueKind.Array)
-                {
-                    continue;
-                }
-                foreach (var item in transArray.EnumerateArray())
-                {
-                    if (item.ValueKind == JsonValueKind.Object &&
-                        item.TryGetProperty("value", out var val) &&
-                        val.ValueKind == JsonValueKind.String)
-                    {
-                        var v = val.GetString()?.Trim();
-                        if (!string.IsNullOrWhiteSpace(v) && !webValues.Contains(v, StringComparer.Ordinal))
-                        {
-                            webValues.Add(v);
-                        }
-                    }
-                    if (webValues.Count >= 4)
-                    {
-                        break;
-                    }
-                }
-                if (webValues.Count >= 4)
-                {
-                    break;
-                }
-            }
-            if (webValues.Count > 0)
-            {
-                return (string.Join("；", webValues), phonetic);
-            }
-        }
-
-        return (string.Empty, phonetic);
-    }
-
-    private static void ExtractYoudaoWordEntries(
-        JsonElement wordElement,
-        List<string> definitions,
-        ref string phonetic)
-    {
-        IEnumerable<JsonElement> entries = wordElement.ValueKind switch
-        {
-            JsonValueKind.Array => wordElement.EnumerateArray(),
-            JsonValueKind.Object => [wordElement],
-            _ => [],
-        };
-
-        foreach (var word in entries)
-        {
-            if (word.ValueKind != JsonValueKind.Object)
-            {
-                continue;
-            }
-            if (string.IsNullOrEmpty(phonetic))
-            {
-                phonetic = ReadYoudaoPhonetic(word);
-            }
-            if (!word.TryGetProperty("trs", out var trs) || trs.ValueKind != JsonValueKind.Array)
-            {
-                continue;
-            }
-            foreach (var trEntry in trs.EnumerateArray())
-            {
-                if (trEntry.ValueKind != JsonValueKind.Object)
-                {
-                    continue;
-                }
-                // Direct { "pos": "n.", "tran": "..." } shape
-                if (trEntry.TryGetProperty("tran", out var directTran) && directTran.ValueKind == JsonValueKind.String)
-                {
-                    var pos = trEntry.TryGetProperty("pos", out var posProp) && posProp.ValueKind == JsonValueKind.String
-                        ? posProp.GetString()?.Trim()
-                        : null;
-                    var t = directTran.GetString()?.Trim();
-                    if (!string.IsNullOrWhiteSpace(t))
-                    {
-                        definitions.Add(string.IsNullOrWhiteSpace(pos) ? t : $"{pos} {t}");
-                    }
-                    continue;
-                }
-                // Standard jsonapi { "tr": [ { "l": { "i": [ "..." ] } } ] } shape
-                if (!trEntry.TryGetProperty("tr", out var trArray) || trArray.ValueKind != JsonValueKind.Array)
-                {
-                    continue;
-                }
-                foreach (var trItem in trArray.EnumerateArray())
-                {
-                    if (trItem.ValueKind != JsonValueKind.Object ||
-                        !trItem.TryGetProperty("l", out var lObj) || lObj.ValueKind != JsonValueKind.Object ||
-                        !lObj.TryGetProperty("i", out var iVal))
-                    {
-                        continue;
-                    }
-                    if (iVal.ValueKind == JsonValueKind.Array)
-                    {
-                        var parts = new List<string>();
-                        foreach (var part in iVal.EnumerateArray())
-                        {
-                            if (part.ValueKind == JsonValueKind.String)
-                            {
-                                var s = part.GetString()?.Trim();
-                                if (!string.IsNullOrWhiteSpace(s)) parts.Add(s);
-                            }
-                            else if (part.ValueKind == JsonValueKind.Object &&
-                                     part.TryGetProperty("#text", out var textProp) &&
-                                     textProp.ValueKind == JsonValueKind.String)
-                            {
-                                var s = textProp.GetString()?.Trim();
-                                if (!string.IsNullOrWhiteSpace(s)) parts.Add(s);
-                            }
-                        }
-                        if (parts.Count > 0)
-                        {
-                            definitions.Add(string.Join(" ", parts));
-                        }
-                    }
-                    else if (iVal.ValueKind == JsonValueKind.String)
-                    {
-                        var s = iVal.GetString()?.Trim();
-                        if (!string.IsNullOrWhiteSpace(s))
-                        {
-                            definitions.Add(s);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private static string ReadYoudaoPhonetic(JsonElement word)
-    {
-        foreach (var field in new[] { "usphone", "ukphone", "phone" })
-        {
-            if (word.TryGetProperty(field, out var prop) && prop.ValueKind == JsonValueKind.String)
-            {
-                var raw = prop.GetString()?.Trim();
-                if (!string.IsNullOrWhiteSpace(raw))
-                {
-                    return raw.StartsWith('/') && raw.EndsWith('/') ? raw : $"/{raw}/";
-                }
-            }
-        }
-        return string.Empty;
     }
 
     // ================= Microsoft Edge translation =================
@@ -1606,7 +1223,7 @@ internal static class FreeTranslateService
         {
             MarkHostTransportCooldown(bingHost);
             throw new FreeTranslateException(FreeTranslateFailureKind.NetworkOrTimeout,
-                "未能连接微软翻译服务。可检查代理设置，或切换有道词典 / MyMemory。");
+                "未能连接微软翻译服务。可检查代理设置，或切换MyMemory。");
         }
     }
 

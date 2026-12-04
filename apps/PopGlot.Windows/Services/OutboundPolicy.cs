@@ -89,7 +89,7 @@ internal sealed class FreeEngineAuthorization
 internal static class OutboundPolicy
 {
     public const string FreeEngineDestination =
-        "你选中的公共翻译（Google translate.google.com / translate.googleapis.com / clients5.google.com、Bing edge.microsoft.com、有道词典 dict.youdao.com、MyMemory api.mymemory.translated.net，或手动选择的 Yandex translate.yandex.net（不加入自动优选）；选择「自动优选」时每次仅发送给当前选中的那一条）";
+        "你选中的公共翻译（Google translate.google.com / translate.googleapis.com / clients5.google.com、Bing edge.microsoft.com、MyMemory api.mymemory.translated.net，或手动选择的 Yandex translate.yandex.net、腾讯翻译 transmart.qq.com、火山翻译 translate.volcengine.com（均不加入自动优选）；选择「自动优选」时每次仅发送给当前选中的那一条）";
 
     /// <summary>Test seam: where consent is persisted. Production uses the real store.</summary>
     internal static Func<ShellSettings> SettingsLoader { get; set; } = () => ShellSettingsStore.Load();

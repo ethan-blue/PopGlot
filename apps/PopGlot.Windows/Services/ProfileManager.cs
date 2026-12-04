@@ -27,6 +27,8 @@ internal sealed class ProviderProfile
         SupportsVision = source.SupportsVision;
         AllowInsecureTls = source.AllowInsecureTls;
         CredentialTarget = source.CredentialTarget;
+        CredentialOrigin = source.CredentialOrigin;
+        CredentialCleared = source.CredentialCleared;
         IsLocal = source.IsLocal;
         AllowLanEndpoints = source.AllowLanEndpoints;
         LastTestOutcome = source.LastTestOutcome;
@@ -42,6 +44,8 @@ internal sealed class ProviderProfile
         ReasoningLevel = source.ReasoningLevel;
         ContextTokens = source.ContextTokens;
         OutputTokens = source.OutputTokens;
+        CapabilityMode = source.CapabilityMode;
+        CompatibleModelId = source.CompatibleModelId;
         IsEnabled = source.IsEnabled;
     }
 
@@ -61,6 +65,8 @@ internal sealed class ProviderProfile
     public bool SupportsVision { get; set; } = true;
     public bool AllowInsecureTls { get; set; }
     public string CredentialTarget { get; set; } = "PopGlot/provider/openai-default";
+    public string CredentialOrigin { get; set; } = string.Empty;
+    public bool CredentialCleared { get; set; }
     public bool IsLocal { get; set; }
 
     /// <summary>
@@ -75,6 +81,12 @@ internal sealed class ProviderProfile
 
     /// <summary>单次请求输出上限 tokens；0 = 自适应（按原文长度预算）。</summary>
     public uint OutputTokens { get; set; }
+
+    /// <summary>显式能力覆盖；FollowModel 时按模型名或 CompatibleModelId 解析。</summary>
+    public GenerationCapabilityMode CapabilityMode { get; set; } = GenerationCapabilityMode.FollowModel;
+
+    /// <summary>可选兼容官方模型 ID（仅用于能力识别，不改发往上游的模型 ID）。</summary>
+    public string CompatibleModelId { get; set; } = string.Empty;
 
     /// <summary>
     /// Explicit permission for a service on another LAN device. Never derived
@@ -238,6 +250,8 @@ internal sealed class ProviderProfile
             TextModel = string.Empty, SupportsText = true, VisionModel = string.Empty, SupportsVision = false,
             ApiBaseUrl = "https://api.openai.com/v1", TextEndpoint = "/chat/completions", VisionEndpoint = "/chat/completions",
             ExtraHeaders = new Dictionary<string, string>(), VisionProvider = null,
+            AllowInsecureTls = false,
+            AllowLanEndpoints = false,
         } : baseSettings with
         {
             ProviderType = ProviderType,
@@ -250,12 +264,14 @@ internal sealed class ProviderProfile
             AnthropicVersion = AnthropicVersion,
             SupportsText = SupportsText,
             SupportsVision = SupportsVision,
-            AllowInsecureTls = AllowInsecureTls || baseSettings.AllowInsecureTls,
-            AllowLanEndpoints = AllowLanEndpoints || baseSettings.AllowLanEndpoints,
+            AllowInsecureTls = AllowInsecureTls,
+            AllowLanEndpoints = AllowLanEndpoints,
             // 生成参数随引擎：会话块预算与 reasoning 负载都从这里进入核心。
             ReasoningLevel = ServiceDraftCoordinator.NormalizeReasoningLevel(ReasoningLevel),
             ContextTokens = ContextTokens,
             OutputTokens = OutputTokens,
+            CapabilityMode = CapabilityMode,
+            CompatibleModelId = CompatibleModelId?.Trim() ?? string.Empty,
         };
 }
 
@@ -303,6 +319,7 @@ internal sealed class CoreProductConfig
         ActiveProfileId = source.ActiveProfileId;
         VisionProfileId = source.VisionProfileId;
         PreferFreeEngine = source.PreferFreeEngine;
+        LegacyGlobalKeyMigrated = source.LegacyGlobalKeyMigrated;
         Profiles = source.Profiles.Select(p => new ProviderProfile(p)).ToList();
     }
 
@@ -317,6 +334,7 @@ internal sealed class CoreProductConfig
     /// 其它服务，文字翻译也走免费引擎（仅文字；截图的视觉线路不受影响）。
     /// </summary>
     public bool PreferFreeEngine { get; set; }
+    public bool LegacyGlobalKeyMigrated { get; set; }
     public List<ProviderProfile> Profiles { get; set; } = [];
 
     /// <summary>
@@ -478,11 +496,46 @@ internal static class ProfileManager
         {
             _cached = null;
             ConfigPathOverride = null;
+            _pendingLegacyCredentialNotice = null;
+            _activeLegacyCredentialRebindNotice = null;
             Interlocked.Increment(ref _revision);
         }
     }
 
+    internal const string LegacyCredentialRebindNoticeText =
+        "检测到旧版全局 API Key，但无法确认其所属服务来源，已保留旧凭据未自动关联。请在「服务」设置中为对应引擎重新填写并绑定 API Key。";
+
     private static CoreProductConfig? _cached;
+    private static string? _pendingLegacyCredentialNotice;
+    private static string? _activeLegacyCredentialRebindNotice;
+
+    public static string? TakeLegacyCredentialNotice()
+    {
+        lock (Gate)
+        {
+            var notice = _pendingLegacyCredentialNotice;
+            _pendingLegacyCredentialNotice = null;
+            return notice;
+        }
+    }
+
+    public static string? GetLegacyCredentialRebindNotice()
+    {
+        lock (Gate)
+        {
+            if (string.IsNullOrWhiteSpace(_activeLegacyCredentialRebindNotice))
+            {
+                return null;
+            }
+            if (!HasNonEmptyLegacyGlobalKey())
+            {
+                _activeLegacyCredentialRebindNotice = null;
+                _pendingLegacyCredentialNotice = null;
+                return null;
+            }
+            return _activeLegacyCredentialRebindNotice;
+        }
+    }
 
     private static string EffectivePath =>
         ConfigPathOverride ?? ConfigPath;
@@ -496,9 +549,10 @@ internal static class ProfileManager
                 return _cached.Clone();
             }
             var path = EffectivePath;
+            var profileFileExists = File.Exists(path);
             try
             {
-                if (File.Exists(path))
+                if (profileFileExists)
                 {
                     var json = File.ReadAllText(path);
                     var config = JsonSerializer.Deserialize<CoreProductConfig>(json);
@@ -523,11 +577,35 @@ internal static class ProfileManager
                             // the right to receive content.
                             config.SchemaVersion = 7;
                         }
-                        if (originalVersion < 7)
+                        var migratedLegacyKey = false;
+                        var markedCleanNoLegacyKey = false;
+                        if (!config.LegacyGlobalKeyMigrated)
+                        {
+                            if (!HasNonEmptyLegacyGlobalKey())
+                            {
+                                config.LegacyGlobalKeyMigrated = true;
+                                markedCleanNoLegacyKey = true;
+                                _pendingLegacyCredentialNotice = null;
+                                _activeLegacyCredentialRebindNotice = null;
+                            }
+                            else
+                            {
+                                migratedLegacyKey = MigrateLegacyGlobalCredentialInMemory(config);
+                                if (migratedLegacyKey)
+                                {
+                                    config.LegacyGlobalKeyMigrated = true;
+                                }
+                            }
+                        }
+                        if (originalVersion < 7 || migratedLegacyKey || markedCleanNoLegacyKey)
                         {
                             try
                             {
                                 SaveLocked(config);
+                                if (migratedLegacyKey)
+                                {
+                                    TryDeleteLegacyGlobalCredential();
+                                }
                             }
                             catch
                             {
@@ -544,13 +622,17 @@ internal static class ProfileManager
                 // fallback to defaults on corrupt/missing file
             }
 
-            // First run with profiles: adopt the live provider settings as the
-            // active profile so the service list reflects what actually runs
-            // instead of masking it with factory presets. Never runs for tests
-            // using the override path.
-            if (_cached is null && ConfigPathOverride is null)
+            // First run with profiles (no product-config.json yet): adopt the
+            // live legacy provider-settings.json before ApplyActiveToCore can
+            // ever overwrite it. Never runs once a profile file exists or when
+            // tests use ConfigPathOverride.
+            if (_cached is null && ConfigPathOverride is null && !profileFileExists)
             {
                 _cached = SeedFromLiveSettings();
+            }
+            if (_cached is null && profileFileExists && HasNonEmptyLegacyGlobalKey())
+            {
+                RecordLegacyRebindRequired();
             }
             _cached ??= new CoreProductConfig();
             return _cached.Clone();
@@ -596,6 +678,8 @@ internal static class ProfileManager
             VisionProfileId = kept.Any(p => p.Id == config.VisionProfileId)
                 ? config.VisionProfileId
                 : null,
+            PreferFreeEngine = config.PreferFreeEngine,
+            LegacyGlobalKeyMigrated = config.LegacyGlobalKeyMigrated,
         };
     }
 
@@ -634,19 +718,22 @@ internal static class ProfileManager
         try
         {
             var live = CoreBridge.GetSettings();
-            // Fresh installs carry no model at all now; anything the user
-            // actually configured (any model, any non-default URL, any key)
-            // is worth adopting as their first service.
-            var unconfigured =
-                string.IsNullOrWhiteSpace(live.TextModel) &&
-                !CredentialStore.HasApiKey(CredentialStore.DefaultTargetName);
-            if (unconfigured)
+            var legacyOriginEvidence = TryReadProviderSettingsSource();
+            var hasLegacyKey = HasNonEmptyLegacyGlobalKey();
+
+            // Fresh installs carry no model at all now; only adopt a genuinely
+            // configured provider-settings.json. An orphan legacy global key with
+            // no trustworthy provider-settings.json must never be guessed as OpenAI.
+            if (string.IsNullOrWhiteSpace(live.TextModel) && legacyOriginEvidence is null)
             {
-                // A fresh install has nothing to preserve; presets are more
-                // useful than an empty echo of the defaults.
+                if (hasLegacyKey)
+                {
+                    RecordLegacyRebindRequired();
+                }
                 return null;
             }
 
+            var migratedKey = false;
             var profile = new ProviderProfile
             {
                 Id = "default",
@@ -665,18 +752,237 @@ internal static class ProfileManager
                 SupportsVision = !string.IsNullOrWhiteSpace(live.VisionModel),
                 AllowInsecureTls = live.AllowInsecureTls,
                 CredentialTarget = "PopGlot/provider/default",
+                CredentialOrigin = CredentialOriginBinding.NormalizeOrEmpty(live.ApiBaseUrl),
                 IsLocal = live.TargetsLocalRuntime,
             };
-            return new CoreProductConfig
+            var profileOrigin = CredentialOriginBinding.NormalizeOrEmpty(profile.ApiBaseUrl);
+            if (hasLegacyKey)
+            {
+                if (legacyOriginEvidence is not null &&
+                    string.Equals(legacyOriginEvidence.Value.Origin, profileOrigin, StringComparison.Ordinal) &&
+                    !CredentialStore.HasApiKey(profile.CredentialTarget))
+                {
+                    var legacyKey = CredentialStore.LoadApiKey(CredentialStore.DefaultTargetName);
+                    if (!string.IsNullOrWhiteSpace(legacyKey))
+                    {
+                        CredentialStore.SaveApiKey(legacyKey, profile.CredentialTarget);
+                        migratedKey = true;
+                        ClearLegacyRebindNotice();
+                    }
+                }
+                else
+                {
+                    RecordLegacyRebindRequired();
+                }
+            }
+            var seeded = new CoreProductConfig
             {
                 ActiveProfileId = profile.Id,
+                LegacyGlobalKeyMigrated = !hasLegacyKey || migratedKey,
                 Profiles = [profile],
             };
+            if (migratedKey)
+            {
+                try
+                {
+                    SaveLocked(seeded);
+                    TryDeleteLegacyGlobalCredential();
+                }
+                catch
+                {
+                }
+            }
+            return seeded;
         }
         catch (Exception exception) when (
             exception is InvalidOperationException or System.ComponentModel.Win32Exception)
         {
             return null;
+        }
+    }
+
+    private readonly record struct LegacySourceEvidence(string Origin);
+
+    private static bool HasNonEmptyLegacyGlobalKey()
+    {
+        try
+        {
+            if (!CredentialStore.HasApiKey(CredentialStore.DefaultTargetName))
+            {
+                return false;
+            }
+            return !string.IsNullOrWhiteSpace(CredentialStore.LoadApiKey(CredentialStore.DefaultTargetName));
+        }
+        catch (Exception exception) when (
+            exception is InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            return false;
+        }
+    }
+
+    private static void RecordLegacyRebindRequired()
+    {
+        _pendingLegacyCredentialNotice = LegacyCredentialRebindNoticeText;
+        _activeLegacyCredentialRebindNotice = LegacyCredentialRebindNoticeText;
+    }
+
+    private static void ClearLegacyRebindNotice()
+    {
+        _pendingLegacyCredentialNotice = null;
+        _activeLegacyCredentialRebindNotice = null;
+    }
+
+    /// <summary>
+    /// Reads the pre-profile provider-settings.json solely during first-time
+    /// upgrade from a truly legacy installation (when product-config.json does
+    /// not yet exist and ApplyActiveToCore has never overwritten the file).
+    /// Once product-config.json exists, provider-settings.json is a mutable
+    /// mirror of whichever profile was last active and must never be used to
+    /// infer ownership of the legacy global key.
+    /// </summary>
+    private static LegacySourceEvidence? TryReadProviderSettingsSource()
+    {
+        var settingsPath = Path.Combine(StoragePaths.CoreConfigDirectory, "provider-settings.json");
+        if (!File.Exists(settingsPath))
+        {
+            return null;
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllText(settingsPath));
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                return null;
+            }
+
+            var apiBaseUrl = root.TryGetProperty("api_base_url", out var baseProp) && baseProp.ValueKind == JsonValueKind.String
+                ? baseProp.GetString()
+                : null;
+            if (!CredentialOriginBinding.TryNormalizeOrigin(apiBaseUrl, out var origin))
+            {
+                return null;
+            }
+
+            var textModel = root.TryGetProperty("text_model", out var tmProp) && tmProp.ValueKind == JsonValueKind.String
+                ? tmProp.GetString()
+                : null;
+            var visionModel = root.TryGetProperty("vision_model", out var vmProp) && vmProp.ValueKind == JsonValueKind.String
+                ? vmProp.GetString()
+                : null;
+            var apiKeyConfigured = root.TryGetProperty("api_key_configured", out var keyProp) &&
+                keyProp.ValueKind is JsonValueKind.True or JsonValueKind.False &&
+                keyProp.GetBoolean();
+
+            var isConfiguredService =
+                !string.IsNullOrWhiteSpace(textModel) ||
+                !string.IsNullOrWhiteSpace(visionModel) ||
+                apiKeyConfigured ||
+                !string.Equals(origin, "https://api.openai.com:443", StringComparison.Ordinal);
+            if (!isConfiguredService)
+            {
+                return null;
+            }
+
+            return new LegacySourceEvidence(origin);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    internal static bool MigrateLegacyGlobalCredentialInMemory(
+        CoreProductConfig config,
+        string? originalOrigin = null)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        try
+        {
+            if (!CredentialStore.HasApiKey(CredentialStore.DefaultTargetName))
+            {
+                ClearLegacyRebindNotice();
+                return false;
+            }
+            var legacyKey = CredentialStore.LoadApiKey(CredentialStore.DefaultTargetName);
+            if (string.IsNullOrWhiteSpace(legacyKey))
+            {
+                ClearLegacyRebindNotice();
+                return false;
+            }
+
+            // Once product-config.json exists, provider-settings.json can be
+            // overwritten by ApplyActiveToCore on any profile switch or delete,
+            // so it cannot prove ownership regardless of remaining profile count
+            // or active selection. Require an independent, non-overwritable
+            // originalOrigin; otherwise refuse migration, keep the old key, and
+            // surface the rebind guidance.
+            if (originalOrigin is null ||
+                !CredentialOriginBinding.TryNormalizeOrigin(originalOrigin, out var normalizedOrigin))
+            {
+                RecordLegacyRebindRequired();
+                return false;
+            }
+
+            static string ResolveCandidateTarget(ProviderProfile p) =>
+                string.IsNullOrWhiteSpace(p.CredentialTarget)
+                    ? $"PopGlot/provider/{p.Id}"
+                    : p.CredentialTarget;
+
+            static bool HasDedicatedKey(ProviderProfile p)
+            {
+                var target = ResolveCandidateTarget(p);
+                return !string.Equals(target, CredentialStore.DefaultTargetName, StringComparison.OrdinalIgnoreCase) &&
+                       CredentialStore.HasApiKey(target);
+            }
+
+            var originMatches = config.Profiles
+                .Where(p =>
+                    !p.ExecutionFacts.IsManagedExecution &&
+                    CredentialOriginBinding.TryNormalizeOrigin(p.ApiBaseUrl, out var pOrigin) &&
+                    string.Equals(pOrigin, normalizedOrigin, StringComparison.Ordinal))
+                .ToList();
+
+            if (originMatches.Count != 1 || originMatches.Any(HasDedicatedKey))
+            {
+                RecordLegacyRebindRequired();
+                return false;
+            }
+
+            var owner = originMatches[0];
+            if (owner.CredentialCleared)
+            {
+                RecordLegacyRebindRequired();
+                return false;
+            }
+
+            if (string.IsNullOrWhiteSpace(owner.CredentialTarget) ||
+                string.Equals(owner.CredentialTarget, CredentialStore.DefaultTargetName, StringComparison.OrdinalIgnoreCase))
+            {
+                owner.CredentialTarget = $"PopGlot/provider/{owner.Id}";
+            }
+            CredentialStore.SaveApiKey(legacyKey, owner.CredentialTarget);
+            owner.CredentialOrigin = normalizedOrigin;
+            owner.CredentialCleared = false;
+            ClearLegacyRebindNotice();
+            return true;
+        }
+        catch (Exception exception) when (
+            exception is InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            return false;
+        }
+    }
+
+    private static void TryDeleteLegacyGlobalCredential()
+    {
+        try
+        {
+            CredentialStore.DeleteApiKey(CredentialStore.DefaultTargetName);
+        }
+        catch
+        {
         }
     }
 
@@ -776,7 +1082,7 @@ internal static class ProfileManager
                 config.ActiveProfileId = next?.Id ?? string.Empty;
                 if (next is null)
                 {
-                    config.PreferFreeEngine = true;
+                    config.PreferFreeEngine = CanUseConfiguredFreeFallback();
                 }
             }
             else if (enabled && string.IsNullOrEmpty(config.ActiveProfileId) && profile.SupportsText)
@@ -875,6 +1181,8 @@ internal static class ProfileManager
                 ExtraHeaders = new Dictionary<string, string>(),
                 SupportsText = true,
                 SupportsVision = false,
+                AllowInsecureTls = false,
+                AllowLanEndpoints = false,
                 VisionProvider = null,
             });
             return;
@@ -925,7 +1233,7 @@ internal static class ProfileManager
     /// </summary>
     public static bool TrySwitchActiveProfile(string profileId, out string error)
     {
-        bool switched;
+
         lock (Gate)
         {
             var config = Load();
@@ -950,13 +1258,9 @@ internal static class ProfileManager
             SaveLocked(config);
             ApplyActiveToCore(config);
             error = string.Empty;
-            switched = true;
+            return true;
         }
-        if (switched)
-        {
-            DisableComparisonIfEnabled();
-        }
-        return switched;
+
     }
 
     /// <summary>
@@ -977,14 +1281,17 @@ internal static class ProfileManager
             return false;
         }
         var shell = ShellSettingsStore.Load();
-        if (shell.FreeEngineProvider != provider || shell.TranslationComparison is { Enabled: true })
+        if (provider == FreeEngineProvider.Auto && shell.IsFreeRouteDisabled(FreeEngineProvider.Auto))
+        {
+            error = "自动优选需要至少启用一条常规公共线路（Google / Bing / MyMemory）；仅剩手动实验线路时请手动选择具体线路。";
+            return false;
+        }
+        if (shell.FreeEngineProvider != provider)
         {
             ShellSettingsStore.Update(current => current with
             {
                 FreeEngineProvider = provider,
-                TranslationComparison = current.TranslationComparison is { Enabled: true } comp
-                    ? comp with { Enabled = false }
-                    : current.TranslationComparison,
+
             });
         }
         lock (Gate)
@@ -1022,9 +1329,7 @@ internal static class ProfileManager
         {
             FreeEngineProvider = FreeEngineProvider.Custom,
             ActiveCustomTranslationApiId = entry.Id,
-            TranslationComparison = current.TranslationComparison is { Enabled: true } comp
-                ? comp with { Enabled = false }
-                : current.TranslationComparison,
+
         });
         lock (Gate)
         {
@@ -1034,24 +1339,6 @@ internal static class ProfileManager
             ApplyActiveToCore(config);
             error = string.Empty;
             return true;
-        }
-    }
-
-    private static void DisableComparisonIfEnabled()
-    {
-        try
-        {
-            if (ShellSettingsStore.Load().TranslationComparison is { Enabled: true })
-            {
-                ShellSettingsStore.Update(current =>
-                    current.TranslationComparison is { Enabled: true } comp
-                        ? current with { TranslationComparison = comp with { Enabled = false } }
-                        : current);
-            }
-        }
-        catch
-        {
-            // Best-effort sync; never fail single-engine switch if shell store is unavailable in tests.
         }
     }
 
@@ -1197,7 +1484,7 @@ internal static class ProfileManager
         }
         if (nextDefault is null && !config.Profiles.Any(p => p.IsEnabled && p.SupportsText))
         {
-            config.PreferFreeEngine = true;
+            config.PreferFreeEngine = CanUseConfiguredFreeFallback();
         }
         if (wasVisionDefault)
         {
@@ -1575,7 +1862,7 @@ internal static class ProfileManager
             {
                 return !shell.IsFreeRouteDisabled(FreeEngineProvider.Google) ||
                        !shell.IsFreeRouteDisabled(FreeEngineProvider.Bing) ||
-                       !shell.IsFreeRouteDisabled(FreeEngineProvider.Youdao) ||
+
                        !shell.IsFreeRouteDisabled(FreeEngineProvider.MyMemory);
             }
             return !shell.IsFreeRouteDisabled(shell.FreeEngineProvider);
@@ -1586,41 +1873,48 @@ internal static class ProfileManager
         }
     }
 
+    private static bool CanUseConfiguredFreeFallback()
+    {
+        try
+        {
+            var shell = ShellSettingsStore.Load();
+            if (shell.FreeEngineConsent == FreeEngineConsent.Denied)
+            {
+                return false;
+            }
+            if (shell.FreeEngineProvider == FreeEngineProvider.Custom)
+            {
+                return CustomTranslationApi.LoadActive(shell.ActiveCustomTranslationApiId).IsEnabled;
+            }
+            if (shell.FreeEngineProvider == FreeEngineProvider.Auto)
+            {
+                return shell.HasAnyAutoFreeRouteEnabled();
+            }
+            // Do not auto-fall back to manual-only experimental routes unless already explicitly chosen
+            return !shell.IsFreeRouteDisabled(shell.FreeEngineProvider) &&
+                   Array.IndexOf(ShellSettings.AutoEligibleFreeProviders, shell.FreeEngineProvider) >= 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     /// <summary>Resolves the credential target for a specific profile.</summary>
     public static string ResolveCredentialTargetFor(ProviderProfile profile)
     {
-        if (profile.ExecutionFacts.IsManagedExecution) return string.Empty;
-        if (string.IsNullOrWhiteSpace(profile.CredentialTarget))
+        if (profile.ExecutionFacts.IsManagedExecution || profile.CredentialCleared) return string.Empty;
+        if (!CredentialOriginBinding.CanReuseStoredCredential(profile, profile.ApiBaseUrl))
         {
-            return $"PopGlot/provider/{profile.Id}";
+            return string.Empty;
         }
-        try
-        {
-            if (CredentialStore.HasApiKey(profile.CredentialTarget))
-            {
-                return profile.CredentialTarget;
-            }
-            // A legacy key saved before profiles existed still counts for the
-            // currently active profile only.
-            var active = Load().TryGetActiveProfile();
-            if (active is not null && active.Id == profile.Id &&
-                CredentialStore.HasApiKey(CredentialStore.DefaultTargetName))
-            {
-                return CredentialStore.DefaultTargetName;
-            }
-        }
-        catch (Exception exception) when (
-            exception is InvalidOperationException or System.ComponentModel.Win32Exception)
-        {
-            // Fall through to the profile's own target.
-        }
-        return profile.CredentialTarget;
+        return string.IsNullOrWhiteSpace(profile.CredentialTarget)
+            ? $"PopGlot/provider/{profile.Id}"
+            : profile.CredentialTarget;
     }
 
     /// <summary>
-    /// Resolves where the active profile's API key lives. A key saved before
-    /// profiles existed stays readable at the legacy target until the user
-    /// edits the key, so switching to profiles never silently drops it.
+    /// Resolves where the active profile's API key lives.
     /// </summary>
     public static string ResolveActiveCredentialTarget()
     {
@@ -1635,9 +1929,151 @@ internal static class ProfileManager
         catch (Exception exception) when (
             exception is InvalidOperationException or System.ComponentModel.Win32Exception)
         {
-            // Fall through to the legacy target.
         }
-        return CredentialStore.DefaultTargetName;
+        return string.Empty;
+    }
+
+    /// <summary>
+    /// Sanitizes an imported <see cref="CoreProductConfig"/> against this installation's
+    /// local state so cross-machine restores preserve portable service settings while
+    /// never trusting foreign credential targets/origins, CLI executable paths/enablement,
+    /// or ChatGPT Direct account bindings without local verification.
+    /// </summary>
+    internal static CoreProductConfig SanitizeImportedConfig(
+        CoreProductConfig imported,
+        CoreProductConfig? localCurrent,
+        Func<string, bool>? hasApiKey = null,
+        Func<string, bool>? hasDirectCredentials = null,
+        Func<string, bool>? fileExists = null,
+        Func<string, bool>? hasLocalDirectAccount = null)
+    {
+        ArgumentNullException.ThrowIfNull(imported);
+        var sanitized = imported.Clone();
+        var keyCheck = hasApiKey ?? CredentialStore.HasApiKey;
+        var directCredCheck = hasDirectCredentials ?? AiConnections.ChatGptAccountStore.HasCredentials;
+        var pathCheck = fileExists ?? File.Exists;
+        var directAccountCheck = hasLocalDirectAccount ??
+            (accountId => AiConnections.ChatGptAccountStore.List().Any(a => string.Equals(a.Id, accountId, StringComparison.Ordinal)));
+
+        var localProfiles = localCurrent?.Profiles ?? [];
+        var usedTargets = new HashSet<string>(
+            localProfiles.Select(p => p.CredentialTarget).Where(t => !string.IsNullOrWhiteSpace(t)),
+            StringComparer.Ordinal);
+
+        foreach (var profile in sanitized.Profiles)
+        {
+            profile.LastTestOutcome = null;
+            profile.LastTestedAtUtc = null;
+            profile.LastTestFingerprint = null;
+
+            var localById = localProfiles.FirstOrDefault(p =>
+                string.Equals(p.Id, profile.Id, StringComparison.Ordinal));
+            var execKind = profile.ResolvedExecutionKind;
+
+            if (execKind is AiConnections.EngineExecutionKind.CodexAppServer or AiConnections.EngineExecutionKind.OmpRpc)
+            {
+                if (profile.CliConnection is { } cli)
+                {
+                    var localCliMatch = localById is not null &&
+                        localById.ResolvedExecutionKind == execKind &&
+                        localById.CliConnection is { Enabled: true } lc &&
+                        !string.IsNullOrWhiteSpace(lc.ExecutablePath) &&
+                        pathCheck(lc.ExecutablePath)
+                        ? localById.CliConnection
+                        : null;
+
+                    if (localCliMatch is not null)
+                    {
+                        cli.ExecutablePath = localCliMatch.ExecutablePath;
+                        cli.ExpectedVersion = localCliMatch.ExpectedVersion;
+                        cli.Enabled = localCliMatch.Enabled;
+                    }
+                    else
+                    {
+                        cli.ExecutablePath = string.Empty;
+                        cli.ExpectedVersion = string.Empty;
+                        cli.Enabled = false;
+                        cli.ModelCapability = null;
+                        profile.IsEnabled = false;
+                    }
+                }
+                profile.CredentialOrigin = string.Empty;
+                profile.CredentialCleared = false;
+                continue;
+            }
+
+            if (execKind == AiConnections.EngineExecutionKind.ChatGptDirect)
+            {
+                if (profile.DirectConnection is { } direct)
+                {
+                    var accountValid = !string.IsNullOrWhiteSpace(direct.AccountId) &&
+                        directCredCheck(direct.AccountId) &&
+                        (localById?.DirectConnection?.AccountId == direct.AccountId || directAccountCheck(direct.AccountId));
+                    if (!accountValid)
+                    {
+                        direct.AccountId = string.Empty;
+                        direct.Enabled = false;
+                        profile.IsEnabled = false;
+                    }
+                }
+                profile.CredentialOrigin = string.Empty;
+                profile.CredentialCleared = false;
+                continue;
+            }
+
+            if (execKind == AiConnections.EngineExecutionKind.NativeApi)
+            {
+                var localMatch = localProfiles.FirstOrDefault(p =>
+                    !p.ExecutionFacts.IsManagedExecution &&
+                    !p.CredentialCleared &&
+                    ((!string.IsNullOrWhiteSpace(profile.CredentialTarget) &&
+                      string.Equals(p.CredentialTarget, profile.CredentialTarget, StringComparison.Ordinal)) ||
+                     (string.IsNullOrWhiteSpace(profile.CredentialTarget) &&
+                      string.Equals(p.Id, profile.Id, StringComparison.Ordinal))) &&
+                    CredentialOriginBinding.CanReuseStoredCredential(p, profile.ApiBaseUrl));
+
+                bool hasLocalVerifiedKey = false;
+                if (localMatch is not null && !string.IsNullOrWhiteSpace(localMatch.CredentialTarget))
+                {
+                    try { hasLocalVerifiedKey = keyCheck(localMatch.CredentialTarget); }
+                    catch { hasLocalVerifiedKey = false; }
+                }
+
+                if (localMatch is not null && hasLocalVerifiedKey)
+                {
+                    profile.CredentialTarget = localMatch.CredentialTarget;
+                    profile.CredentialOrigin = CredentialOriginBinding.NormalizeOrEmpty(profile.ApiBaseUrl);
+                    profile.CredentialCleared = false;
+                }
+                else
+                {
+                    profile.CredentialOrigin = string.Empty;
+                    profile.CredentialCleared = true;
+                    profile.CredentialRevision++;
+
+                    var candidateTarget = profile.CredentialTarget;
+                    var targetOccupiedByOther = !string.IsNullOrWhiteSpace(candidateTarget) && usedTargets.Contains(candidateTarget);
+                    var targetHasUnverifiedKey = false;
+                    if (!string.IsNullOrWhiteSpace(candidateTarget))
+                    {
+                        try { targetHasUnverifiedKey = keyCheck(candidateTarget); }
+                        catch { targetHasUnverifiedKey = true; }
+                    }
+
+                    if (string.IsNullOrWhiteSpace(candidateTarget) || targetOccupiedByOther || targetHasUnverifiedKey)
+                    {
+                        profile.CredentialTarget = $"PopGlot/provider/{profile.Id}-{Guid.NewGuid().ToString("N")[..8]}";
+                    }
+                }
+                if (!string.IsNullOrWhiteSpace(profile.CredentialTarget))
+                {
+                    usedTargets.Add(profile.CredentialTarget);
+                }
+            }
+        }
+
+        sanitized.LegacyGlobalKeyMigrated = true;
+        return sanitized;
     }
 
     /// <summary>
@@ -1686,7 +2122,7 @@ internal static class ProfileManager
     /// the vault write has already succeeded. Throws when the config cannot
     /// be saved, leaving the previous cache in place.
     /// </summary>
-    public static bool NoteCredentialChanged(string profileId)
+    public static bool NoteCredentialChanged(string profileId, bool clearOrigin = false)
     {
         lock (Gate)
         {
@@ -1697,6 +2133,15 @@ internal static class ProfileManager
                 return false;
             }
 
+            if (clearOrigin)
+            {
+                profile.CredentialOrigin = string.Empty;
+                profile.CredentialCleared = true;
+            }
+            else
+            {
+                profile.CredentialCleared = false;
+            }
             profile.CredentialRevision++;
             profile.LastTestOutcome = null;
             profile.LastTestedAtUtc = null;

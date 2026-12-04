@@ -268,14 +268,6 @@ internal static class QuickSearchLiveAndCompactTests
             Equal("内容较长，按 Enter 使用分段翻译", window.FooterStatusBlock.Text,
                 "footer must show MyMemory length hint");
 
-            // 4. Youdao multi-sentence / > 120 chars guard
-            shell = shell with { FreeEngineProvider = FreeEngineProvider.Youdao };
-            window.SearchBox.Text = "第一句测试内容。第二句测试内容。";
-            PumpFor(550);
-            PumpOnce();
-            Equal(1, executor.FreeCalls.Count, "Youdao multi-sentence must not auto-send");
-            Equal("有道词典适合单词和短语，长句请切换 Bing", window.FooterStatusBlock.Text,
-                "footer must show Youdao dict hint");
         }
         finally
         {
@@ -714,59 +706,6 @@ internal static class QuickSearchLiveAndCompactTests
             var emptyGuide = (FrameworkElement)window.FindName("ExpandedEmptyGuide")!;
             Equal(Visibility.Visible, emptyGuide.Visibility,
                 "Expanded idle mode must show centered ExpandedEmptyGuide instead of blank void");
-
-            // 8. TranslateSection example/onboarding hints & narrow stacked swap/divider fixes
-            var translateSection = new PopGlot.Windows.Sections.TranslateSection();
-            translateSection.Initialize(coordinator, vocab);
-            InvokePrivate(translateSection, "FillExample_Click", translateSection, new RoutedEventArgs());
-            True(translateSection.StatusBlock.Text.Contains(InterfaceKeys.TranslateKeyName, StringComparison.Ordinal),
-                $"FillExample status must contain {InterfaceKeys.TranslateKeyName}, got '{translateSection.StatusBlock.Text}'");
-            True(!translateSection.StatusBlock.Text.Contains("按 Enter 翻译", StringComparison.Ordinal),
-                "FillExample status must never claim 按 Enter 翻译");
-
-            translateSection.BeginOnboarding();
-            InvokePrivate(translateSection, "AdvanceOnboarding");
-            InvokePrivate(translateSection, "AdvanceOnboarding");
-            var onboardingDesc = (TextBlock)translateSection.FindName("OnboardingDescription")!;
-            True(onboardingDesc.Text.Contains(InterfaceKeys.TranslateKeyName, StringComparison.Ordinal),
-                $"Onboarding step 3 must contain {InterfaceKeys.TranslateKeyName}, got '{onboardingDesc.Text}'");
-            True(!onboardingDesc.Text.Contains("按 Enter 翻译", StringComparison.Ordinal),
-                "Onboarding step 3 must never claim 按 Enter 翻译");
-
-            var axisDivider = (System.Windows.Shapes.Rectangle)translateSection.FindName("AxisDividerLine")!;
-            Equal(2, System.Windows.Controls.Grid.GetRowSpan(axisDivider),
-                "AxisDividerLine must span both body and footer rows");
-
-            translateSection.SetStacked(true);
-            var stackedSwap = (Button)translateSection.FindName("StackedSwapButton")!;
-            Equal(Visibility.Visible, stackedSwap.Visibility,
-                "StackedSwapButton must be visible in narrow stacked mode");
-
-            // 9. LibrarySection SpeakHotkey dynamic hints/shortcut + rounded inner borders
-            var librarySection = new PopGlot.Windows.Sections.LibrarySection();
-            librarySection.Initialize(history, vocab);
-            var reboundShell = shell with { InterfaceSpeakHotkey = new HotkeyBinding(HotkeyBinding.ModAlt, 0x50) };
-            InterfaceKeys.Apply(reboundShell);
-            librarySection.RefreshHotkeyHints();
-            var placeholderHints = (TextBlock)librarySection.FindName("DetailPlaceholderHints")!;
-            True(placeholderHints.Text.Contains("Alt+P 朗读", StringComparison.Ordinal) &&
-                 !placeholderHints.Text.Contains("Ctrl+P", StringComparison.Ordinal),
-                $"LibrarySection placeholder hints must reflect rebound SpeakHotkey, got '{placeholderHints.Text}'");
-            True(librarySection.HandleSectionShortcut(Key.P, ModifierKeys.Alt),
-                "LibrarySection must honor rebound SpeakHotkey (Alt+P)");
-            True(!librarySection.HandleSectionShortcut(Key.P, ModifierKeys.Control),
-                "LibrarySection must not hardcode Ctrl+P when rebound");
-
-            librarySection.Measure(new Size(900, 600));
-            librarySection.Arrange(new Rect(0, 0, 900, 600));
-            librarySection.UpdateLayout();
-            var masterSummary = (Border)librarySection.FindName("MasterSummaryBorder")!;
-            var detailPane = (Border)librarySection.FindName("DetailPane")!;
-            var detailFooter = (Border)librarySection.FindName("DetailFooterBorder")!;
-            True(masterSummary.CornerRadius.BottomLeft > 0, "MasterSummaryBorder must round outer bottom-left corner");
-            True(detailPane.CornerRadius.TopRight > 0 && detailPane.CornerRadius.BottomRight > 0,
-                "DetailPane must round outer right corners");
-            True(detailFooter.CornerRadius.BottomRight > 0, "DetailFooterBorder must round outer bottom-right corner");
         }
         finally
         {

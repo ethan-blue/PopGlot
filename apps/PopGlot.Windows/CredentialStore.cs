@@ -76,6 +76,10 @@ internal sealed partial class CredentialStore : ICredentialVault
 
     public static bool HasApiKey(string targetName = DefaultTargetName)
     {
+        if (string.IsNullOrWhiteSpace(targetName))
+        {
+            return false;
+        }
         if (OverrideVault is { } vault)
         {
             return vault.HasCredential(targetName);
@@ -96,6 +100,10 @@ internal sealed partial class CredentialStore : ICredentialVault
 
     public static string? LoadApiKey(string targetName = DefaultTargetName)
     {
+        if (string.IsNullOrWhiteSpace(targetName))
+        {
+            return null;
+        }
         if (OverrideVault is { } vault)
         {
             return vault.LoadCredential(targetName);
@@ -146,6 +154,10 @@ internal sealed partial class CredentialStore : ICredentialVault
 
     public static void DeleteApiKey(string targetName = DefaultTargetName)
     {
+        if (string.IsNullOrWhiteSpace(targetName))
+        {
+            return;
+        }
         if (OverrideVault is { } vault)
         {
             vault.DeleteCredential(targetName);
