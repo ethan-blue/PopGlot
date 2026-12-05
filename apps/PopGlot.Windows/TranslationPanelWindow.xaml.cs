@@ -429,7 +429,6 @@ public partial class TranslationPanelWindow : Window
     internal bool IsHoldingSummary => _holdingSummary;
     internal string SummaryStreamText => _summaryStreamText;
     internal bool IsSummaryComplete => _summaryComplete;
-    internal void AdoptSummaryOperation(CancellationTokenSource cts) => _summaryLifecycle.AdoptOperation(cts);
 
     // ================= Entry points =================
 

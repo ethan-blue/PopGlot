@@ -676,38 +676,6 @@ internal sealed partial class WindowsSelectionClipboardAdapter : ISelectionClipb
         }
     }
 
-    /// <summary>
-    /// Sets plain text through the serialized STA clipboard worker with a bounded
-    /// timeout. Clipboard.SetText on the UI thread can stall for seconds while a
-    /// clipboard manager (Win+V history, Office, remote desktop) delays OLE
-    /// rendering, freezing every button on the window. Copy buttons must route
-    /// through here instead.
-    /// </summary>
-    public static async Task<bool> TrySetTextAsync(string text)
-    {
-        BeginInternalClipboardOperation();
-        try
-        {
-            return await RunInStaAsync(() =>
-            {
-                Clipboard.SetDataObject(new DataObject(text), copy: true);
-                return true;
-            }, ClipboardOperationTimeout).ConfigureAwait(false);
-        }
-        catch (Exception exception) when (exception is TimeoutException
-                                              or COMException
-                                              or InvalidOperationException)
-        {
-            // The gate stays owned by the stuck worker; a retry would only
-            // pile onto it. Report failure and let the user retry by hand.
-            return false;
-        }
-        finally
-        {
-            EndInternalClipboardOperation();
-        }
-    }
-
     private static async Task<T> RetryClipboardAsync<T>(Func<Task<T>> operation)
     {
         Exception? lastError = null;

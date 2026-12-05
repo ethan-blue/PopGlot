@@ -59,19 +59,6 @@ internal static class EngineWording
         _ => FreeEngineName,
     };
 
-    public static string HostFor(FreeEngineProvider provider) => provider switch
-    {
-        FreeEngineProvider.Yandex => "translate.yandex.net",
-        FreeEngineProvider.Tencent => "transmart.qq.com",
-        FreeEngineProvider.Volcengine => "translate.volcengine.com",
-        FreeEngineProvider.Custom => "用户配置的翻译 API 地址",
-        FreeEngineProvider.MyMemory => "api.mymemory.translated.net",
-        FreeEngineProvider.Youdao => "dict.youdao.com",
-        FreeEngineProvider.Bing => "edge.microsoft.com",
-        FreeEngineProvider.Auto => "Google / Bing / MyMemory（单次择一）",
-        _ => "translate.google.com / translate.googleapis.com / clients5.google.com",
-    };
-
     /// <summary>The public engine the user last chose. Falls back to Google.</summary>
     public static string ActiveFreeEngineName()
     {

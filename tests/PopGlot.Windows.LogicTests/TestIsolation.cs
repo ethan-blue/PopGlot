@@ -162,6 +162,157 @@ internal static class TestIsolation
     }
 
     /// <summary>
+    /// Describes a visible top-most window that covers almost the whole virtual
+    /// screen (for example the shell handwriting canvas, TabTip.exe), or null.
+    /// The real-screen tests paint their own top-most windows and BitBlt the
+    /// desktop; such a shell surface sits above them in the top-most band, so the
+    /// capture reads the user's desktop instead of the test marker.
+    /// </summary>
+    public static string? FindCoveringTopmostWindow()
+    {
+        var ownProcess = Environment.ProcessId;
+        string? found = null;
+
+        foreach (var monitor in MonitorRects())
+        {
+            var monitorArea = (long)Math.Max(0, monitor.Right - monitor.Left) * Math.Max(0, monitor.Bottom - monitor.Top);
+            if (monitorArea <= 0)
+            {
+                continue;
+            }
+
+            var captured = monitor;
+            EnumWindows((hwnd, _) =>
+            {
+                if (!IsWindowVisible(hwnd) || (GetWindowLongW(hwnd, -20) & 0x8) == 0)
+                {
+                    return true;
+                }
+
+                GetWindowThreadProcessId(hwnd, out var pid);
+                if (pid == ownProcess || !GetWindowRect(hwnd, out var rect))
+                {
+                    return true;
+                }
+
+                var left = Math.Max(rect.Left, captured.Left);
+                var top = Math.Max(rect.Top, captured.Top);
+                var right = Math.Min(rect.Right, captured.Right);
+                var bottom = Math.Min(rect.Bottom, captured.Bottom);
+                var covered = (long)Math.Max(0, right - left) * Math.Max(0, bottom - top);
+                if (covered < monitorArea * 95 / 100)
+                {
+                    return true;
+                }
+
+                var className = new System.Text.StringBuilder(128);
+                GetClassNameW(hwnd, className, className.Capacity);
+                var processName = "unknown";
+                try
+                {
+                    processName = System.Diagnostics.Process.GetProcessById((int)pid).ProcessName;
+                }
+                catch
+                {
+                }
+
+                found = $"class '{className}', process {processName} (PID {pid}), {rect.Right - rect.Left}x{rect.Bottom - rect.Top} on monitor {captured.Left},{captured.Top} {captured.Right - captured.Left}x{captured.Bottom - captured.Top}";
+                return false;
+            }, IntPtr.Zero);
+
+            if (found is not null)
+            {
+                break;
+            }
+        }
+
+        return found;
+    }
+
+    private static System.Collections.Generic.List<NativeRect> MonitorRects()
+    {
+        var rects = new System.Collections.Generic.List<NativeRect>();
+        EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (monitor, _, _, _) =>
+        {
+            var info = new MonitorInfo { cbSize = System.Runtime.InteropServices.Marshal.SizeOf<MonitorInfo>() };
+            if (GetMonitorInfoW(monitor, ref info))
+            {
+                rects.Add(info.rcMonitor);
+            }
+
+            return true;
+        }, IntPtr.Zero);
+        return rects;
+    }
+
+    /// <summary>
+    /// True when the foreground window belongs to the Windows lock screen
+    /// (LockApp): the user desktop is not active, so real-screen captures read the
+    /// lock screen and SendInput never reaches the test windows.
+    /// </summary>
+    public static bool IsWorkstationLocked()
+    {
+        var foreground = GetForegroundWindow();
+        if (foreground == IntPtr.Zero)
+        {
+            return true;
+        }
+
+        GetWindowThreadProcessId(foreground, out var pid);
+        try
+        {
+            return string.Equals(System.Diagnostics.Process.GetProcessById((int)pid).ProcessName, "LockApp", StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr lParam);
+
+    private delegate bool MonitorEnumProc(IntPtr monitor, IntPtr hdc, IntPtr rect, IntPtr data);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr clip, MonitorEnumProc callback, IntPtr data);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, EntryPoint = "GetMonitorInfoW")]
+    private static extern bool GetMonitorInfoW(IntPtr monitor, ref MonitorInfo info);
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct MonitorInfo
+    {
+        public int cbSize;
+        public NativeRect rcMonitor;
+        public NativeRect rcWork;
+        public uint dwFlags;
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool EnumWindows(EnumWindowsProc callback, IntPtr lParam);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr hwnd);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
+    private static extern int GetWindowLongW(IntPtr hwnd, int index);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool GetWindowRect(IntPtr hwnd, out NativeRect rect);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, EntryPoint = "GetClassNameW")]
+    private static extern int GetClassNameW(IntPtr hwnd, System.Text.StringBuilder className, int maxCount);
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct NativeRect { public int Left, Top, Right, Bottom; }
+
+    /// <summary>
     /// A real running PopGlot instance owns the global hotkeys, reads the
     /// clipboard and answers the single-instance channel. A suite that runs
     /// beside it fails in confusing cascades (observed 2026-09-05: dispatcher

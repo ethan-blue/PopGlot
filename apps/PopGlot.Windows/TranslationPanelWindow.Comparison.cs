@@ -1539,29 +1539,6 @@ public partial class TranslationPanelWindow
         return BrandVisualCatalog.Resolve(key);
     }
 
-    internal static BrandVisual ResolveCurrentSingleBrandVisual()
-    {
-        try
-        {
-            var config = ProfileManager.Load();
-            var shell = ShellSettingsStore.Load();
-            if (!config.PreferFreeEngine && config.TryGetActiveProfile() is { } activeProfile)
-            {
-                return BrandVisualCatalog.Resolve(ResolveBrandKeyForProfile(activeProfile));
-            }
-            if (shell.FreeEngineProvider == FreeEngineProvider.Custom)
-            {
-                var custom = CustomTranslationApi.LoadActive(shell.ActiveCustomTranslationApiId);
-                return BrandVisualCatalog.Resolve(ResolveBrandKeyForCustomApi(custom.Name, custom.Endpoint));
-            }
-            return BrandVisualCatalog.Resolve(ResolveBrandKeyForFreeProvider(shell.FreeEngineProvider));
-        }
-        catch
-        {
-            return BrandVisualCatalog.Resolve("custom");
-        }
-    }
-
     private static string ResolveBrandKeyForFreeProvider(FreeEngineProvider provider) => provider switch
     {
         FreeEngineProvider.Bing => "route:bing",

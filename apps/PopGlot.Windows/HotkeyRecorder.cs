@@ -33,8 +33,6 @@ internal sealed class HotkeyRecorder : Button
     public static readonly DependencyProperty IsRecordingProperty =
         IsRecordingPropertyKey.DependencyProperty;
 
-    private string? _conflictReason;
-
     public HotkeyRecorder()
     {
         Cursor = Cursors.Hand;
@@ -57,22 +55,6 @@ internal sealed class HotkeyRecorder : Button
     }
 
     public string HelpTip { get; set; } = DefaultHelpTip;
-
-    internal void SetConflictState(string? conflictReason)
-    {
-        _conflictReason = string.IsNullOrWhiteSpace(conflictReason) ? null : conflictReason;
-        var helpTip = string.IsNullOrWhiteSpace(HelpTip) ? DefaultHelpTip : HelpTip;
-        if (_conflictReason is not null)
-        {
-            SetResourceReference(BorderBrushProperty, "WarningBrush");
-            ToolTip = $"{_conflictReason}\n{helpTip}";
-        }
-        else
-        {
-            SetResourceReference(BorderBrushProperty, "BorderStrongBrush");
-            ToolTip = helpTip;
-        }
-    }
 
     internal void Unbind()
     {

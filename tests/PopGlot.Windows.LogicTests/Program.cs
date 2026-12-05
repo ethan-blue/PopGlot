@@ -50,6 +50,29 @@ internal static partial class Program
             return 3;
         }
 
+        // Real-screen tests paint top-most marker windows and BitBlt the desktop. A visible
+        // top-most window covering the whole screen (shell handwriting canvas, a full-screen
+        // video player) sits above them, so the capture would read the user's desktop instead
+        // of the test marker and the real-input tests would type into whatever is on top.
+        if (TestIsolation.IsWorkstationLocked())
+        {
+            Console.Error.WriteLine(
+                "environment failure: the workstation is locked (foreground window belongs to LockApp); " +
+                "real-screen captures would read the lock screen and SendInput would reach nothing — " +
+                "unlock the session and rerun. No tests were executed.");
+            return 3;
+        }
+
+        var coveringWindow = TestIsolation.FindCoveringTopmostWindow();
+        if (coveringWindow is not null)
+        {
+            Console.Error.WriteLine(
+                "environment failure: a visible top-most window covers the whole screen (" + coveringWindow + "); " +
+                "the real-screen and real-input tests would capture it and type into it — close it " +
+                "(touch keyboard / handwriting canvas, or a full-screen video) and rerun. No tests were executed.");
+            return 3;
+        }
+
         // Isolation FIRST: nothing below may see real user data, credentials,
         // or public network. A missing isolation bootstrap must fail the run.
         TestIsolation.Initialize();

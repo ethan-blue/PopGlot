@@ -4345,10 +4345,6 @@ public partial class App : Application
             IntPtr.Size == 8 ? GetWindowLongPtr64(hWnd, nIndex) : GetWindowLong32(hWnd, nIndex);
 
         [LibraryImport("user32.dll")]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        internal static partial bool DestroyIcon(nint icon);
-
-        [LibraryImport("user32.dll")]
         internal static partial nint GetForegroundWindow();
 
         [LibraryImport("user32.dll")]

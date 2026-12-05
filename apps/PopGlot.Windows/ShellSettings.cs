@@ -57,11 +57,6 @@ internal readonly record struct DisabledDefaultHotkey(
     HotkeyBinding Binding,
     string? ConflictReason = null)
 {
-    public void Deconstruct(out HotkeyAction action, out HotkeyBinding binding)
-    {
-        action = Action;
-        binding = Binding;
-    }
 
     public static implicit operator (HotkeyAction Action, HotkeyBinding Binding)(DisabledDefaultHotkey item) =>
         (item.Action, item.Binding);

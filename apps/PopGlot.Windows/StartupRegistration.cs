@@ -21,28 +21,6 @@ internal sealed record StartupState(
     bool EffectiveEnabled,
     string? LastError)
 {
-    /// <summary>One agreed wording for every settings surface that shows state.</summary>
-    public string DescribeZh() => LastError is not null
-        ? "开机启动状态暂时无法确认"
-        : (DesiredEnabled, RunEntryPresent, PathMatches, OsDisabled) switch
-        {
-            (_, _, _, null) =>
-                "开机启动状态暂时无法确认",
-            (_, false, _, _) when DesiredEnabled =>
-                "开机启动未成功",
-            (_, _, false, false) when DesiredEnabled =>
-                "开机启动未成功",
-            (_, _, _, true) when DesiredEnabled =>
-                "开机启动已被 Windows 关闭",
-            (_, true, true, false) when DesiredEnabled =>
-                "已开启",
-            (_, _, _, true) =>
-                "已关闭",
-            (_, false, _, _) =>
-                "已关闭",
-            _ =>
-                "已关闭",
-        };
 }
 
 /// <summary>A01: what a settings save may (or must not) do to the OS startup state.</summary>
@@ -266,9 +244,6 @@ internal static class StartupRegistration
         return ReadState(desiredEnabled: false).EffectiveEnabled;
     }
 
-    public static Task<bool> IsEnabledAsync() =>
-        Task.Run(IsEnabled);
-
     public static Task<StartupState> ReadStateAsync(bool desiredEnabled) =>
         Task.Run(() => ReadState(desiredEnabled));
 
@@ -405,9 +380,6 @@ internal static class StartupRegistration
         _ => true,
     };
 
-    public static Task<bool> ExecuteSaveActionAsync(StartupSaveAction action) =>
-        Task.Run(() => ExecuteSaveAction(action));
-
     /// <summary>
     /// V03: the honest save-failure resolution. The baseline the form must
     /// adopt is whatever the DISK actually holds — never a display value
@@ -439,8 +411,6 @@ internal static class StartupRegistration
     /// Task-Manager disable — the click IS the user's re-enable (C07).
     /// </summary>
     public static bool TrySet(bool enabled) => TrySetOverride?.Invoke(enabled) ?? TrySetCore(enabled);
-
-    public static Task<bool> TrySetAsync(bool enabled) => Task.Run(() => TrySet(enabled));
 
     private static bool TrySetCore(bool enabled)
     {

@@ -86,20 +86,6 @@ public partial class HelpWindow : Window
         }
     }
 
-    public void SelectArticle(string fileOrTitle)
-    {
-        if (string.IsNullOrEmpty(fileOrTitle)) return;
-        for (var i = 0; i < Articles.Length; i++)
-        {
-            if (string.Equals(Articles[i].File, fileOrTitle, StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(Articles[i].Title, fileOrTitle, StringComparison.OrdinalIgnoreCase))
-            {
-                ArticleList.SelectedIndex = i;
-                break;
-            }
-        }
-    }
-
     /// <summary>help/ 根目录：随包分发目录优先，开发/测试宿主回退仓库 docs/help。</summary>
     internal static string? ResolveHelpRoot()
     {

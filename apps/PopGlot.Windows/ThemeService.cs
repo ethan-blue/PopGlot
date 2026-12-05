@@ -347,16 +347,6 @@ internal static partial class ThemeService
         SystemEvents.UserPreferenceChanged += _systemPreferenceHandler;
     }
 
-    internal static void UnregisterSystemWatcher()
-    {
-        if (_watchingSystem && _systemPreferenceHandler is not null)
-        {
-            SystemEvents.UserPreferenceChanged -= _systemPreferenceHandler;
-            _watchingSystem = false;
-            _systemPreferenceHandler = null;
-        }
-    }
-
     private static bool SystemPrefersLight()
     {
         try

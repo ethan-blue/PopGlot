@@ -587,65 +587,6 @@ internal static partial class CoreBridge
     internal static string SelectRouteRaw(string factsJson) =>
         Invoke(() => NativeMethods.SelectRoute(factsJson));
 
-    /// <summary>
-    /// Translates one screenshot through a draft settings snapshot with a
-    /// dedicated vision provider. The text key and the vision key travel
-    /// separately; the settings JSON is used without being persisted.
-    /// </summary>
-    public static Task<TranslationResponse> TranslateVisionDraftAsync(
-        ProviderSettings draftSettings,
-        string textApiKey,
-        string visionApiKey,
-        byte[] image,
-        string sourceLang,
-        string targetLang,
-        string? requestId = null,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(draftSettings);
-        var reqId = requestId ?? Guid.NewGuid().ToString("N");
-        var draftJson = JsonSerializer.Serialize(draftSettings, JsonOptions);
-        var imageBase64 = Convert.ToBase64String(image);
-        // The draft is already the selected vision provider's complete
-        // settings. Pass its credential as the primary key; never let the
-        // text route become the authentication source for this request.
-        var effectiveKey = string.IsNullOrWhiteSpace(visionApiKey) ? string.Empty : visionApiKey;
-        return RunCancellableAsync(
-            () => EnsureSuccess<TranslationResponse>(Invoke(
-                () => NativeMethods.TranslateVisionV3(
-                    effectiveKey, effectiveKey, draftJson, "image/png", imageBase64,
-                    sourceLang, targetLang, reqId))),
-            reqId,
-            cancellationToken);
-    }
-
-    /// <summary>
-    /// Executes text translation using the complete provider snapshot supplied
-    /// by the caller. This is used for OCR output so the text route cannot be
-    /// accidentally replaced by the Core's stale mirrored settings.
-    /// </summary>
-    public static Task<TranslationResponse> TranslateTextDraftAsync(
-        ProviderSettings draftSettings,
-        string apiKey,
-        string source,
-        string sourceLang,
-        string targetLang,
-        string? requestId = null,
-        CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(draftSettings);
-        ArgumentException.ThrowIfNullOrWhiteSpace(source);
-        var reqId = requestId ?? Guid.NewGuid().ToString("N");
-        var draftJson = JsonSerializer.Serialize(draftSettings, JsonOptions);
-        var effectiveKey = string.IsNullOrWhiteSpace(apiKey) ? string.Empty : apiKey;
-        return RunCancellableAsync(
-            () => EnsureSuccess<TranslationResponse>(Invoke(
-                () => NativeMethods.TranslateTextDraftV1(
-                    draftJson, effectiveKey, source, sourceLang, targetLang, reqId))),
-            reqId,
-            cancellationToken);
-    }
-
     public static Task<TranslationResponse> TestConnectionDraftAsync(
         ProviderSettings draftSettings,
         string apiKey,
@@ -830,19 +771,6 @@ internal static partial class CoreBridge
             return new TranslationStreamSession(activeBuffer, completionTask);
         }
     }
-
-    public static TranslationStreamSession TranslateTextStreamAsync(
-        string? apiKey,
-        string source,
-        string sourceLang,
-        string targetLang,
-        string? requestId = null,
-        string? sessionId = null,
-        long epoch = 0,
-        TranslationStreamBuffer? buffer = null,
-        CancellationToken cancellationToken = default,
-        PromptAnchorSnapshot? preferenceAnchor = null) =>
-        TranslateTextStream(apiKey, source, sourceLang, targetLang, requestId, sessionId, epoch, buffer, cancellationToken, preferenceAnchor);
 
     /// <summary>
     /// Streams text translation through an unpersisted settings draft snapshot.

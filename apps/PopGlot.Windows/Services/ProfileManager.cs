@@ -996,7 +996,6 @@ internal static class ProfileManager
 
     public static Task SaveAsync(CoreProductConfig config) => Task.Run(() => Save(config));
 
-    public static Task SaveProfilesAsync(CoreProductConfig config) => SaveAsync(config);
     /// <summary>Merges one API editor commit into the latest configuration.</summary>
     public static CoreProductConfig SaveApiProfile(ProviderProfile profile, string? editingId)
     {
@@ -1342,37 +1341,6 @@ internal static class ProfileManager
         }
     }
 
-    /// <summary>
-    /// One-click vision engine switch. Pass null to make vision follow the
-    /// text service again.
-    /// </summary>
-    public static bool TrySwitchVisionProfile(string? profileId, out string error)
-    {
-        lock (Gate)
-        {
-            var config = Load();
-            if (profileId is not null)
-            {
-                var profile = config.Profiles.FirstOrDefault(p => p.Id == profileId);
-                if (profile is null)
-                {
-                    error = "该引擎已不存在，请刷新列表。";
-                    return false;
-                }
-                if (!profile.SupportsVision || string.IsNullOrWhiteSpace(profile.VisionModel))
-                {
-                    error = $"「{profile.Name}」未配置图片模型，不能作为图片引擎。";
-                    return false;
-                }
-            }
-            config.VisionProfileId = profileId;
-            SaveLocked(config);
-            ApplyActiveToCore(config);
-            error = string.Empty;
-            return true;
-        }
-    }
-
     private static bool IsProfileExecutable(ProviderProfile profile, out string notReady)
     {
         if (profile.ResolvedExecutionKind == AiConnections.EngineExecutionKind.ChatGptDirect)
@@ -1435,25 +1403,6 @@ internal static class ProfileManager
     /// </summary>
     public static bool IsTextEngineExecutable(ProviderProfile profile) =>
         IsProfileExecutable(profile, out _);
-
-    /// <summary>
-    /// True only when at least one fully executable user text engine exists.
-    /// This is NOT the same as "translation is possible": the built-in free
-    /// engine is a fallback route, never a configured user engine, and an
-    /// incomplete profile (missing model, URL or key) does not count.
-    /// </summary>
-    public static bool HasConfiguredUserEngine()
-    {
-        try
-        {
-            return Load().Profiles.Any(profile =>
-                profile.SupportsText && IsProfileExecutable(profile, out _));
-        }
-        catch (Exception)
-        {
-            return false;
-        }
-    }
 
     /// <summary>
     /// Deletes a profile from the configuration and updates active/vision defaults.
@@ -1583,12 +1532,6 @@ internal static class ProfileManager
             return new TextProfileResolution(route, IsMissing: false, IsDisabled: false, notReady);
         }
         return new TextProfileResolution(route, IsMissing: false, IsDisabled: false, null);
-    }
-
-    public static ProviderRoute? TryResolveTextRouteById(string? profileId)
-    {
-        var resolution = ResolveTextProfileById(profileId);
-        return resolution is { IsMissing: false, Route: not null } ? resolution.Route : null;
     }
 
     /// <summary>
@@ -1914,26 +1857,6 @@ internal static class ProfileManager
     }
 
     /// <summary>
-    /// Resolves where the active profile's API key lives.
-    /// </summary>
-    public static string ResolveActiveCredentialTarget()
-    {
-        try
-        {
-            var profile = Load().TryGetActiveProfile();
-            if (profile is not null)
-            {
-                return ResolveCredentialTargetFor(profile);
-            }
-        }
-        catch (Exception exception) when (
-            exception is InvalidOperationException or System.ComponentModel.Win32Exception)
-        {
-        }
-        return string.Empty;
-    }
-
-    /// <summary>
     /// Sanitizes an imported <see cref="CoreProductConfig"/> against this installation's
     /// local state so cross-machine restores preserve portable service settings while
     /// never trusting foreign credential targets/origins, CLI executable paths/enablement,
@@ -2117,37 +2040,4 @@ internal static class ProfileManager
         }
     }
 
-    /// <summary>
-    /// Drops verification evidence and advances the credential revision after
-    /// the vault write has already succeeded. Throws when the config cannot
-    /// be saved, leaving the previous cache in place.
-    /// </summary>
-    public static bool NoteCredentialChanged(string profileId, bool clearOrigin = false)
-    {
-        lock (Gate)
-        {
-            var config = Load();
-            var profile = config.Profiles.FirstOrDefault(item => item.Id == profileId);
-            if (profile is null)
-            {
-                return false;
-            }
-
-            if (clearOrigin)
-            {
-                profile.CredentialOrigin = string.Empty;
-                profile.CredentialCleared = true;
-            }
-            else
-            {
-                profile.CredentialCleared = false;
-            }
-            profile.CredentialRevision++;
-            profile.LastTestOutcome = null;
-            profile.LastTestedAtUtc = null;
-            profile.LastTestFingerprint = null;
-            Save(config);
-            return true;
-        }
-    }
 }

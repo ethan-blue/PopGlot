@@ -41,8 +41,6 @@ internal sealed record FixedCaptureRegion(
         Height >= MinimumSide &&
         (long)Width * Height <= MaxPixels;
 
-    public string FormatBoundsSummary() => $"{Width}×{Height} @ ({X}, {Y})";
-
     public string FormatCompactDimensions() => $"{Width}×{Height}";
 }
 

@@ -143,24 +143,6 @@ internal static partial class GitHubIssueReporter
     }
 
     /// <summary>
-    /// The small body the「发送测试诊断」button sends: identity only, no
-    /// crash entry, so a connectivity probe uploads the least possible data.
-    /// </summary>
-    internal static string BuildConnectivityReport()
-    {
-        var builder = new StringBuilder();
-        builder.AppendLine("PopGlot GitHub 上报连通性测试（用户点击「发送测试诊断」触发）");
-        builder.AppendLine();
-        builder.AppendLine($"- 版本: {AssemblyVersionString}");
-        builder.AppendLine($"- 构建: {InformationalVersionString}");
-        builder.AppendLine($"- 操作系统: {Environment.OSVersion.VersionString}");
-        builder.AppendLine($"- 运行时: .NET {Environment.Version}");
-        builder.AppendLine();
-        builder.AppendLine("本报告不含翻译文本、截图、带查询串的地址或任何凭据。");
-        return CapBody(Redact(builder.ToString()));
-    }
-
-    /// <summary>
     /// App crash hook: after the local <see cref="DiagnosticsLog"/> write,
     /// if the user consented AND a PAT exists, upload one crash report per
     /// session (Interlocked once-guard), fire-and-forget on a background
