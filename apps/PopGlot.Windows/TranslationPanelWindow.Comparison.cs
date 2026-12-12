@@ -8,7 +8,6 @@ using System.Windows.Media.Animation;
 using System.Windows.Shapes;
 using System.Windows.Threading;
 using PopGlot.Windows.Services;
-using PopGlot.Windows.Services.AiConnections;
 using ContextMenu = System.Windows.Controls.ContextMenu;
 using MenuItem = System.Windows.Controls.MenuItem;
 using Path = System.Windows.Shapes.Path;
@@ -2170,7 +2169,8 @@ public partial class TranslationPanelWindow
         var rightParts = new List<string>(2);
         if (standbyCount > 0) rightParts.Add($"{standbyCount} 手动");
         if (collapsedCount > 0) rightParts.Add($"{collapsedCount} 折叠");
-        SetRouteText(rightParts.Count > 0 ? string.Join(" · ", rightParts) : "Ctrl+R 重试");
+        var retryFallback = Services.InterfaceKeys.RetryHotkey.IsValid ? $"{Services.InterfaceKeys.RetryHotkey.DisplayName} 重试" : "重试";
+        SetRouteText(rightParts.Count > 0 ? string.Join(" · ", rightParts) : retryFallback);
         PushWebUiSnapshot();
     }
 

@@ -19,6 +19,7 @@ public partial class QuickSearchWindow
     private bool _webUiFailed;
     private bool _suppressWebUiHeightAdjust;
     private bool _webUiStreamLayerActive;
+    private bool _webUiSnapshotQueued;
     private double _lastWebUiCompactContentHeight;
     private long _cachedRecentWordsRevision = -1;
     private string[] _cachedRecentWords = [];
@@ -282,6 +283,25 @@ public partial class QuickSearchWindow
                                   !_state.IsDimmingPreviousResult &&
                                   _state.IsStreamLayerVisible &&
                                   _state.Stage == QuickSearchUiStage.Streaming;
+        if (_webUiSnapshotQueued)
+        {
+            return;
+        }
+        _webUiSnapshotQueued = true;
+        _ = Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Render, new Action(FlushQueuedWebUiSnapshot));
+    }
+
+    private void FlushQueuedWebUiSnapshot()
+    {
+        if (!_webUiSnapshotQueued)
+        {
+            return;
+        }
+        _webUiSnapshotQueued = false;
+        if (_isClosed || !_webUiEnabled || !_webUiPageReady || _webView is null)
+        {
+            return;
+        }
         CompactWebUiHost.PostSnapshot(_webView, BuildWebUiSnapshot());
     }
 
@@ -290,6 +310,10 @@ public partial class QuickSearchWindow
         if (_isClosed || !_webUiEnabled || !_webUiPageReady || _webView is null)
         {
             return;
+        }
+        if (_webUiSnapshotQueued)
+        {
+            FlushQueuedWebUiSnapshot();
         }
         CompactWebUiHost.PostSnapshot(_webView, new
         {

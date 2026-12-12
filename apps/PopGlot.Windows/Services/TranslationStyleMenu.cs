@@ -155,7 +155,7 @@ internal static class TranslationStyleMenu
         {
             var settings = CoreBridge.GetSettings();
             var (textRoute, _) = ProfileManager.ResolveRoutes();
-            var textApiKey = textRoute is null || textRoute.Profile.ExecutionFacts.IsManagedExecution
+            var textApiKey = textRoute is null
                 ? null
                 : CredentialStore.HasApiKey(textRoute.CredentialTarget) ? TextRouteMenu.KeyPresent : null;
             var textRuntimeSettings = textRoute?.Profile.ToProviderSettings(settings);

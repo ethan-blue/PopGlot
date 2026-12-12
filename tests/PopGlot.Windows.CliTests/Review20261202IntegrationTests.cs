@@ -10,7 +10,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using PopGlot.Windows;
 using PopGlot.Windows.Services;
-using PopGlot.Windows.Services.AiConnections;
 
 namespace PopGlot.Windows.CliTests;
 
@@ -110,7 +109,6 @@ internal static partial class Program
             {
                 Id = "cli-owner",
                 Name = "Owner",
-                ExecutionKind = EngineExecutionKindNames.Format(EngineExecutionKind.NativeApi),
                 ApiBaseUrl = "https://api.owner.example/v1",
                 TextModel = "m1",
                 CredentialTarget = "PopGlot/Profiles/cli-owner",
@@ -120,7 +118,6 @@ internal static partial class Program
             {
                 Id = "cli-peer",
                 Name = "Peer",
-                ExecutionKind = EngineExecutionKindNames.Format(EngineExecutionKind.NativeApi),
                 ApiBaseUrl = "https://api.peer.example/v1",
                 TextModel = "m2",
                 CredentialTarget = "PopGlot/Profiles/cli-peer",
@@ -320,7 +317,6 @@ internal static partial class Program
             {
                 Id = "wb-sum-test",
                 Name = "Mock OpenAI",
-                ExecutionKind = EngineExecutionKindNames.Format(EngineExecutionKind.NativeApi),
                 ApiBaseUrl = prefix.TrimEnd('/'),
                 TextModel = "gpt-4o-mini",
                 ProviderType = ProviderType.OpenAiCompatible,

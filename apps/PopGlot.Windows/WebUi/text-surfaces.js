@@ -49,8 +49,6 @@ window.PopGlotTextSurfaces = (() => {
     ['br-openrouter', '<path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M4 12h6m4-5 5-2m-5 7h6m-5 5 5 2M10 12l4-5m-4 5 4 5"/>'],
     ['br-lm-studio', '<rect x="4" y="5" width="16" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M8 9v6h3m3-6v6m0-6 2.5 3L19 9v6"/>'],
     ['br-litellm', '<path fill="currentColor" d="M13 2 5 13h6l-1 9 8-11h-6z"/>'],
-    ['br-codex', '<path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="m8 8-4 4 4 4m8-8 4 4-4 4M13.5 6l-3 12"/>'],
-    ['br-omp', '<circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="12" cy="12" r="2.8" fill="currentColor"/>'],
     ['br-youdao', '<path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M5 7h14M12 7v11m-4-6h8"/>'],
     ['br-mymemory', '<path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M5 6h14v12H5zm3 4h8m-8 4h5"/>'],
     ['br-yandex', '<path fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" d="m7 4 5 8v8m5-16-5 8"/>'],
@@ -64,7 +62,7 @@ window.PopGlotTextSurfaces = (() => {
     'openai', 'claude', 'deepseek', 'gemini', 'qwen', 'kimi', 'doubao',
     'deepl', 'bing', 'ollama', 'mistral', 'grok', 'caiyun', 'google',
     'zhipu', 'siliconflow', 'groq', 'openrouter', 'lm-studio', 'litellm',
-    'codex', 'omp', 'youdao', 'mymemory', 'yandex', 'tencent', 'volcengine', 'auto', 'custom',
+    'youdao', 'mymemory', 'yandex', 'tencent', 'volcengine', 'auto', 'custom',
   ]);
 
   function injectSvgSprite() {
@@ -486,13 +484,19 @@ window.PopGlotTextSurfaces = (() => {
   function matchConfiguredHotkey(e, hotkeys) {
     if (!hotkeys) return null;
     if (matchHotkeySpec(e, hotkeys.translate)) return 'translate';
+    if (matchHotkeySpec(e, hotkeys.copyResult)) return 'copyResult';
+    if (matchHotkeySpec(e, hotkeys.retry)) return 'retry';
+    if (matchHotkeySpec(e, hotkeys.star)) return 'star';
     if (matchHotkeySpec(e, hotkeys.speak)) return 'speak';
     if (matchHotkeySpec(e, hotkeys.model)) return 'model';
     if (matchHotkeySpec(e, hotkeys.style)) return 'style';
     if (matchHotkeySpec(e, hotkeys.swap)) return 'swap';
+    if (matchHotkeySpec(e, hotkeys.clear)) return 'clear';
     if (matchHotkeySpec(e, hotkeys.settings)) return 'settings';
     if (matchHotkeySpec(e, hotkeys.workbench)) return 'workbench';
     if (matchHotkeySpec(e, hotkeys.library)) return 'library';
+    if (matchHotkeySpec(e, hotkeys.engines)) return 'engines';
+    if (matchHotkeySpec(e, hotkeys.theme)) return 'theme';
     return null;
   }
 

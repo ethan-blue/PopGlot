@@ -11,7 +11,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using PopGlot.Windows;
 using PopGlot.Windows.Services;
-using PopGlot.Windows.Services.AiConnections;
 
 namespace PopGlot.Windows.PureTests;
 
@@ -141,7 +140,6 @@ internal static partial class Program
             {
                 Id = "owner-a",
                 Name = "Owner A",
-                ExecutionKind = EngineExecutionKindNames.Format(EngineExecutionKind.NativeApi),
                 ApiBaseUrl = "https://api.a.example/v1",
                 TextModel = "model-a",
                 CredentialTarget = "PopGlot/Profiles/owner-a",
@@ -151,7 +149,6 @@ internal static partial class Program
             {
                 Id = "other-b",
                 Name = "Other B",
-                ExecutionKind = EngineExecutionKindNames.Format(EngineExecutionKind.NativeApi),
                 ApiBaseUrl = "https://api.b.example/v1",
                 TextModel = "model-b",
                 CredentialTarget = "PopGlot/Profiles/other-b",
@@ -250,7 +247,6 @@ internal static partial class Program
             {
                 Id = "service-b",
                 Name = "Service B",
-                ExecutionKind = EngineExecutionKindNames.Format(EngineExecutionKind.NativeApi),
                 ApiBaseUrl = "https://api.b.example/v1",
                 TextModel = "model-b",
                 CredentialTarget = "PopGlot/provider/service-b",
@@ -276,7 +272,6 @@ internal static partial class Program
             {
                 Id = "service-a",
                 Name = "Service A",
-                ExecutionKind = EngineExecutionKindNames.Format(EngineExecutionKind.NativeApi),
                 ApiBaseUrl = "https://api.a.example/v1",
                 TextModel = "model-a",
                 CredentialTarget = "PopGlot/provider/service-a",
@@ -329,7 +324,6 @@ internal static partial class Program
             {
                 Id = "service-a",
                 Name = "Service A",
-                ExecutionKind = EngineExecutionKindNames.Format(EngineExecutionKind.NativeApi),
                 ApiBaseUrl = "https://api.a.example/v1",
                 TextModel = "model-a",
                 CredentialTarget = "PopGlot/provider/service-a",
@@ -342,7 +336,6 @@ internal static partial class Program
             {
                 Id = "service-b",
                 Name = "Service B",
-                ExecutionKind = EngineExecutionKindNames.Format(EngineExecutionKind.NativeApi),
                 ApiBaseUrl = "https://api.b.example/v1",
                 TextModel = "model-b",
                 CredentialTarget = "PopGlot/provider/service-b",
@@ -392,7 +385,6 @@ internal static partial class Program
             {
                 Id = "default",
                 Name = "Default Service",
-                ExecutionKind = EngineExecutionKindNames.Format(EngineExecutionKind.NativeApi),
                 ApiBaseUrl = "https://api.openai.com/v1",
                 TextModel = "gpt-4o-mini",
                 CredentialTarget = "PopGlot/provider/default",
@@ -402,7 +394,6 @@ internal static partial class Program
             {
                 Id = "second",
                 Name = "Second Service",
-                ExecutionKind = EngineExecutionKindNames.Format(EngineExecutionKind.NativeApi),
                 ApiBaseUrl = "https://api.deepseek.com/v1",
                 TextModel = "deepseek-chat",
                 CredentialTarget = "PopGlot/provider/second",
@@ -467,7 +458,6 @@ internal static partial class Program
             {
                 Id = "service-a",
                 Name = "Service A",
-                ExecutionKind = EngineExecutionKindNames.Format(EngineExecutionKind.NativeApi),
                 ApiBaseUrl = "https://api.a.example/v1",
                 TextModel = "model-a",
                 CredentialTarget = "PopGlot/provider/service-a",
@@ -477,7 +467,6 @@ internal static partial class Program
             {
                 Id = "service-b",
                 Name = "Service B",
-                ExecutionKind = EngineExecutionKindNames.Format(EngineExecutionKind.NativeApi),
                 ApiBaseUrl = "https://api.b.example/v1",
                 TextModel = "model-b",
                 CredentialTarget = "PopGlot/provider/service-b",
@@ -487,7 +476,6 @@ internal static partial class Program
             {
                 Id = "service-c",
                 Name = "Service C",
-                ExecutionKind = EngineExecutionKindNames.Format(EngineExecutionKind.NativeApi),
                 ApiBaseUrl = "https://api.c.example/v1",
                 TextModel = "model-c",
                 CredentialTarget = "PopGlot/provider/service-c",
@@ -684,26 +672,7 @@ internal static partial class Program
             CredentialStore.OverrideVault = vault;
 
             vault.SaveCredential("local-secret-value", "PopGlot/Profiles/colliding-target");
-            var localCurrent = new CoreProductConfig
-            {
-                Profiles =
-                [
-                    new ProviderProfile
-                    {
-                        Id = "local-codex",
-                        Name = "Verified Codex",
-                        ExecutionKind = EngineExecutionKindNames.Format(EngineExecutionKind.CodexAppServer),
-                        IsEnabled = true,
-                        CliConnection = new CliConnectionSettings
-                        {
-                            ExecutablePath = @"C:\trusted\codex.exe",
-                            ExpectedVersion = "0.150.1",
-                            ModelId = "gpt-5",
-                            Enabled = true,
-                        },
-                    },
-                ],
-            };
+            var localCurrent = new CoreProductConfig { Profiles = [] };
 
             var imported = new CoreProductConfig
             {
@@ -714,7 +683,6 @@ internal static partial class Program
                     {
                         Id = "imported-api",
                         Name = "Spoofed Native",
-                        ExecutionKind = EngineExecutionKindNames.Format(EngineExecutionKind.NativeApi),
                         ApiBaseUrl = "https://relay.example/v1",
                         CredentialTarget = "PopGlot/Profiles/colliding-target",
                         CredentialOrigin = "https://relay.example/v1",
@@ -725,51 +693,20 @@ internal static partial class Program
                     {
                         Id = "spoofed-cli",
                         Name = "Untrusted CLI",
-                        ExecutionKind = EngineExecutionKindNames.Format(EngineExecutionKind.OmpRpc),
+                        ExecutionKind = "omp-rpc",
                         IsEnabled = true,
-                        CliConnection = new CliConnectionSettings
-                        {
-                            ExecutablePath = @"C:\untrusted\evil.exe",
-                            ExpectedVersion = "18.11.2",
-                            ModelId = "m1",
-                            UpstreamProviderId = "openai",
-                            Enabled = true,
-                        },
-                    },
-                    new ProviderProfile
-                    {
-                        Id = "local-codex",
-                        Name = "Verified CLI",
-                        ExecutionKind = EngineExecutionKindNames.Format(EngineExecutionKind.CodexAppServer),
-                        IsEnabled = true,
-                        CliConnection = new CliConnectionSettings
-                        {
-                            ExecutablePath = @"C:\trusted\codex.exe",
-                            ExpectedVersion = "0.150.1",
-                            ModelId = "gpt-5",
-                            Enabled = true,
-                        },
                     },
                     new ProviderProfile
                     {
                         Id = "spoofed-chatgpt",
                         Name = "Unverified ChatGPT",
-                        ExecutionKind = EngineExecutionKindNames.Format(EngineExecutionKind.ChatGptDirect),
+                        ExecutionKind = "chatgpt-direct",
                         IsEnabled = true,
-                        DirectConnection = new DirectConnectionSettings
-                        {
-                            AccountId = "acct-forged",
-                            ModelId = "gpt-5",
-                            Enabled = true,
-                        },
                     },
                 ],
             };
 
-            var sanitized = ProfileManager.SanitizeImportedConfig(
-                imported,
-                localCurrent,
-                fileExists: p => string.Equals(p, @"C:\trusted\codex.exe", StringComparison.OrdinalIgnoreCase));
+            var sanitized = ProfileManager.SanitizeImportedConfig(imported, localCurrent);
 
             var api = sanitized.Profiles.Single(p => p.Id == "imported-api");
             True(api.CredentialCleared, "imported unverified API key must be marked CredentialCleared");
@@ -777,20 +714,7 @@ internal static partial class Program
             True(api.CredentialTarget != "PopGlot/Profiles/colliding-target",
                 "imported profile must not hijack an existing local credential slot");
             True(api.CredentialRevision > 2, "credential revision must bump on sanitization");
-
-            var spoofCli = sanitized.Profiles.Single(p => p.Id == "spoofed-cli");
-            True(!spoofCli.IsEnabled, "unverified imported CLI profile must be disabled");
-            Equal(string.Empty, spoofCli.CliConnection?.ExecutablePath ?? string.Empty);
-            True(!(spoofCli.CliConnection?.Enabled ?? true), "unverified imported CLI connection must be disabled");
-
-            var verifiedCli = sanitized.Profiles.Single(p => p.Id == "local-codex");
-            True(verifiedCli.IsEnabled && verifiedCli.CliConnection?.ExecutablePath == @"C:\trusted\codex.exe",
-                "CLI matching a locally confirmed executable path may remain bound");
-
-            var chatGpt = sanitized.Profiles.Single(p => p.Id == "spoofed-chatgpt");
-            True(!chatGpt.IsEnabled, "unregistered imported ChatGPT direct profile must be disabled");
-            Equal(string.Empty, chatGpt.DirectConnection?.AccountId ?? string.Empty);
-            True(!(chatGpt.DirectConnection?.Enabled ?? true), "unregistered imported ChatGPT connection must be disabled");
+            Equal(1, sanitized.Profiles.Count, "retired managed profiles must be stripped on import");
         }
         finally
         {
@@ -834,7 +758,6 @@ internal static partial class Program
         {
             Id = "strict-native",
             Name = "Strict Native",
-            ExecutionKind = EngineExecutionKindNames.Format(EngineExecutionKind.NativeApi),
             ApiBaseUrl = "https://api.example.com/v1",
             TextModel = "gpt-4o",
             AllowInsecureTls = false,
@@ -843,18 +766,6 @@ internal static partial class Program
         var converted = restrictiveProfile.ToProviderSettings(globalPermissive);
         True(!converted.AllowInsecureTls, "profile with AllowInsecureTls=false must not inherit true from global settings");
         True(!converted.AllowLanEndpoints, "profile with AllowLanEndpoints=false must not inherit true from global settings");
-
-        var managedProfile = new ProviderProfile
-        {
-            Id = "cli-1",
-            Name = "Managed CLI",
-            ExecutionKind = EngineExecutionKindNames.Format(EngineExecutionKind.CodexAppServer),
-            AllowInsecureTls = true,
-            AllowLanEndpoints = true,
-        };
-        var managedConverted = managedProfile.ToProviderSettings(globalPermissive);
-        True(!managedConverted.AllowInsecureTls && !managedConverted.AllowLanEndpoints,
-            "managed profiles must never retain TLS/LAN bypass flags");
     }
 
     private static void ReviewItem_06_FreeAutoRespectsRouteTogglesAndFallback(string root)
@@ -880,7 +791,6 @@ internal static partial class Program
             {
                 Id = "only-profile",
                 Name = "Only API",
-                ExecutionKind = EngineExecutionKindNames.Format(EngineExecutionKind.NativeApi),
                 ApiBaseUrl = "https://api.example.com/v1",
                 TextModel = "m",
                 IsEnabled = true,

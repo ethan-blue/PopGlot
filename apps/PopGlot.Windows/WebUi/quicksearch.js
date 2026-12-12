@@ -288,7 +288,7 @@
         refs.starBtn.disabled = !snap.canStar;
       }
       refs.starBtn.classList.toggle('active', Boolean(snap.starred));
-      const starTitle = snap.starred ? '取消收藏 (Ctrl+S)' : '收藏生词 (Ctrl+S)';
+      const starTitle = snap.starred ? '取消收藏' : '收藏生词';
       refs.starBtn.title = starTitle;
       refs.starBtn.setAttribute('aria-label', starTitle);
       const starIcon = snap.starred ? 'ic-star-fill' : 'ic-star';
@@ -403,7 +403,7 @@
 
       const copyBtn = UI.el('button', 'icon-btn icon-btn-sm');
       copyBtn.type = 'button';
-      copyBtn.title = '复制 (Ctrl+Shift+C)';
+      copyBtn.title = '复制译文';
       copyBtn.setAttribute('aria-label', '复制译文');
       copyBtn.appendChild(UI.svgIcon('ic-copy', 13.5));
       copyBtn.addEventListener('click', () => UI.postToHost({ type: 'copyResult' }));
@@ -448,7 +448,7 @@
 
       const copyBtn = UI.el('button', 'icon-btn icon-btn-sm');
       copyBtn.type = 'button';
-      copyBtn.title = '复制 (Ctrl+Shift+C)';
+      copyBtn.title = '复制译文';
       copyBtn.setAttribute('aria-label', '复制译文');
       copyBtn.appendChild(UI.svgIcon('ic-copy', 13.5));
       copyBtn.addEventListener('click', () => UI.postToHost({ type: 'copyResult' }));
@@ -523,22 +523,33 @@
     }
 
     if (snap.error && snap.error.title) {
-      const errCard = UI.el('div', 'qs-error-card');
-      const left = UI.el('div');
-      left.style.minWidth = '0';
-      left.appendChild(UI.el('div', 'qs-error-title', snap.error.title));
-      if (snap.error.detail) {
-        left.appendChild(UI.el('div', 'qs-error-detail', snap.error.detail));
-      }
+      const fullErr = [snap.error.title, snap.error.detail].filter(Boolean).join(' · ');
+      const shortTitle = /超时|timed?\s*out/i.test(fullErr) ? '连接超时'
+        : /429|限流|rate\s*limit|受限|额度/i.test(fullErr) ? '请求受限'
+        : /401|403|api\s*key|密钥|鉴权/i.test(fullErr) ? '密钥无效'
+        : /混合文本|无法可靠判断|原文语言/i.test(fullErr) ? '需指定源语言'
+        : /离线|未启用/i.test(fullErr) ? '离线已拦截'
+        : /网络|连接|dns|ssl|tls/i.test(fullErr) ? '网络失败'
+        : '翻译失败';
+      const errCard = UI.el('div', 'qs-error-card qs-error-compact');
+      const head = UI.el('div', 'fp-err-head');
+      head.appendChild(UI.el('div', 'qs-error-title', shortTitle));
       const actions = UI.el('div', 'row');
       const retryBtn = UI.el('button', 'btn btn-xs', '重试');
       retryBtn.type = 'button';
       retryBtn.addEventListener('click', () => UI.postToHost({ type: 'retry' }));
-      const setBtn = UI.el('button', 'btn btn-xs', '设置');
+      const setBtn = UI.el('button', 'btn btn-xs', '换引擎');
       setBtn.type = 'button';
       setBtn.addEventListener('click', () => UI.postToHost({ type: 'openSettings', page: 'Provider' }));
       actions.append(retryBtn, setBtn);
-      errCard.append(left, actions);
+      head.appendChild(actions);
+      errCard.appendChild(head);
+      if (fullErr && fullErr !== shortTitle) {
+        const det = UI.el('details', 'fp-err-details');
+        det.appendChild(UI.el('summary', '', '详情'));
+        det.appendChild(UI.el('div', 'fp-err-detail-body', fullErr));
+        errCard.appendChild(det);
+      }
       qsBody.appendChild(errCard);
     }
 
@@ -610,25 +621,6 @@
       return;
     }
 
-    const keyLower = typeof e.key === 'string' ? e.key.toLowerCase() : '';
-    if (e.ctrlKey && !e.altKey && !e.metaKey) {
-      if (!e.shiftKey && keyLower === 'r') {
-        e.preventDefault();
-        if (!e.repeat) UI.postToHost({ type: 'hotkey', action: 'retry' });
-        return;
-      }
-      if (!e.shiftKey && keyLower === 's') {
-        e.preventDefault();
-        if (!e.repeat) UI.postToHost({ type: 'hotkey', action: 'star' });
-        return;
-      }
-      if (e.shiftKey && keyLower === 'c') {
-        e.preventDefault();
-        if (!e.repeat) UI.postToHost({ type: 'hotkey', action: 'copyResult' });
-        return;
-      }
-    }
-
     const action = UI.matchConfiguredHotkey(e, currentSnapshot?.hotkeys);
     if (action) {
       if (action === 'style' && currentSnapshot?.mode !== 'expanded') return;
@@ -638,24 +630,20 @@
           openRoutePopover();
         } else if (action === 'style') {
           openStylePopover();
+        } else if (action === 'clear') {
+          qsInput.value = '';
+          autoResizeInput();
+          clearBtn.hidden = true;
+          enterBtn.disabled = true;
+          enterBtn.hidden = currentSnapshot?.mode !== 'expanded';
+          UI.postToHost({ type: 'clearQuery' });
+          qsInput.focus();
         } else if (action === 'translate') {
           UI.postToHost({ type: 'hotkey', action, text: qsInput.value });
         } else {
           UI.postToHost({ type: 'hotkey', action });
         }
       }
-      return;
-    }
-
-    if (e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey && keyLower === 'k') {
-      e.preventDefault();
-      qsInput.value = '';
-      autoResizeInput();
-      clearBtn.hidden = true;
-      enterBtn.disabled = true;
-      enterBtn.hidden = currentSnapshot?.mode !== 'expanded';
-      UI.postToHost({ type: 'clearQuery' });
-      qsInput.focus();
       return;
     }
 
@@ -667,16 +655,30 @@
     }
   });
 
-  function applyStreamDelta(msg) {
+  let pendingStreamText = null;
+  let streamDeltaRafId = 0;
+
+  function flushPendingStreamDelta() {
+    streamDeltaRafId = 0;
+    if (pendingStreamText === null) return;
+    const text = pendingStreamText;
+    pendingStreamText = null;
     const streamBox = qsBody.querySelector('.md-stream');
-    if (!streamBox) return false;
+    if (!streamBox) return;
     qsBody.hidden = false;
     const stickBottom = qsBody.scrollHeight - qsBody.clientHeight - qsBody.scrollTop <= 24;
-    UI.updateStreamTextIncremental(streamBox, msg.text || '');
+    UI.updateStreamTextIncremental(streamBox, text);
     if (stickBottom) {
       qsBody.scrollTop = qsBody.scrollHeight;
     }
     scheduleLayoutHeight();
+  }
+
+  function applyStreamDelta(msg) {
+    pendingStreamText = msg.text || '';
+    if (!streamDeltaRafId) {
+      streamDeltaRafId = requestAnimationFrame(flushPendingStreamDelta);
+    }
     return true;
   }
 
@@ -685,6 +687,11 @@
       const msg = event.data;
       if (!msg || typeof msg !== 'object') return;
       if (msg.type === 'snapshot') {
+        if (streamDeltaRafId) {
+          cancelAnimationFrame(streamDeltaRafId);
+          streamDeltaRafId = 0;
+        }
+        pendingStreamText = null;
         renderSnapshot(msg);
       } else if (msg.type === 'streamDelta') {
         applyStreamDelta(msg);

@@ -47,22 +47,7 @@ internal static class ProfileVerification
             profile.CapabilityMode.ToString(),
             (profile.CompatibleModelId ?? string.Empty).Trim(),
             profile.ContextTokens.ToString(System.Globalization.CultureInfo.InvariantCulture),
-            profile.OutputTokens.ToString(System.Globalization.CultureInfo.InvariantCulture),
-
-            // P05: the execution dimension changes what a "connection test"
-            // means — evidence for an API route must never cover a CLI route
-            // or vice versa, and a CLI connection change (path/version/model)
-            // invalidates it the same way an address change does.
-            (profile.ExecutionKind ?? string.Empty).Trim(),
-            profile.DirectConnection is { } direct ? $"{direct.AccountId}\n{direct.ModelId}\n{direct.Enabled}" : "",
-            profile.CliConnection is { } cli
-                ? string.Join('\n',
-                    cli.ExecutablePath.Trim(),
-                    cli.ExpectedVersion.Trim(),
-                    cli.ModelId.Trim(),
-                    cli.UpstreamProviderId?.Trim() ?? string.Empty,
-                    cli.Enabled)
-                : string.Empty);
+            profile.OutputTokens.ToString(System.Globalization.CultureInfo.InvariantCulture));
         return Hash(material);
     }
 
@@ -149,7 +134,7 @@ internal static class ProfileVerification
 
     public static bool CredentialAvailable(ProviderProfile profile)
     {
-        if (profile.ExecutionFacts.IsManagedExecution || profile.CredentialCleared) return false;
+        if (profile.CredentialCleared) return false;
         if (ProviderSettings.IsLocalBaseUrl(profile.ApiBaseUrl))
         {
             return true;
@@ -323,24 +308,6 @@ internal static class ConnectionTestDiagnostics
     public static string DescribeDetail(Exception exception, string outcome) =>
         outcome is OfflineOutcome or PermissionOutcome
             ? SecretRedactor.Redact(exception.Message)
-            : ConnectionTestRunner.DescribeFailureOutcome(outcome);
-
-    /// <summary>
-    /// Detail for a failure raised by PopGlot's own managed backends (Codex
-    /// app-server, OMP, ChatGPT direct). They author their own guidance — missing
-    /// capability metadata, Bun not installed, login expired — which the fixed
-    /// upstream sentences would throw away, so the message is shown redacted.
-    /// A cancel keeps the fixed sentence: its message is harness text, not guidance.
-    /// </summary>
-    public static string DescribeBackendDetail(Exception exception, string outcome) =>
-        outcome == "cancel"
-            ? ConnectionTestRunner.DescribeFailureOutcome(outcome)
-            : SecretRedactor.Redact(exception.Message);
-
-    /// <summary>The toast line for a managed failure: the core's own wording for policy refusals, otherwise the fixed sentence.</summary>
-    public static string DescribeBackendSummary(Exception exception, string outcome) =>
-        outcome is OfflineOutcome or PermissionOutcome
-            ? DescribeBackendDetail(exception, outcome)
             : ConnectionTestRunner.DescribeFailureOutcome(outcome);
 
     /// <summary>A cancel says nothing about the engine; it must never replace recorded evidence.</summary>

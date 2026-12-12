@@ -328,7 +328,7 @@
     if (btns.cpyBtn) {
       btns.cpyBtn.disabled = !card.canCopy || !hasUsableText;
       btns.cpyBtn.classList.toggle('active', Boolean(card.copied));
-      const cpyTitle = hasUsableText ? '复制译文 (Ctrl+Shift+C)' : '译文为空，无法复制';
+      const cpyTitle = hasUsableText ? '复制译文' : '译文为空，无法复制';
       btns.cpyBtn.title = cpyTitle;
       btns.cpyBtn.setAttribute('aria-label', cpyTitle);
       const nextIcon = card.copied ? 'ic-check' : 'ic-copy';
@@ -342,7 +342,7 @@
       btns.starBtn.classList.toggle('active', Boolean(card.starred));
       const starTitle = !hasUsableText
         ? '译文为空，无法收藏'
-        : (card.starred ? '取消收藏 (Ctrl+S)' : '收藏生词 (Ctrl+S)');
+        : (card.starred ? '取消收藏' : '收藏生词');
       btns.starBtn.title = starTitle;
       btns.starBtn.setAttribute('aria-label', starTitle);
       const nextStarIcon = card.starred ? 'ic-star-fill' : 'ic-star';
@@ -644,16 +644,45 @@
 
       if (card.explanation) {
         if (card.stage === 'failed' || card.stage === 'blocked' || card.stage === 'partial') {
-          const errBox = UI.el('div', 'fp-err-box');
-          errBox.appendChild(UI.el('span', 'fp-err-text', card.explanation));
+          const rawErr = String(card.explanation || '').trim();
+          const shortErr = /超时|timed?\s*out/i.test(rawErr) ? '连接超时'
+            : /429|限流|rate\s*limit|受限|额度/i.test(rawErr) ? '请求受限'
+            : /401|403|api\s*key|密钥|鉴权/i.test(rawErr) ? '密钥无效'
+            : /混合文本|无法可靠判断|原文语言/i.test(rawErr) ? '需指定源语言'
+            : /离线|未启用/i.test(rawErr) ? '离线已拦截'
+            : /网络|连接|dns|ssl|tls/i.test(rawErr) ? '网络失败'
+            : card.stage === 'partial' ? '译文未完整' : '翻译失败';
+          const errBox = UI.el('div', 'fp-err-box fp-err-compact');
+          const topRow = UI.el('div', 'fp-err-head');
+          topRow.appendChild(UI.el('span', 'fp-err-badge', shortErr));
+          const actRow = UI.el('div', 'row');
+          const rBtn = UI.el('button', 'btn btn-xs', '重试');
+          rBtn.type = 'button';
+          rBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            if (snap.comparisonActive) {
+              UI.postToHost({ type: 'triggerCard', index: card.index });
+            } else {
+              UI.postToHost({ type: 'retry' });
+            }
+          });
+          actRow.appendChild(rBtn);
           if (card.errorActionSettings) {
-            const sBtn = UI.el('button', 'btn btn-xs', '设置');
+            const sBtn = UI.el('button', 'btn btn-xs', '换引擎');
             sBtn.type = 'button';
             sBtn.addEventListener('click', (e) => {
               e.stopPropagation();
               UI.postToHost({ type: 'openSettings', page: 'Provider' });
             });
-            errBox.appendChild(sBtn);
+            actRow.appendChild(sBtn);
+          }
+          topRow.appendChild(actRow);
+          errBox.appendChild(topRow);
+          if (rawErr && rawErr !== shortErr) {
+            const det = UI.el('details', 'fp-err-details');
+            det.appendChild(UI.el('summary', '', '详情'));
+            det.appendChild(UI.el('div', 'fp-err-detail-body', rawErr));
+            errBox.appendChild(det);
           }
           mainEl.appendChild(errBox);
         } else {
@@ -955,25 +984,6 @@
       return;
     }
 
-    const keyLower = typeof e.key === 'string' ? e.key.toLowerCase() : '';
-    if (e.ctrlKey && !e.altKey && !e.metaKey) {
-      if (!e.shiftKey && keyLower === 's') {
-        e.preventDefault();
-        if (!e.repeat) UI.postToHost({ type: 'hotkey', action: 'star' });
-        return;
-      }
-      if (!e.shiftKey && keyLower === 'r') {
-        e.preventDefault();
-        if (!e.repeat) UI.postToHost({ type: 'hotkey', action: 'retry' });
-        return;
-      }
-      if (e.shiftKey && keyLower === 'c') {
-        e.preventDefault();
-        if (!e.repeat) UI.postToHost({ type: 'hotkey', action: 'copyResult' });
-        return;
-      }
-    }
-
     const action = UI.matchConfiguredHotkey(e, currentSnapshot?.hotkeys);
     if (action) {
       e.preventDefault();
@@ -982,6 +992,11 @@
           openRoutePopover();
         } else if (action === 'style') {
           openStylePopover();
+        } else if (action === 'clear') {
+          srcTextarea.value = '';
+          autoResizeSource();
+          UI.postToHost({ type: 'clearSource' });
+          srcTextarea.focus();
         } else if (action === 'translate') {
           UI.postToHost({ type: 'hotkey', action, text: srcTextarea.value });
         } else {
@@ -1001,14 +1016,31 @@
     }
   });
 
+  const pendingStreamDeltas = new Map();
+  let streamDeltaRafId = 0;
+
+  function flushPendingStreamDeltas() {
+    streamDeltaRafId = 0;
+    if (pendingStreamDeltas.size === 0) return;
+    let updated = false;
+    for (const [idx, text] of pendingStreamDeltas) {
+      const cardEl = streamEl.querySelector(`.fp-card[data-fp-card="${idx}"]`);
+      const textNode = cardEl?.querySelector('.res-card-main > .trans-text');
+      if (textNode) {
+        UI.updateStreamTextIncremental(textNode, text);
+        updated = true;
+      }
+    }
+    pendingStreamDeltas.clear();
+    if (updated) scheduleLayoutHeight();
+  }
+
   function applyStreamDelta(msg) {
     const idx = Number.isInteger(msg.index) ? msg.index : 0;
-    const cardEl = streamEl.querySelector(`.fp-card[data-fp-card="${idx}"]`);
-    if (!cardEl) return false;
-    const textNode = cardEl.querySelector('.res-card-main > .trans-text');
-    if (!textNode) return false;
-    UI.updateStreamTextIncremental(textNode, msg.text || '');
-    scheduleLayoutHeight();
+    pendingStreamDeltas.set(idx, msg.text || '');
+    if (!streamDeltaRafId) {
+      streamDeltaRafId = requestAnimationFrame(flushPendingStreamDeltas);
+    }
     return true;
   }
 
@@ -1017,6 +1049,11 @@
       const msg = event.data;
       if (!msg || typeof msg !== 'object') return;
       if (msg.type === 'snapshot') {
+        if (streamDeltaRafId) {
+          cancelAnimationFrame(streamDeltaRafId);
+          streamDeltaRafId = 0;
+        }
+        pendingStreamDeltas.clear();
         renderSnapshot(msg);
       } else if (msg.type === 'streamDelta') {
         applyStreamDelta(msg);
@@ -1029,7 +1066,14 @@
         else if (msg.kind === 'style') openStylePopover();
       } else if (msg.type === 'closePopover') {
         popovers.close(false);
+      } else if (msg.type === 'syncLayout') {
+        lastReportedHeight = 0;
+        scheduleLayoutHeight();
       }
+    });
+    window.addEventListener('resize', () => {
+      lastReportedHeight = 0;
+      scheduleLayoutHeight();
     });
     UI.postToHost({ type: 'ready' });
   }

@@ -144,11 +144,6 @@ internal static partial class Program
         await RunAsync("second copy before restore retry preserves new clipboard", SecondCopyBeforeRestoreRetryPreservesNewClipboardAsync);
         await RunAsync("cancelled read restores clipboard", CancelledReadRestoresClipboardAsync);
         await RunAsync("missing selection is explicit", MissingSelectionIsExplicitAsync);
-        await RunAsync("json line transport matches ids and drains stderr in parallel", CliSubprocessTests.TransportMatchesIdsAndDrainsStderr);
-        await RunAsync("json line transport frames multibyte unicode exactly", CliSubprocessTests.TransportFramesMultilineAndUnicodeExactly);
-        await RunAsync("child crash completes pending with the terminal reason", CliSubprocessTests.CrashCompletesPendingWithTerminalReason);
-        await RunAsync("dispose reclaims only the process it spawned", CliSubprocessTests.DisposeKillsOwnChildOnly);
-        await RunAsync("disabled cli adapters never spawn through the typed policy", CliSubprocessTests.DisabledAdapterPolicyNeverSpawns);
         Run("ffi text job protocol runs through the real core", CliSubprocessTests.TextJobProtocolThroughCore);
         Run("FFI error kinds survive CoreBridge envelopes", CliSubprocessTests.TypedEnvelopePreservesProviderErrorKind);
         await RunAsync("native transport error survives Rust FFI classification", CliSubprocessTests.NativeTransportErrorRemainsTransportAsync);
@@ -254,7 +249,6 @@ internal static partial class Program
         Run("model catalog endpoints follow provider protocols", ModelCatalogEndpointsFollowProtocols);
         Run("model catalog parses OpenAI and Gemini responses", ModelCatalogParsesProviderResponses);
         await RunAsync("model catalog uses draft credentials without saving", ModelCatalogUsesDraftCredentialsAsync);
-        Run("model recommendation pure heuristics, benchmark matching and evidence rules", ModelRecommendationTestsHelper.RunAllTests);
         Run("menu item styles never bind invalid MenuItem roles", MenuItemStylesHaveValidRoles);
         Run("text windows are opaque for ClearType", TextWindowsAreOpaque);
         RunSta("panel auto copy preserves lists and source copy keeps whitespace", PanelAutoCopyPreservesListsAndSourceFidelity);
@@ -328,7 +322,6 @@ internal static partial class Program
         Run("session budget keeps whole articles single and plans safe segments", SessionBudgetKeepsWholeArticlesSingle);
         await RunAsync("whole article uses one actual coordinator request", WholeArticleUsesOneActualCoordinatorRequestAsync);
         await RunAsync("coordinator vision failure with deltas does not fallback to OCR", CoordinatorVisionWithDeltaFailureDoesNotOcrFallbackAsync);
-        await RunAsync("coordinator screenshot with cli text engine fails before any work", CoordinatorScreenshotCliTextEngineFailsBeforeAnyWorkAsync);
         await RunAsync("coordinator vision failure with zero deltas falls back to OCR", CoordinatorVisionZeroDeltaFailureFallsBackToOcrAsync);
         await RunAsync("coordinator epoch propagation fences session updates", CoordinatorEpochPropagationAsync);
         await RunAsync("coordinator stage transitions follow correct lifecycle order", CoordinatorStageOrderAsync);
@@ -427,7 +420,6 @@ internal static partial class Program
             ("quick search pending notice outranks and consumes the style notice", WaveRegressionTests.QuickSearchPendingNoticeOutranksStyleNotice),
             ("hide during preparation clears both notices and keeps the session", WaveRegressionTests.QuickSearchHideDuringPreparationClearsStyleNotice),
             ("flat text surfaces are quiet under mouse focus keyboard", WaveRegressionTests.FlatTextSurfacesAreQuietUnderMouseFocusKeyboard),
-            ("help toc selection wins over hover", WaveRegressionTests.HelpTocSelectionWinsOverHover),
             ("panel error brushes track the live theme", WaveRegressionTests.PanelErrorBrushesTrackLiveTheme),
             ("panel footer stays inside the real 540x380 and 460x380 footprint", WaveRegressionTests.PanelFooterStaysInsideRealFootprint),
             ("disabled button tooltips and long text stay readable", WaveRegressionTests.DisabledButtonTooltipsAndLongTextStayReadable),
@@ -437,10 +429,8 @@ internal static partial class Program
             ("copy feedback restores the copy icon foreground binding without touching the clipboard", WaveRegressionTests.CopyFeedbackIconsRestoreForegroundBinding),
             ("star automation names follow the starred state on panel and quick search", WaveRegressionTests.StarAutomationNamesFollowStarredState),
             ("core reading controls carry exact automation names", WaveRegressionTests.CoreReadingControlsCarryExactAutomationNames),
-            ("shortcut recording Escape preserves the saved binding", WaveRegressionTests.HotkeyRecordingEscapePreservesBinding),
-            ("backspace unbinds a shortcut and says so", WaveRegressionTests.HotkeyBackspaceUnbindsShortcut),
             ("style template advances and wraps in store order", WaveRegressionTests.StyleClickCyclesToNextEnabledTemplate),
-            ("help window renders packaged offline articles and honest fallbacks", WaveRegressionTests.HelpWindowRendersPackagedArticles));
+            ("embedded help catalog resolves packaged offline articles", WaveRegressionTests.EmbeddedHelpCatalogResolvesPackagedArticles));
 
         // 0.1.37 remediation batch T9.11–T9.19 (RemediationBatchTests.cs).
         RunStaBatch(
@@ -479,14 +469,13 @@ internal static partial class Program
         await RunStaAsync("frozen snapshot crops PNG bytes and disposes on overlay close", ShortcutCaptureAndOnboardingTests.FrozenSnapshotCropPngAndOverlayDisposalAsync);
         RunSta("real desktop capture regression covers BitBlt SRCCOPY|CAPTUREBLT paths", ShortcutCaptureAndOnboardingTests.RealDesktopCaptureRegression);
         RunStaBatch(
-            ("hotkey recorder formats live modifiers and unbinds cleanly", ShortcutCaptureAndOnboardingTests.HotkeyRecorderLiveModifiersAndUnbind),
             ("hotkey diagnostics detects conflicts and applies one-click fix", ShortcutCaptureAndOnboardingTests.HotkeyServiceDiagnoseDraftAndOneClickFix),
             ("first run window preserves existing settings and displays live shortcuts on reopen", ShortcutCaptureAndOnboardingTests.FirstRunWindowPreservesExistingSettingsOnReopen),
             ("standalone F8 and PrintScreen hotkeys parse and commit on keyup", ShortcutCaptureAndOnboardingTests.StandaloneFunctionAndPrintScreenHotkeys),
             ("shortcut diagnostics prioritizes edited slot expands hidden section and uses fallback pool", ShortcutCaptureAndOnboardingTests.DiagnosticsPrioritizesEditedSlotExpandsHiddenAndUsesFallbackPool),
             ("screenshot suggestions prefer Alt-free bindings ahead of Alt combos", ShortcutCaptureAndOnboardingTests.ScreenshotSuggestionsPreferAltFreeBindings),
             ("capture overlay frozen image snaps to device pixels", ShortcutCaptureAndOnboardingTests.CaptureOverlayFrozenImageSnapsToDevicePixels),
-            ("hotkey recorder invalid prompt fits inside 170px and DwmFlush handles fallback", ShortcutCaptureAndOnboardingTests.HotkeyRecorderInvalidPromptFitsAndDwmFlushFallbacksCleanly),
+            ("DwmFlush handles fallback cleanly", ShortcutCaptureAndOnboardingTests.DwmFlushFallbacksCleanly),
             ("fixed-region diagnostics and Alt-free candidate suggestions", FixedRegionCaptureTests.FixedRegionDiagnosticsAndAltFreeSuggestions),
             ("fixed-region capture overlay mode, previous outline and Key.F toggle", FixedRegionCaptureTests.CaptureOverlayFixedRegionModeAndSaveToggle),
             ("fixed-region highlight window non-activating and click-through Win32 styles", FixedRegionCaptureTests.RegionHighlightWindowNonActivatingAndClickThrough),
@@ -1202,10 +1191,10 @@ internal static partial class Program
         {
             File.WriteAllText(path, "{\"ShortcutId\":\"ctrl-shift-t\"}");
             var settings = ShellSettingsStore.Load(path);
-            Equal("Ctrl+Alt+W", settings.SelectionHotkey.DisplayName);
+            Equal(HotkeyBinding.SelectionDefault.DisplayName, settings.SelectionHotkey.DisplayName);
             Equal("Ctrl+Shift+T", settings.ScreenshotHotkey.DisplayName);
-            Equal("Ctrl+Alt+X", settings.CloseHotkey.DisplayName);
-            Equal("Ctrl+Alt+Q", settings.QuickSearchHotkey.DisplayName);
+            Equal(HotkeyBinding.CloseDefault.DisplayName, settings.CloseHotkey.DisplayName);
+            Equal(HotkeyBinding.QuickSearchDefault.DisplayName, settings.QuickSearchHotkey.DisplayName);
             True(!settings.HistoryEnabled, "history must remain opt-in after migration");
         }
         finally
@@ -1230,7 +1219,7 @@ internal static partial class Program
             Equal("Ctrl+Shift+F", settings.SelectionHotkey.DisplayName);
             Equal("Ctrl+Shift+T", settings.ScreenshotHotkey.DisplayName);
             Equal("Ctrl+Shift+X", settings.CloseHotkey.DisplayName);
-            Equal("Ctrl+Alt+Q", settings.QuickSearchHotkey.DisplayName);
+            Equal(HotkeyBinding.QuickSearchDefault.DisplayName, settings.QuickSearchHotkey.DisplayName);
         }
         finally
         {
@@ -1678,8 +1667,8 @@ internal static partial class Program
 
     private static void ShowWindowHotkeyNonNullContractAndFallbackSemantics()
     {
-        // 1. Default value is ShowWindowDefault (Ctrl+Alt+O)
-        Equal("Ctrl+Alt+O", ShellSettings.Default.ShowWindowHotkey.DisplayName);
+        // 1. Default value is ShowWindowDefault (Ctrl+Alt+Shift+O)
+        Equal("Ctrl+Alt+Shift+O", ShellSettings.Default.ShowWindowHotkey.DisplayName);
         Equal(HotkeyBinding.ShowWindowDefault, ShellSettings.Default.ShowWindowHotkey);
 
         // 2. Passing null in primary constructor falls back safely to ShowWindowDefault
@@ -4223,7 +4212,7 @@ internal static partial class Program
     private static void QuickSearchHotkeyRegistrationSerializationAndDegradation()
     {
         // 1. Low-conflict default combination verification (never Alt+Space)
-        Equal("Ctrl+Alt+Q", HotkeyBinding.QuickSearchDefault.DisplayName);
+        Equal("Ctrl+Alt+Shift+Q", HotkeyBinding.QuickSearchDefault.DisplayName);
         True(!string.Equals(HotkeyBinding.QuickSearchDefault.DisplayName, "Alt+Space", StringComparison.OrdinalIgnoreCase),
             "QuickSearch default hotkey must not be Alt+Space");
         True(HotkeyBinding.QuickSearchDefault.IsValid, "QuickSearch default combination must be valid");
@@ -4274,7 +4263,7 @@ internal static partial class Program
                 }
                 """);
             var migrated = ShellSettingsStore.Load(path);
-            Equal("Ctrl+Alt+Q", migrated.QuickSearchHotkey.DisplayName);
+            Equal("Ctrl+Alt+Shift+Q", migrated.QuickSearchHotkey.DisplayName);
             True(migrated.Hotkeys.ContainsKey(HotkeyAction.QuickSearch));
             Equal(HotkeyBinding.QuickSearchDefault, migrated.Hotkeys[HotkeyAction.QuickSearch]);
         }
@@ -4398,7 +4387,7 @@ internal static partial class Program
             // never grant the Microsoft voice destination implicitly.
             File.WriteAllText(path, "{\"SelectionHotkey\":\"Ctrl+Shift+Y\"}");
             var migrated = ShellSettingsStore.Load(path);
-            Equal("Ctrl+Alt+O", migrated.ShowWindowHotkey?.DisplayName);
+            Equal("Ctrl+Alt+Shift+O", migrated.ShowWindowHotkey?.DisplayName);
             Equal(FreeEngineConsent.Unset, migrated.FreeEngineConsent);
             Equal(false, migrated.CloudSpeechEnabled,
                 "a legacy settings file must not gain cloud speech consent");
@@ -6497,24 +6486,6 @@ internal static partial class Program
         var malformed = Throws<InvalidOperationException>(
             () => ServiceDraftCoordinator.ParseHeaders("X-Broken"));
         True(malformed.Message.Contains("Header: Value"), "the parse error must name the format");
-
-        // Recommendation coordination: shared vision yields no vision result.
-        var descriptors = new List<ModelDescriptor>
-        {
-            new("m-fast", CapabilityState.Supported, CapabilityState.Unknown, "Catalog"),
-            new("m-strong", CapabilityState.Supported, CapabilityState.Supported, "Catalog"),
-        };
-        var (text, vision) = ServiceDraftCoordinator.ComputeRecommendations(
-            ProviderType.OpenAiCompatible, isLocal: false, descriptors,
-            ModelPreference.Speed, "m-fast", null, visionSharedWithText: true);
-        Equal("m-fast", text.RecommendedModel?.Model.Id);
-        Equal(null, vision, "shared vision needs no separate ranking");
-
-        var (text2, vision2) = ServiceDraftCoordinator.ComputeRecommendations(
-            ProviderType.OpenAiCompatible, isLocal: false, descriptors,
-            ModelPreference.Speed, "m-fast", "m-strong", visionSharedWithText: false);
-        Equal("m-fast", text2.RecommendedModel?.Model.Id);
-        True(vision2 is not null, "separate vision must produce its own ranking");
     }
 
     /// <summary>
@@ -10494,62 +10465,6 @@ internal static partial class Program
         finally
         {
             OutboundPolicy.SettingsLoader = prevLoader;
-        }
-    }
-
-    /// <summary>
-    /// 复查修复 #1 的抓老 bug 回归：截图管线的文本阶段必须消费类型化执行
-    /// 门。CLI/Unknown 档案被选为活动文字引擎时，截图翻译在任何 OCR 或
-    /// 网络之前如实失败——绝不把 CLI 档案当 HTTP 档案发送。
-    /// </summary>
-    private static async Task CoordinatorScreenshotCliTextEngineFailsBeforeAnyWorkAsync()
-    {
-        var history = new FakeHistoryRepository();
-        foreach (var executionKind in new[]
-                 {
-                     PopGlot.Windows.Services.AiConnections.EngineExecutionKindNames.CodexAppServer,
-                     "some-future-backend",
-                 })
-        {
-            var executor = new FakeTranslationExecutor();
-            var cliTextProfile = new ProviderProfile
-            {
-                Id = "cli-text",
-                Name = "CLI 引擎",
-                TextModel = "some-model",
-                SupportsText = true,
-                ApiBaseUrl = "https://api.example.com/v1",
-                ExecutionKind = executionKind,
-                CliConnection = executionKind == PopGlot.Windows.Services.AiConnections.EngineExecutionKindNames.CodexAppServer
-                    ? new PopGlot.Windows.Services.AiConnections.CliConnectionSettings
-                    {
-                        ExecutablePath = @"C:\nowhere\codex.exe",
-                        ModelId = "m",
-                        Enabled = true,
-                    }
-                    : null,
-            };
-            var textRoute = new ProviderRoute(cliTextProfile, "fake-target");
-            executor.TextRoute = textRoute;
-            // Even a LOCAL-OCR screenshot route must hit the text gate: the
-            // recognized text would translate through the CLI-profile text
-            // route — the exact path the review found unguarded.
-            executor.ScreenshotRoute = new ResolvedRoute(
-                textRoute, null, ScreenshotPipeline.LocalOcr, false, "Local OCR");
-            executor.OnStreamTextDraft = (_, _, _, _, _, _, _, _) =>
-                throw new InvalidOperationException("HTTP stream must never start for a CLI profile");
-            executor.OnTranslateFree = (_, _, _, _) =>
-                throw new InvalidOperationException("the free engine must never pick up a CLI profile");
-            var coordinator = new TranslationCoordinator(history: history, executor: executor);
-
-            var dummyImage = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A };
-            var session = await coordinator.TranslateScreenshotAsync(dummyImage, "en", "zh");
-
-            Equal(TranslationSessionStage.Failed, session.Stage, $"({executionKind}) stage must be Failed");
-            True(
-                session.Error?.Message.Contains("截图文字不会发送", StringComparison.Ordinal) == true,
-                $"({executionKind}) the error states the honest refusal, got: {session.Error?.Message}");
-            Equal(0, executor.OcrCallCount, $"({executionKind}) no OCR may run before the typed gate");
         }
     }
 

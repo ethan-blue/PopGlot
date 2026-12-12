@@ -89,16 +89,14 @@ internal sealed partial class TranslationCoordinator
                         {
                             AllowLanEndpoints = profile.AllowLanEndpoints,
                         };
-                        var apiKey = profile.ExecutionFacts.IsManagedExecution
-                            ? null
-                            : _executor.LoadApiKey(credTarget);
+                        var apiKey = _executor.LoadApiKey(credTarget);
                         var capability = ResolveTextRouteCapability(runtimeSettings, apiKey, settings, profile);
                         if (capability.ConfiguredButUnsupported)
                         {
                             blockError = new TranslationError(
                                 TranslationErrorKind.Configuration,
                                 capability.UnsupportedReasonZh ?? "该引擎后端当前不可用。",
-                                "可在设置中改用 API 引擎，或等待工具连接完成。");
+                                "可在设置中检查 API 引擎配置。");
                         }
                         else if ((settings.SafeDevMode || !settings.NetworkEnabled) && !capability.IsLocal)
                         {
@@ -107,8 +105,7 @@ internal sealed partial class TranslationCoordinator
                                 "已开启安全离线模式或网络已关闭；未发送任何出网请求。",
                                 "可在设置中配置本地模型 (如 Ollama/LM Studio)，或开启网络。");
                         }
-                        else if (profile.ResolvedExecutionKind == AiConnections.EngineExecutionKind.NativeApi &&
-                                 ProviderSettings.ClassifyEndpoint(profile.ApiBaseUrl) == EndpointClass.PrivateNetwork &&
+                        else if (ProviderSettings.ClassifyEndpoint(profile.ApiBaseUrl) == EndpointClass.PrivateNetwork &&
                                  !(profile.AllowLanEndpoints || settings.AllowLanEndpoints))
                         {
                             blockError = new TranslationError(
@@ -756,9 +753,7 @@ internal sealed partial class TranslationCoordinator
                     {
                         AllowLanEndpoints = profile.AllowLanEndpoints,
                     };
-                    var apiKey = profile.ExecutionFacts.IsManagedExecution
-                        ? null
-                        : _executor.LoadApiKey(route.CredentialTarget ?? ProfileManager.ResolveCredentialTargetFor(profile));
+                    var apiKey = _executor.LoadApiKey(route.CredentialTarget ?? ProfileManager.ResolveCredentialTargetFor(profile));
                     var cap = ResolveTextRouteCapability(runtimeSettings, apiKey, settings, profile);
                     if (cap.ConfiguredButUnsupported)
                     {
@@ -774,13 +769,9 @@ internal sealed partial class TranslationCoordinator
                     session.PipelineKind = sourceKind == TranslationInputSource.Screenshot
                         ? TranslationPipelineKind.OcrUserText
                         : (cap.IsLocal ? TranslationPipelineKind.LocalModel : TranslationPipelineKind.UserProvider);
-                    session.TextExecutor = profile.ResolvedExecutionKind switch
-                    {
-                        AiConnections.EngineExecutionKind.CodexAppServer => TranslationTextExecutor.CodexAppServer,
-                        AiConnections.EngineExecutionKind.OmpRpc => TranslationTextExecutor.OmpRpc,
-                        AiConnections.EngineExecutionKind.ChatGptDirect => TranslationTextExecutor.ChatGptDirect,
-                        _ => cap.IsLocal ? TranslationTextExecutor.LocalModel : TranslationTextExecutor.UserProvider,
-                    };
+                    session.TextExecutor = cap.IsLocal
+                        ? TranslationTextExecutor.LocalModel
+                        : TranslationTextExecutor.UserProvider;
                     if (promptSnapshot is not null)
                     {
                         session.PromptTemplateId = promptSnapshot.Id;

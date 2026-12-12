@@ -52,14 +52,6 @@ internal enum TranslationTextExecutor
 
     /// <summary>The built-in free engine runs the text request.</summary>
     FreeEngine,
-
-    /// <summary>P05: a Codex app-server subprocess runs the text request
-    /// (never before the adapter is enabled for the installed version).</summary>
-    CodexAppServer,
-
-    /// <summary>P05: an oh-my-pi RPC subprocess runs the text request.</summary>
-    OmpRpc,
-    ChatGptDirect,
 }
 
 /// <summary>
@@ -265,18 +257,12 @@ internal sealed record TranslationSessionTiming(
     ulong FirstDeltaMs = 0,
     ulong PaintedLagMs = 0);
 
-/// <summary>
-/// P05: typed text-route capability. <see cref="ConfiguredButUnsupported"/>
-/// keeps a CLI/unknown-backend profile a CONFIGURED engine (never a free-
-/// engine fallback) while making it honestly non-executable until the
-/// adapter is enabled for the installed version.
-/// </summary>
+/// <summary>Typed text-route capability.</summary>
 internal sealed record TextRouteCapability(
     bool HasConfiguredProvider,
     bool IsLocal,
-    AiConnections.EngineExecutionFacts? Execution,
-    bool ConfiguredButUnsupported,
-    string? UnsupportedReasonZh);
+    bool ConfiguredButUnsupported = false,
+    string? UnsupportedReasonZh = null);
 
 /// <summary>
 /// 面向用户的秒级耗时文案（0.1.6 文案减法）：状态行只说"用时 X.X 秒"，

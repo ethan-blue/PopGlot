@@ -9,7 +9,7 @@
     'openai', 'claude', 'deepseek', 'gemini', 'qwen', 'kimi', 'doubao',
     'deepl', 'bing', 'ollama', 'mistral', 'grok', 'caiyun', 'google',
     'zhipu', 'siliconflow', 'groq', 'openrouter', 'lm-studio', 'litellm',
-    'codex', 'omp', 'youdao', 'mymemory', 'yandex', 'tencent', 'volcengine', 'auto', 'custom',
+    'youdao', 'mymemory', 'yandex', 'tencent', 'volcengine', 'auto', 'custom',
   ]);
 
   const SHORT_LANG_LABELS = {
@@ -230,13 +230,19 @@
   function matchConfiguredHotkey(e, hotkeys) {
     if (!hotkeys) return null;
     if (matchHotkeySpec(e, hotkeys.translate)) return 'translate';
+    if (matchHotkeySpec(e, hotkeys.copyResult)) return 'copyResult';
+    if (matchHotkeySpec(e, hotkeys.retry)) return 'retry';
+    if (matchHotkeySpec(e, hotkeys.star)) return 'star';
     if (matchHotkeySpec(e, hotkeys.speak)) return 'speak';
     if (matchHotkeySpec(e, hotkeys.model)) return 'model';
     if (matchHotkeySpec(e, hotkeys.style)) return 'style';
     if (matchHotkeySpec(e, hotkeys.swap)) return 'swap';
+    if (matchHotkeySpec(e, hotkeys.clear)) return 'clear';
     if (matchHotkeySpec(e, hotkeys.settings)) return 'settings';
     if (matchHotkeySpec(e, hotkeys.workbench)) return 'workbench';
     if (matchHotkeySpec(e, hotkeys.library)) return 'library';
+    if (matchHotkeySpec(e, hotkeys.engines)) return 'engines';
+    if (matchHotkeySpec(e, hotkeys.theme)) return 'theme';
     return null;
   }
 
@@ -245,13 +251,21 @@
     const translateKey = formatHotkeySpec(h?.translate) || 'Ctrl+Enter';
     const swapKey = formatHotkeySpec(h?.swap);
     const styleKey = formatHotkeySpec(h?.style);
-    const wbKey = formatHotkeySpec(h?.workbench) || '1';
-    const libKey = formatHotkeySpec(h?.library) || '4';
+    const clearKey = formatHotkeySpec(h?.clear);
+    const wbKey = formatHotkeySpec(h?.workbench);
+    const libKey = formatHotkeySpec(h?.library);
+    const engKey = formatHotkeySpec(h?.engines);
     const setKey = formatHotkeySpec(h?.settings);
+    const themeKey = formatHotkeySpec(h?.theme);
 
     if (wbRunBtn) {
       wbRunBtn.title = `翻译 (${translateKey})`;
       wbRunBtn.setAttribute('aria-keyshortcuts', translateKey);
+    }
+    if (wbSrcClearBtn) {
+      wbSrcClearBtn.title = clearKey ? `清空 (${clearKey})` : '清空';
+      if (clearKey) wbSrcClearBtn.setAttribute('aria-keyshortcuts', clearKey);
+      else wbSrcClearBtn.removeAttribute('aria-keyshortcuts');
     }
     if (wbSwapLang) {
       wbSwapLang.title = swapKey ? `互换语言 (${swapKey})` : '互换语言';
@@ -272,14 +286,25 @@
         else styleTrigger.removeAttribute('aria-keyshortcuts');
       }
     }
+    if (themeToggle) {
+      themeToggle.title = themeKey ? `切换浅色 / 深色 (${themeKey})` : '切换浅色 / 深色';
+      if (themeKey) themeToggle.setAttribute('aria-keyshortcuts', themeKey);
+      else themeToggle.removeAttribute('aria-keyshortcuts');
+    }
     railButtons.forEach((btn) => {
       const jump = btn.dataset.jump;
       if (jump === 'workbench') {
-        btn.title = `翻译 (${wbKey})`;
-        btn.setAttribute('aria-keyshortcuts', wbKey);
+        btn.title = wbKey ? `翻译 (${wbKey})` : '翻译';
+        if (wbKey) btn.setAttribute('aria-keyshortcuts', wbKey);
+        else btn.removeAttribute('aria-keyshortcuts');
       } else if (jump === 'library') {
-        btn.title = `词库 (${libKey})`;
-        btn.setAttribute('aria-keyshortcuts', libKey);
+        btn.title = libKey ? `词库 (${libKey})` : '词库';
+        if (libKey) btn.setAttribute('aria-keyshortcuts', libKey);
+        else btn.removeAttribute('aria-keyshortcuts');
+      } else if (jump === 'engines') {
+        btn.title = engKey ? `引擎 (${engKey})` : '引擎';
+        if (engKey) btn.setAttribute('aria-keyshortcuts', engKey);
+        else btn.removeAttribute('aria-keyshortcuts');
       } else if (jump === 'settings') {
         btn.title = setKey ? `设置 (${setKey})` : '设置';
         if (setKey) btn.setAttribute('aria-keyshortcuts', setKey);
@@ -740,7 +765,11 @@
   }
 
   function setSurface(name, view, customApiDraft, refreshWorkbench = true) {
-    const normalized = (name === 'library' || name === 'engines' || name === 'settings' || name === 'help') ? name : 'workbench';
+    if (name === 'help') {
+      name = 'settings';
+      view = 'help';
+    }
+    const normalized = (name === 'library' || name === 'engines' || name === 'settings') ? name : 'workbench';
     const prev = state.surface;
     state.surface = normalized;
 
@@ -768,10 +797,6 @@
         window.__popglotPendingSettingsTab = view;
         document.dispatchEvent(new CustomEvent('popglot:settings-tab', { detail: view, bubbles: true }));
       }
-    } else if (normalized === 'help') {
-      updateGuideTranslateKey();
-      updateGuideMaxRoutesHint();
-      host?.postMessage({ type: 'getGuideHotkeys' });
     } else if (prev !== 'workbench' && refreshWorkbench) {
       host?.postMessage({ type: 'syncState' });
     }
@@ -1005,24 +1030,79 @@
     updateResults();
   }
 
+  function summarizeShortError(raw, fallback = '翻译失败') {
+    const s = String(raw || '').trim();
+    if (!s) return fallback;
+    if (/超时|timed?\s*out/i.test(s)) return '连接超时';
+    if (/429|限流|rate\s*limit|受限|额度|quota/i.test(s)) return '请求受限';
+    if (/401|403|api\s*key|密钥|鉴权|unauthorized|invalid.*key/i.test(s)) return '密钥无效';
+    if (/混合文本|无法可靠判断|选择原文语言|语言不匹配|same\s*lang/i.test(s)) return '需指定源语言';
+    if (/离线|未启用网络|安全离线/i.test(s)) return '离线已拦截';
+    if (/取消|cancel/i.test(s)) return '已取消';
+    if (/网络|连接|dns|ssl|tls|refused|reset|eof/i.test(s)) return '网络失败';
+    if (/ocr|识别/i.test(s)) return '识别失败';
+    return fallback;
+  }
+
+  function buildCompactErrorNode(rawError, opts = {}) {
+    const label = summarizeShortError(rawError, opts.fallback || '翻译失败');
+    const detail = String(rawError || '').trim();
+    const wrap = el('div', 'err-compact');
+    const head = el('div', 'err-compact-head');
+    const badge = el('span', 'err-compact-badge');
+    badge.append(el('span', 'dot dot-danger'), el('span', '', label));
+    head.appendChild(badge);
+
+    const actions = el('div', 'err-compact-actions');
+    if (typeof opts.onRetry === 'function') {
+      const retryBtn = el('button', 'btn btn-xs', '重试');
+      retryBtn.type = 'button';
+      retryBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        opts.onRetry();
+      });
+      actions.appendChild(retryBtn);
+    }
+    if (opts.showEngines) {
+      const engBtn = el('button', 'btn btn-xs', '换引擎');
+      engBtn.type = 'button';
+      engBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        setSurface('engines');
+      });
+      actions.appendChild(engBtn);
+    }
+    head.appendChild(actions);
+    wrap.appendChild(head);
+
+    if (detail && detail !== label) {
+      const det = el('details', 'err-compact-details');
+      det.appendChild(el('summary', '', '详情'));
+      det.appendChild(el('div', 'err-compact-body', detail));
+      wrap.appendChild(det);
+    }
+    return wrap;
+  }
+
   function updateInlineAlert() {
     if (!wbInlineAlert) return;
-    const msg = state.lastStatusError || state.shortcutConflict || (state.offlineMode ? '离线模式' : '');
-    const sig = `${state.lastStatusError ? 'err' : 'warn'}:${msg}`;
+    const rawMsg = state.lastStatusError || state.shortcutConflict || (state.offlineMode ? '离线模式' : '');
+    const displayMsg = state.lastStatusError ? summarizeShortError(state.lastStatusError, '操作失败') : rawMsg;
+    const sig = `${state.lastStatusError ? 'err' : 'warn'}:${rawMsg}`;
     if (sig === state.lastAlertSignature) return;
     state.lastAlertSignature = sig;
     wbInlineAlert.replaceChildren();
-    if (!msg) {
+    if (!rawMsg) {
       wbInlineAlert.hidden = true;
       wbInlineAlert.removeAttribute('title');
       return;
     }
     wbInlineAlert.hidden = false;
-    wbInlineAlert.title = msg;
+    wbInlineAlert.title = rawMsg;
     wbInlineAlert.className = state.lastStatusError ? 'wb-alert-bar stat-inline is-error' : 'wb-alert-bar stat-inline';
     wbInlineAlert.append(
       el('span', state.lastStatusError ? 'dot dot-danger' : 'dot dot-warn'),
-      el('span', 'stat-inline-text', msg)
+      el('span', 'stat-inline-text', displayMsg)
     );
   }
 
@@ -1890,12 +1970,19 @@
         const renderMd = Boolean(res?.IsMarkdown) || (!res?.IsPartial && !hasError);
         renderSurfaceText(textBox, res.Text, renderMd, state.wbSource);
         if (hasError) {
-          const partialNote = el('div', 'inline-note is-error', res.Error);
-          partialNote.style.marginTop = '6px';
+          const partialNote = buildCompactErrorNode(res.Error, {
+            fallback: '未完成',
+            onRetry: () => triggerWorkbenchTranslate({ forceRefresh: true, lane: state.wbRoutes > 1 ? index : null }),
+          });
+          partialNote.style.marginTop = '8px';
           textBox.appendChild(partialNote);
         }
       } else if (hasError) {
-        textBox.appendChild(el('div', 'inline-note is-error', res.Error));
+        textBox.appendChild(buildCompactErrorNode(res.Error, {
+          fallback: '翻译失败',
+          showEngines: true,
+          onRetry: () => triggerWorkbenchTranslate({ forceRefresh: true, lane: state.wbRoutes > 1 ? index : null }),
+        }));
       } else {
         const translateHint = (formatHotkeySpec(state.hotkeys?.translate) || 'Ctrl+Enter').replace('Enter', '↵');
         textBox.appendChild(el('span', 'lane-placeholder', state.wbSource.trim() ? `按 ${translateHint} 翻译` : '译文显示在此处'));
@@ -1962,12 +2049,12 @@
             noteBox.appendChild(notesEl);
           }
           if (summaryState.error) {
-            noteBox.appendChild(el('div', isPartialSummary ? 'inline-note-meta is-warning' : 'inline-note-meta is-error', summaryState.error));
+            noteBox.appendChild(buildCompactErrorNode(summaryState.error, { fallback: isPartialSummary ? '要点未完整' : '要点失败' }));
           }
         }
       } else if (summaryState.error) {
         noteBox.replaceChildren();
-        noteBox.textContent = summaryState.error;
+        noteBox.appendChild(buildCompactErrorNode(summaryState.error, { fallback: '要点失败' }));
       } else if (summaryState.loading) {
         noteBox.replaceChildren();
         noteBox.textContent = '正在提炼要点…';
@@ -2215,7 +2302,6 @@
         state.wbRoutes = Math.max(1, Math.min(getMaxComparisonEngines(), initialRoutes));
         state.activeEngineKeys = deriveCommittedEngineKeys();
 
-        updateGuideMaxRoutesHint();
         drawLayout();
         if (data.initialSurface) {
           setSurface(data.initialSurface, data.initialEnginesView, data.initialCustomApiDraft);
@@ -2237,20 +2323,9 @@
         updateInlineAlert();
         break;
 
-      case 'guideHotkeys':
-        if (Array.isArray(data.hotkeys)) {
-          for (const binding of data.hotkeys) {
-            $$('[data-guide-key]').filter(key => key.dataset.guideKey === binding.slot).forEach(key => {
-              key.textContent = binding.value;
-            });
-          }
-        }
-        break;
-
       case 'hotkeysSync':
         if (data.hotkeys) {
           state.hotkeys = data.hotkeys;
-          updateGuideTranslateKey();
           applyHotkeyHints();
           updateResults();
         }
@@ -2315,7 +2390,6 @@
       case 'stateSync': {
         state.offlineMode = Boolean(data.offlineMode);
         setMaxComparisonEngines(data.maxComparisonEngines);
-        updateGuideMaxRoutesHint();
         if (data.hotkeys) state.hotkeys = data.hotkeys;
         if (Array.isArray(data.styles)) {
           populateStyles(data.styles, data.activeStyleId, data.styleSupport);
@@ -2481,34 +2555,11 @@
     return null;
   }
 
-  function updateGuideTranslateKey() {
-    const label = formatHotkeySpec(state.hotkeys?.translate) || 'Ctrl+Enter';
-    $$('[data-guide-key="translate"]').forEach(key => { key.textContent = label; });
-  }
-
-  function updateGuideMaxRoutesHint() {
-    const label = `Alt+1–${getMaxComparisonEngines()}`;
-    $$('[data-guide-max-routes]').forEach(key => { key.textContent = label; });
-  }
-
   document.addEventListener('click', event => {
     const button = event.target.closest('[data-guide-go]');
     if (!button) return;
     if (button.dataset.guideView) setSurface(button.dataset.guideGo, button.dataset.guideView);
     else navigateToSurface(button.dataset.guideGo);
-  });
-
-  $('#helpTabs')?.addEventListener('click', event => {
-    const button = event.target.closest('[data-guide]');
-    if (!button) return;
-    $$('[data-guide]', $('#helpTabs')).forEach(tab => {
-      const selected = tab === button;
-      tab.classList.toggle('active', selected);
-      tab.setAttribute('aria-pressed', String(selected));
-    });
-    $$('[data-guide-page]', $('#helpBody')).forEach(page => {
-      page.hidden = page.dataset.guidePage !== button.dataset.guide;
-    });
   });
 
   function navigateToSurface(dest) {
@@ -2719,14 +2770,42 @@
           return true;
         }
         return false;
+      case 'copyResult':
+        if (state.surface === 'workbench') {
+          const firstWithText = state.results.find((r) => r?.Text && !r.Standby);
+          if (firstWithText?.Text) {
+            host?.postMessage({ type: 'copyText', text: firstWithText.Text });
+            showToast('已复制译文');
+            return true;
+          }
+        }
+        return false;
+      case 'retry':
+        if (state.surface === 'workbench' && state.wbSource.trim()) {
+          runTranslation();
+          return true;
+        }
+        return false;
+      case 'clear':
+        if (state.surface === 'workbench') {
+          wbSrcClearBtn?.click();
+          return true;
+        }
+        return false;
       case 'workbench':
         setSurface('workbench');
         return true;
       case 'library':
         setSurface('library');
         return true;
+      case 'engines':
+        setSurface('engines');
+        return true;
       case 'settings':
         setSurface('settings');
+        return true;
+      case 'theme':
+        themeToggle?.click();
         return true;
       default:
         return false;
@@ -2761,68 +2840,12 @@
       return;
     }
 
-    if (event.key === 'F1' && !event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey) {
-      event.preventDefault();
-      setSurface('help');
-      return;
-    }
-
     // Fallback Ctrl+Enter / Cmd+Enter when the translation hotkey is unset.
     const translateUnset = !state.hotkeys?.translate?.virtualKey;
     if (translateUnset && (event.ctrlKey || event.metaKey) && !event.altKey && event.key === 'Enter' && state.surface === 'workbench') {
       event.preventDefault();
       runTranslation();
       return;
-    }
-
-    if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && /^[1-9]$/.test(event.key) && state.surface === 'workbench') {
-      const routeCount = Number(event.key);
-      if (routeCount <= getMaxComparisonEngines()) {
-        event.preventDefault();
-        setRoutes(routeCount);
-        return;
-      }
-    }
-
-    const inInput = Boolean(event.target?.closest('input, textarea, select, [contenteditable]'));
-    const menuOpen = Boolean(state.overflowOpen || document.querySelector('.c-select.open'));
-    if (inInput || menuOpen || event.ctrlKey || event.altKey || event.metaKey) return;
-
-    switch (event.key) {
-      case '?':
-        event.preventDefault();
-        setSurface('help');
-        break;
-      case '1':
-        event.preventDefault();
-        setSurface('workbench');
-        break;
-      case '2':
-        event.preventDefault();
-        host?.postMessage({ destination: 'floating', source: state.wbSource });
-        break;
-      case '3':
-        event.preventDefault();
-        host?.postMessage({ destination: 'quicksearch' });
-        break;
-      case '4':
-        event.preventDefault();
-        setSurface('library');
-        break;
-      case '5':
-        event.preventDefault();
-        setSurface('engines');
-        break;
-      case 't':
-      case 'T':
-        themeToggle?.click();
-        break;
-      case '/':
-        if (state.surface === 'library') {
-          event.preventDefault();
-          $('#libFilterInput')?.focus();
-        }
-        break;
     }
   });
 

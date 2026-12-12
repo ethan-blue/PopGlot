@@ -151,11 +151,25 @@ internal sealed class QuickSearchState
 
     private const string IdleHintsText = "Enter 翻译 · Shift+Enter 换行 · Esc 关闭";
     private const string StreamingHintsText = "Esc 取消生成";
-    // T9.23：朗读键可录制，提示从 InterfaceKeys.SpeakHotkey 拼装；
-    // Ctrl+Shift+C / Ctrl+S 是固定键，保留字面量。
-    private static string CompletedHintsText =>
-        $"Ctrl+Shift+C 复制 · {(InterfaceKeys.SpeakHotkey.IsValid ? InterfaceKeys.SpeakHotkey.DisplayName : "Ctrl+P")} 朗读 · Ctrl+S 收藏 · Esc 关闭";
-    private const string PartialHintsText = "Ctrl+Shift+C 复制 · Enter 重试 · Esc 关闭";
+    private static string CompletedHintsText
+    {
+        get
+        {
+            var parts = new List<string>(4);
+            if (InterfaceKeys.CopyResultHotkey.IsValid)
+                parts.Add($"{InterfaceKeys.CopyResultHotkey.DisplayName} 复制");
+            if (InterfaceKeys.SpeakHotkey.IsValid)
+                parts.Add($"{InterfaceKeys.SpeakHotkey.DisplayName} 朗读");
+            if (InterfaceKeys.StarHotkey.IsValid)
+                parts.Add($"{InterfaceKeys.StarHotkey.DisplayName} 收藏");
+            parts.Add("Esc 关闭");
+            return string.Join(" · ", parts);
+        }
+    }
+    private static string PartialHintsText =>
+        InterfaceKeys.CopyResultHotkey.IsValid
+            ? $"{InterfaceKeys.CopyResultHotkey.DisplayName} 复制 · Enter 重试 · Esc 关闭"
+            : "Enter 重试 · Esc 关闭";
     private const string DismissHintsText = "Enter 重试 · Esc 关闭";
 
     private void RefreshHints()

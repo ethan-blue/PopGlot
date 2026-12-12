@@ -137,16 +137,16 @@ internal static class WebShellPerfAndPacingTests
             var core = await RequireWebShellAsync(workbench);
             True(!core.Settings.AreBrowserAcceleratorKeysEnabled,
                 "browser accelerators must yield the digit shortcuts to the workbench");
-            // Surface shortcuts are the bare digit keys shown on the rail (1 翻译, 4 词库, 5 引擎);
-            // the handler ignores modified keys on purpose, so Ctrl+2 is not a shortcut.
+            // Surface shortcuts follow the user-configured interface bindings
+            // (default Alt+Shift+1 workbench, Alt+Shift+2 library; CDP modifiers: Alt=1, Shift=8 -> 9).
             await core.CallDevToolsProtocolMethodAsync("Input.dispatchKeyEvent",
-                """{"type":"rawKeyDown","modifiers":0,"key":"4","code":"Digit4","windowsVirtualKeyCode":52}""");
+                """{"type":"rawKeyDown","modifiers":9,"key":"@","code":"Digit2","windowsVirtualKeyCode":50}""");
             await RequireDomAsync(core, """!!document.querySelector('#pane-library.active')""",
-                "4 must open the library from the workbench");
+                "Alt+Shift+2 must open the library from the workbench");
             await core.CallDevToolsProtocolMethodAsync("Input.dispatchKeyEvent",
-                """{"type":"rawKeyDown","modifiers":0,"key":"1","code":"Digit1","windowsVirtualKeyCode":49}""");
+                """{"type":"rawKeyDown","modifiers":9,"key":"!","code":"Digit1","windowsVirtualKeyCode":49}""");
             await RequireDomAsync(core, """!!document.querySelector('#pane-workbench.active')""",
-                "1 must return to the workbench");
+                "Alt+Shift+1 must return to the workbench");
             workbench.ShowSurface("settings", "privacy");
             await RequireDomAsync(core,
                 """!!document.querySelector('#pane-settings.active [data-set-tab="privacy"].active')""",
@@ -162,7 +162,7 @@ internal static class WebShellPerfAndPacingTests
             await core.ExecuteScriptAsync("""
                 window.testHandoffAcknowledged = false;
                 window.chrome.webview.addEventListener('message', event => {
-                    if (event.data.type === 'guideHotkeys') window.testHandoffAcknowledged = true;
+                    if (event.data?.requestId === 'handoff-barrier') window.testHandoffAcknowledged = true;
                 });
                 """);
             workbench.OpenWithText("Comparison sample", "en", "zh-CN", translate: false, carriedComparisonItems:
@@ -173,7 +173,7 @@ internal static class WebShellPerfAndPacingTests
             await RequireDomAsync(core, """
                 document.querySelector('#pane-workbench.active #wbSrcInput')?.value === 'Comparison sample'
                 """, "comparison handoff must display its source");
-            await core.ExecuteScriptAsync("window.chrome.webview.postMessage({ type: 'getGuideHotkeys' })");
+            await core.ExecuteScriptAsync("window.chrome.webview.postMessage({ action: 'settings:load', requestId: 'handoff-barrier' })");
             await RequireDomAsync(core, "window.testHandoffAcknowledged === true", "workbench bridge must remain responsive");
             await RequireDomAsync(core, """
                 document.querySelector('#wbContentArea [data-lane="0"] .lane-text')?.textContent === '第一份译文' &&

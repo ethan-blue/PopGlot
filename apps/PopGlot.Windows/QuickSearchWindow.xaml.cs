@@ -742,7 +742,7 @@ public partial class QuickSearchWindow : Window
                 LanguageCatalog.Auto, "zh-CN", true, true);
 
             var (textRoute, _) = ProfileManager.ResolveRoutes();
-            var textApiKey = textRoute is null || textRoute.Profile.ExecutionFacts.IsManagedExecution
+            var textApiKey = textRoute is null
                 ? null
                 : (CredentialStore.HasApiKey(textRoute.CredentialTarget) ? TextRouteMenu.KeyPresent : null);
             var textRuntimeSettings = textRoute?.Profile.ToProviderSettings(effectiveCore);
@@ -964,7 +964,7 @@ public partial class QuickSearchWindow : Window
         {
             if (coreSettings is null) return false;
             var (textRoute, _) = ProfileManager.ResolveRoutes();
-            var textApiKey = textRoute is null || textRoute.Profile.ExecutionFacts.IsManagedExecution
+            var textApiKey = textRoute is null
                 ? null
                 : (CredentialStore.HasApiKey(textRoute.CredentialTarget) ? TextRouteMenu.KeyPresent : null);
             var textRuntimeSettings = textRoute?.Profile.ToProviderSettings(coreSettings);
@@ -2537,7 +2537,8 @@ public partial class QuickSearchWindow : Window
         {
             StarButton.ClearValue(Button.BackgroundProperty);
         }
-        StarButton.ToolTip = starred ? "从生词本移除 (Ctrl+S)" : "收藏到生词本 (Ctrl+S)";
+        var starKey = InterfaceKeys.StarHotkey.IsValid ? $" ({InterfaceKeys.StarHotkey.DisplayName})" : string.Empty;
+        StarButton.ToolTip = starred ? $"从生词本移除{starKey}" : $"收藏到生词本{starKey}";
         // The static XAML name must follow the dynamic state so screen
         // readers announce the action the click will actually perform.
         System.Windows.Automation.AutomationProperties.SetName(StarButton, (string)StarButton.ToolTip);
@@ -2615,9 +2616,33 @@ public partial class QuickSearchWindow : Window
                 e.Handled = true;
                 SpeakCurrent();
                 break;
+            case InterfaceAction.CopyResult when _state.CanCopy:
+                e.Handled = true;
+                Copy_Click(this, new RoutedEventArgs());
+                break;
+            case InterfaceAction.Retry when !string.IsNullOrWhiteSpace(SearchBox.Text):
+                e.Handled = true;
+                _debounceTimer.Stop();
+                _state.OnQueryTextChanged(SearchBox.Text);
+                await PerformTranslateAsync();
+                break;
+            case InterfaceAction.Star when _state.CanStar:
+                e.Handled = true;
+                Star_Click(this, new RoutedEventArgs());
+                break;
+            case InterfaceAction.Clear:
+                e.Handled = true;
+                SearchBox.Clear();
+                if (IsLoaded && IsVisible)
+                {
+                    SearchBox.Focus();
+                }
+                break;
             case InterfaceAction.Settings:
             case InterfaceAction.Workbench:
             case InterfaceAction.Library:
+            case InterfaceAction.Engines:
+            case InterfaceAction.Theme:
                 if (Application.Current is App app)
                 {
                     e.Handled = true;
@@ -2665,36 +2690,6 @@ public partial class QuickSearchWindow : Window
             }
             Hide();
         }
-        else if (e.Key == Key.K && modifiers == ModifierKeys.Control)
-        {
-            e.Handled = true;
-            SearchBox.Clear();
-            if (IsLoaded && IsVisible)
-            {
-                SearchBox.Focus();
-            }
-        }
-        else if (e.Key == Key.R && modifiers == ModifierKeys.Control)
-        {
-            if (!string.IsNullOrWhiteSpace(SearchBox.Text))
-            {
-                e.Handled = true;
-                _debounceTimer.Stop();
-                _state.OnQueryTextChanged(SearchBox.Text);
-                await PerformTranslateAsync();
-            }
-        }
-        else if (e.Key == Key.S && modifiers == ModifierKeys.Control && _state.CanStar)
-        {
-            e.Handled = true;
-            Star_Click(this, new RoutedEventArgs());
-        }
-        else if (e.Key == Key.C && modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && _state.CanCopy)
-        {
-            e.Handled = true;
-            Copy_Click(this, new RoutedEventArgs());
-        }
-
     }
 
     private void Window_Deactivated(object sender, EventArgs e)

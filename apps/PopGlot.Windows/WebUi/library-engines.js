@@ -9,7 +9,7 @@
     'openai', 'claude', 'deepseek', 'gemini', 'qwen', 'kimi', 'doubao',
     'deepl', 'bing', 'ollama', 'mistral', 'grok', 'caiyun', 'google',
     'zhipu', 'siliconflow', 'groq', 'openrouter', 'lm-studio', 'litellm',
-    'codex', 'omp', 'youdao', 'mymemory', 'yandex', 'tencent', 'volcengine', 'auto', 'custom',
+    'youdao', 'mymemory', 'yandex', 'tencent', 'volcengine', 'auto', 'custom',
   ]);
 
   const GALLERY_AI_PRIMARY = [
@@ -52,6 +52,118 @@
     { kind: 'ai', key: 'custom', presetId: 'custom', label: '自定义 AI 接口 (OpenAI 兼容)' },
     { kind: 'custom-api', key: 'custom', presetId: 'custom-api', label: '自定义 JSON 翻译 API' },
   ];
+
+  const SUGGESTED_MODELS_BY_BRAND = {
+    openai: ['gpt-4o-mini', 'gpt-5-mini', 'gpt-5.2'],
+    claude: ['claude-haiku-4-5', 'claude-sonnet-4-5', 'claude-sonnet-4-6'],
+    deepseek: ['deepseek-chat', 'deepseek-reasoner'],
+    gemini: ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-3-flash-preview'],
+    qwen: ['qwen-turbo', 'qwen-plus', 'qwen3-32b'],
+    kimi: ['kimi-k2.5', 'moonshot-v1-8k'],
+    doubao: ['doubao-seed-1-6-250615', 'doubao-1-5-pro-32k'],
+    zhipu: ['glm-4-flash', 'glm-4.7'],
+    grok: ['grok-3-mini', 'grok-3'],
+    mistral: ['mistral-small-latest', 'mistral-large-latest'],
+    groq: ['llama-3.1-8b-instant', 'llama-3.3-70b-versatile'],
+    openrouter: ['openai/gpt-4o-mini', 'anthropic/claude-sonnet-4-5', 'google/gemini-2.5-flash'],
+    siliconflow: ['deepseek-ai/DeepSeek-V3', 'Qwen/Qwen3-32B'],
+    ollama: ['qwen3:8b', 'gemma3:4b', 'llama3.2'],
+    'lm-studio': ['qwen3-8b', 'llama-3.2-3b-instruct'],
+  };
+
+  // Foolproof per-brand defaults: fast, accurate translation model + low-latency thinking level.
+  const FOOLPROOF_BRAND_DEFAULTS = {
+    deepseek: { model: 'deepseek-chat', reasoning: 'auto', officialHost: 'api.deepseek.com' },
+    openai: { model: 'gpt-4o-mini', reasoning: 'auto', officialHost: 'api.openai.com' },
+    claude: { model: 'claude-haiku-4-5', reasoning: 'off', officialHost: 'api.anthropic.com' },
+    gemini: { model: 'gemini-2.5-flash', reasoning: 'off', officialHost: 'generativelanguage.googleapis.com' },
+    qwen: { model: 'qwen-plus', reasoning: 'auto', officialHost: 'dashscope.aliyuncs.com' },
+    kimi: { model: 'kimi-k2.5', reasoning: 'off', officialHost: 'api.moonshot.cn' },
+    doubao: { model: 'doubao-seed-1-6-250615', reasoning: 'off', officialHost: 'ark.cn-beijing.volces.com' },
+    zhipu: { model: 'glm-4-flash', reasoning: 'auto', officialHost: 'open.bigmodel.cn' },
+    grok: { model: 'grok-3-mini', reasoning: 'low', officialHost: 'api.x.ai' },
+    mistral: { model: 'mistral-small-latest', reasoning: 'auto', officialHost: 'api.mistral.ai' },
+    groq: { model: 'llama-3.1-8b-instant', reasoning: 'auto', officialHost: 'api.groq.com' },
+    openrouter: { model: 'openai/gpt-4o-mini', reasoning: 'auto', officialHost: 'openrouter.ai' },
+    siliconflow: { model: 'deepseek-ai/DeepSeek-V3', reasoning: 'auto', officialHost: 'api.siliconflow.cn' },
+    ollama: { model: 'qwen3:8b', reasoning: 'off', localAutoFetch: true },
+    'lm-studio': { model: 'qwen3-8b', reasoning: 'off', localAutoFetch: true },
+  };
+
+  const QUICK_AI_SHORTCUTS = [
+    { key: 'deepseek', presetId: 'deepseek', label: 'DeepSeek' },
+    { key: 'openai', presetId: 'openai', label: 'OpenAI' },
+    { key: 'gemini', presetId: 'gemini', label: 'Gemini' },
+    { key: 'claude', presetId: 'claude', label: 'Claude' },
+    { key: 'qwen', presetId: 'qwen', label: '通义千问' },
+    { key: 'ollama', presetId: 'ollama', label: '本机 Ollama' },
+  ];
+
+  function detectBrandFromApiKey(rawKey) {
+    const k = String(rawKey || '').trim();
+    if (k.length < 12) return null;
+    if (/^sk-ant-/i.test(k)) return { key: 'claude', label: 'Claude (Anthropic)' };
+    if (/^AIza[0-9A-Za-z_-]{16,}/.test(k)) return { key: 'gemini', label: 'Google Gemini' };
+    if (/^sk-or-v1-/i.test(k)) return { key: 'openrouter', label: 'OpenRouter' };
+    if (/^gsk_[0-9A-Za-z]{12,}/.test(k)) return { key: 'groq', label: 'Groq' };
+    if (/^xai-[0-9A-Za-z]{12,}/i.test(k)) return { key: 'grok', label: 'xAI Grok' };
+    return null;
+  }
+
+  function extractHostLabel(rawUrl) {
+    try {
+      return new URL(String(rawUrl || '').trim()).hostname || '';
+    } catch {
+      return '';
+    }
+  }
+
+  function resolveEndpointPreview(baseUrl, textEndpoint, model) {
+    const b = String(baseUrl || '').trim().replace(/\/+$/, '');
+    if (!b) return '';
+    let ep = String(textEndpoint || '/chat/completions').trim();
+    if (!ep.startsWith('/')) ep = '/' + ep;
+    ep = ep.replace('{model}', String(model || '<model>').trim() || '<model>');
+    // Avoid duplicating /v1 or /v1beta when base URL already ends with the same version segment.
+    const dup = ep.match(/^(\/v\d+(?:beta)?)\//i);
+    if (dup && b.toLowerCase().endsWith(dup[1].toLowerCase())) {
+      ep = ep.slice(dup[1].length);
+    }
+    return b + ep;
+  }
+
+  function summarizeEngineError(raw, fallback = '连接失败') {
+    const s = String(raw || '').trim();
+    if (!s) return fallback;
+    if (/超时|timed?\s*out/i.test(s)) return '连接超时';
+    if (/429|限流|rate\s*limit|额度|quota/i.test(s)) return '请求受限 (429)';
+    if (/401|403|api\s*key|密钥|鉴权|unauthorized|invalid.*key/i.test(s)) return '密钥无效或无权限';
+    if (/404|not\s*found|模型不存在/i.test(s)) return '地址或模型不存在 (404)';
+    if (/离线|未启用网络|安全离线/i.test(s)) return '安全离线模式已拦截';
+    if (/网络|连接|dns|ssl|tls|refused|reset/i.test(s)) return '网络连接失败';
+    if (s.length <= 24) return s;
+    return fallback;
+  }
+
+  function renderCompactBannerHtml(ok, shortLabel, detail) {
+    const cleanDetail = String(detail || '').trim();
+    const showDetails = Boolean(cleanDetail && cleanDetail !== shortLabel);
+    if (ok) {
+      return `<div class="le-form-msg is-ok"><span class="le-msg-head"><span class="dot"></span><span>${esc(shortLabel)}</span></span></div>`;
+    }
+    return `<div class="le-form-msg is-error" role="alert">
+      <div class="le-msg-head"><span class="dot dot-danger"></span><span>${esc(shortLabel)}</span></div>
+      ${showDetails ? `<details class="le-err-details"><summary>详情</summary><div class="le-err-detail-body">${esc(cleanDetail)}</div></details>` : ''}
+    </div>`;
+  }
+
+  function describeSuggestedModelTag(brandKey, modelId, idx) {
+    const low = String(modelId || '').toLowerCase();
+    if (idx === 0) return '推荐';
+    if (/reasoner|r1|o1|o3|o4|pro|large|sonnet-4-6|5\.2/.test(low)) return '强推理';
+    if (/flash|mini|turbo|instant|haiku|small|4b|8b/.test(low)) return '极速';
+    return '均衡';
+  }
 
   const PROVIDER_DEFAULT_ENDPOINTS = {
     OpenAiCompatible: '/chat/completions',
@@ -107,9 +219,15 @@
     draftCustomPreset: null,
     profileDrafts: {},
     customDrafts: {},
-    managedModelDrafts: {},
-    managedReasoningDrafts: {},
     assessmentByView: {},
+    fetchedModelsByView: {},
+    autoDiscoveredModelByView: {},
+    fetchingModelsKeys: new Set(),
+    modelDropdownOpenView: null,
+    modelDropdownFilter: '',
+    keyRevealedByView: {},
+    manualThinkingViews: new Set(),
+    moreHotkeysOpen: false,
     formErrorsByView: {},
     testFeedbackByKey: {},
     testingKeys: new Set(),
@@ -135,6 +253,9 @@
     setTab: 'general',
     settingsLoaded: false,
     settingsData: null,
+    helpArticleFile: 'index.md',
+    helpArticleCache: {},
+    helpLoading: false,
     recordingSlot: null,
     addingPrompt: false,
     promptDraft: null,
@@ -160,6 +281,8 @@
   const handledSurfaceEvents = new WeakSet();
   const pendingTestRequests = new Map();
   const pendingTestStateRequests = new Map();
+  const pendingQuickEnableByTestReq = new Map();
+  const autoFetchedLocalViews = new Set();
   const pendingEngineSaves = new Map();
   const latestAssessRequestByView = new Map();
   const pendingLibraryRequests = new Map();
@@ -1218,6 +1341,20 @@
     });
 
     document.addEventListener('click', (e) => {
+      if (state.modelDropdownOpenView) {
+        const combo = e.target?.closest?.('#ehModelCombo');
+        if (!combo) {
+          state.modelDropdownOpenView = null;
+          state.modelDropdownFilter = '';
+          const dd = $('#ehModelDropdown', pane);
+          const caret = $('#ehModelDropBtn', pane);
+          if (dd) dd.hidden = true;
+          if (caret) {
+            caret.classList.remove('is-open');
+            caret.setAttribute('aria-expanded', 'false');
+          }
+        }
+      }
       if (!state.confirmDeleteRowKey) return;
       const delBtn = e.target?.closest?.('[data-eh-row-del]');
       if (delBtn && delBtn.dataset.ehRowDel === state.confirmDeleteRowKey) return;
@@ -1527,12 +1664,28 @@
       <div class="eh-overview-head">
         <span class="eh-overview-summary muted">${activeName ? `默认：<strong>${esc(activeName)}</strong>` : '服务列表'}</span>
       </div>
-      ${state.legacyCredentialNotice ? `<p class="le-form-msg is-error" role="alert">${esc(state.legacyCredentialNotice)}</p>` : ''}
 
-      <div class="le-section-title">AI 模型</div>
+      <div class="le-section-head">
+        <div class="le-section-title" style="margin:0">AI 模型</div>
+        ${state.profiles.length ? `<button class="btn btn-xs" type="button" data-eh-quick-add="__gallery">+ 添加 AI</button>` : ''}
+      </div>
       ${state.profiles.length
         ? `<div class="le-svc-list">${profileRows}</div>`
-        : `<div class="le-svc-empty dim">暂无 AI 模型配置</div>`}
+        : `<div class="le-quickstart-card">
+            <div class="le-quickstart-head">
+              <strong>3 秒接入 AI 精译</strong>
+              <span class="dim">当前已可直接使用免费公共翻译；点下方服务商粘贴 API Key 即可一键启用 AI</span>
+            </div>
+            <div class="le-quickstart-pills">
+              ${QUICK_AI_SHORTCUTS.map((q) => `
+                <button class="le-quick-pill" type="button" data-eh-quick-add="${esc(q.presetId)}">
+                  ${brandBadge(q.key, q.label, true)}
+                  <span>${esc(q.label)}</span>
+                </button>
+              `).join('')}
+              <button class="le-quick-pill is-more" type="button" data-eh-quick-add="__gallery">更多服务商 →</button>
+            </div>
+          </div>`}
 
       <div class="le-section-title">翻译 API</div>
       <div class="le-svc-list">
@@ -1540,6 +1693,29 @@
         ${freeRows}
       </div>
     `;
+
+    $$('[data-eh-quick-add]', content).forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const target = btn.dataset.ehQuickAdd;
+        state.formError = null;
+        state.lastTestMessage = null;
+        if (target === '__gallery') {
+          state.ehView = 'gallery';
+          renderEngines();
+          return;
+        }
+        const tpl = state.templates.find((t) => t.presetId === target || t.brandKey === target)
+          || state.templates.find((t) => t.presetId === 'custom');
+        if (!tpl) {
+          state.ehView = 'gallery';
+          renderEngines();
+          return;
+        }
+        state.draftPreset = tpl;
+        state.ehView = `new:${tpl.presetId}`;
+        renderEngines();
+      });
+    });
 
     $$('[data-eh-sel]', content).forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -1837,14 +2013,72 @@
     if (!cap) return '';
     const cls = cap.isValid === false ? 'le-form-msg is-error' : 'le-form-msg is-info';
     const notesHtml = Array.isArray(cap.notes) && cap.notes.length > 0
-      ? `<div style="margin-top:4px;opacity:0.9">${cap.notes.map((n) => esc(n)).join('<br>')}</div>`
+      ? `<div style="margin-top:3px;opacity:0.88">${cap.notes.map((n) => esc(n)).join('<br>')}</div>`
       : '';
     const conflictHtml = cap.conflictReason
-      ? `<div style="margin-top:4px;font-weight:600">${esc(cap.conflictReason)}</div>`
+      ? `<div style="margin-top:3px;font-weight:600">${esc(cap.conflictReason)}</div>`
       : '';
-    return `<div class="${cls}" id="ehCapHintBox" style="font-size:11.5px;line-height:1.45">
-      <div><strong>${esc(cap.capabilityLabel || '')}</strong> · ${esc(cap.effectiveLevelLabel || '')} · <code>${esc(cap.wireControlPreview || '')}</code></div>
+    return `<div class="${cls}" id="ehCapHintBox" style="font-size:11px;line-height:1.45">
+      <div><strong>${esc(cap.capabilityLabel || '')}</strong> · <code>${esc(cap.wireControlPreview || '')}</code></div>
       ${conflictHtml}${notesHtml}
+    </div>`;
+  }
+
+  function describeThinkingPlainTip(level, cap) {
+    if (cap?.isValid === false && cap.conflictReason) {
+      return `<div class="le-think-tip is-error">${esc(cap.conflictReason)}</div>`;
+    }
+    if (cap && cap.supportsThinkingControl === false) {
+      return `<div class="le-think-tip">${esc(cap.capabilityLabel || '该模型无需思考控制')} · 直接输出译文，速度最快</div>`;
+    }
+    const isToggle = cap?.effectiveCapabilityMode === 'Toggle';
+    const text = (() => {
+      switch (level) {
+        case 'off': return '关闭思考 · 速度最快（对混合思考模型可提速 3–10 倍，日常划词首选）';
+        case 'low': return isToggle ? '开启思考 · 适合专业术语与复杂长句' : '低档思考 · 轻度推敲，兼顾速度与准确度';
+        case 'medium': return isToggle ? '开启思考 · 适合专业术语与复杂长句' : '中档思考 · 适合技术文档与复杂句式';
+        case 'high': return isToggle ? '开启思考 · 适合专业术语与复杂长句' : '高档思考 · 深度推敲，耗时会明显增加';
+        default: return '跟随服务端默认 · 不携带思考参数（注意：Gemini 2.5 / Qwen3 等模型默认会思考，选「极速(关)」更快）';
+      }
+    })();
+    return `<div class="le-think-tip">${esc(text)}</div>`;
+  }
+
+  function buildThinkingPillsHtml(currentVal, cap) {
+    const cur = String(currentVal || 'auto').trim().toLowerCase() || 'auto';
+    if (cap && cap.supportsThinkingControl === false && cur === 'auto') {
+      return `<div class="le-think-readonly">${esc(cap.capabilityLabel || '普通对话模型')} · 无需配置思考程度</div>`;
+    }
+    const isToggle = cap?.effectiveCapabilityMode === 'Toggle';
+    const rawSupported = Array.isArray(cap?.supportedLevels) && cap.supportedLevels.length > 0
+      ? cap.supportedLevels.map((x) => String(x || '').trim().toLowerCase())
+      : ['auto'];
+    const supportedSet = new Set(rawSupported);
+    supportedSet.add('auto');
+
+    const choices = isToggle
+      ? [
+          { val: 'off', label: '极速直译', title: '关闭思考，翻译速度最快（日常推荐）' },
+          { val: 'high', label: '开启思考', title: '开启深度思考，适合专业术语与长难句' },
+          { val: 'auto', label: '跟随默认', title: '不附加思考参数，遵循服务端默认' },
+        ]
+      : [
+          { val: 'off', label: '极速(关)', title: '显式关闭思考，响应最快（日常推荐）' },
+          { val: 'low', label: '轻度(低)', title: '低档思考，兼顾速度与准确度' },
+          { val: 'medium', label: '均衡(中)', title: '中档思考，适合技术文档与复杂句式' },
+          { val: 'high', label: '深度(高)', title: '高档思考，深度推敲，耗时增加' },
+          { val: 'auto', label: '跟随默认', title: '遵循服务端默认设置' },
+        ];
+
+    const effectiveSelected = isToggle && (cur === 'low' || cur === 'medium') ? 'high' : cur;
+    return `<div class="le-think-pills" role="radiogroup" aria-label="思考程度">
+      ${choices.map((c) => {
+        const supported = supportedSet.has(c.val);
+        const active = effectiveSelected === c.val;
+        const invalid = active && (!supported || cap?.isValid === false);
+        const tip = !supported ? `${c.label}：当前模型不支持此档位` : c.title;
+        return `<button class="le-think-pill ${active ? 'active' : ''} ${invalid ? 'is-invalid' : ''}" type="button" role="radio" aria-checked="${active ? 'true' : 'false'}" data-think-val="${esc(c.val)}" ${!supported && !active ? 'disabled' : ''} title="${esc(tip)}">${esc(c.label)}</button>`;
+      }).join('')}
     </div>`;
   }
 
@@ -1872,8 +2106,6 @@
     }
     if (!levels.includes('auto')) levels.unshift('auto');
     if (isToggle) {
-      // Toggle models treat low/medium/high identically as "enabled". Present true toggle choices
-      // (auto / off / high) while keeping low/medium only if currently selected on an existing profile.
       const collapsed = levels.filter((lvl) => lvl === 'auto' || lvl === 'off' || lvl === 'high' || lvl === normalizedCurrent);
       if (collapsed.includes('off') || collapsed.includes('high')) {
         levels = collapsed;
@@ -1896,37 +2128,81 @@
     return opts.join('');
   }
 
-  function applyAssessmentToDom(cap) {
+  function pickFastestSupportedThinking(cap) {
+    if (!cap || cap.supportsThinkingControl === false) return 'auto';
+    const supported = Array.isArray(cap.supportedLevels)
+      ? cap.supportedLevels.map((x) => String(x || '').trim().toLowerCase())
+      : [];
+    if (supported.includes('off')) return 'off';
+    if (supported.includes('low')) return 'low';
+    return 'auto';
+  }
+
+  function applyAssessmentToDom(cap, viewKey) {
     const slot = $('#ehCapHintSlot');
     if (slot) {
       slot.innerHTML = buildCapabilityHintHtml(cap);
     }
-    const sel = $('#ehManagedReasoningSel') || $('#ehReasoningSel');
+    const sel = $('#ehReasoningSel');
+    let nextVal = String(sel?.value || 'auto').trim().toLowerCase() || 'auto';
+    const rawSupported = Array.isArray(cap?.supportedLevels) && cap.supportedLevels.length > 0
+      ? cap.supportedLevels.map((x) => String(x || '').trim().toLowerCase())
+      : ['auto'];
+    const supportedSet = new Set(rawSupported);
+    supportedSet.add('auto');
+
+    // Auto-select fastest valid thinking level on new profiles (before manual choice)
+    // or whenever switching models makes the previous thinking level unsupported.
+    const isNewView = typeof viewKey === 'string' && viewKey.startsWith('new:');
+    const shouldAutoFastest = (isNewView && !state.manualThinkingViews.has(viewKey)) ||
+      !supportedSet.has(nextVal) ||
+      cap?.isValid === false;
+    if (shouldAutoFastest && cap) {
+      const fastest = pickFastestSupportedThinking(cap);
+      if (fastest !== nextVal) {
+        nextVal = fastest;
+        if (viewKey && state.profileDrafts[viewKey]) {
+          state.profileDrafts[viewKey].reasoningLevel = nextVal;
+        }
+      }
+    }
+
     if (sel) {
-      const prevVal = String(sel.value || 'auto').trim().toLowerCase() || 'auto';
-      sel.innerHTML = buildReasoningOptionsHtml(prevVal, cap);
-      sel.value = prevVal;
+      sel.innerHTML = buildReasoningOptionsHtml(nextVal, cap);
+      sel.value = nextVal;
       const selectedOpt = sel.selectedOptions?.[0];
-      const invalid = Boolean(selectedOpt?.dataset?.invalidLevel === 'true' || cap?.isValid === false);
+      const invalid = Boolean(selectedOpt?.dataset?.invalidLevel === 'true' || (cap?.isValid === false && !supportedSet.has(nextVal)));
       sel.classList.toggle('is-invalid', invalid);
       sel.setAttribute('aria-invalid', invalid ? 'true' : 'false');
+    }
+    const pillsWrap = $('#ehThinkPillsWrap');
+    if (pillsWrap) {
+      pillsWrap.innerHTML = buildThinkingPillsHtml(nextVal, cap);
+    }
+    const tipWrap = $('#ehThinkTipSlot');
+    if (tipWrap) {
+      tipWrap.innerHTML = describeThinkingPlainTip(nextVal, cap);
     }
   }
 
   function renderProfileEditor(content, profile, preset) {
     const isNew = !profile;
-    const isManaged = Boolean(profile?.isManagedExecution);
     const viewKey = profile ? `profile:${profile.id}` : `new:${preset?.presetId || 'custom'}`;
-    const savedDraft = !isManaged ? (state.profileDrafts[viewKey] || null) : null;
+    const savedDraft = state.profileDrafts[viewKey] || null;
     const brandKey = profile ? profile.brandKey : (preset?.brandKey || 'custom');
+    const brandDefaults = FOOLPROOF_BRAND_DEFAULTS[brandKey] || null;
     const title = savedDraft ? savedDraft.name : (profile ? profile.name : (preset?.name || '新建引擎'));
     const baseUrl = savedDraft ? savedDraft.apiBaseUrl : (profile ? profile.apiBaseUrl : (preset?.apiBaseUrl || ''));
     const endpoint = savedDraft ? savedDraft.textEndpoint : (profile ? profile.textEndpoint : (preset?.textEndpoint || '/chat/completions'));
-    const model = savedDraft ? savedDraft.textModel : (profile ? profile.textModel : (preset?.defaultModel || ''));
+    const model = savedDraft
+      ? savedDraft.textModel
+      : (profile ? profile.textModel : (state.autoDiscoveredModelByView[viewKey] || preset?.defaultModel || brandDefaults?.model || ''));
     const visionModel = savedDraft ? savedDraft.visionModel : (profile ? (profile.visionModel || '') : '');
     const visionEndpoint = savedDraft ? savedDraft.visionEndpoint : (profile ? (profile.visionEndpoint || endpoint) : endpoint);
     const supportsVision = savedDraft ? Boolean(savedDraft.supportsVision) : Boolean(profile?.supportsVision);
-    const reasoningLevel = savedDraft ? (savedDraft.reasoningLevel || 'auto') : (profile?.reasoningLevel || 'auto');
+    const reasoningLevel = savedDraft
+      ? (savedDraft.reasoningLevel || 'auto')
+      : (profile ? (profile.reasoningLevel || 'auto') : (brandDefaults?.reasoning || 'auto'));
     const capabilityMode = savedDraft ? (savedDraft.capabilityMode || 'FollowModel') : (profile?.capabilityMode || 'FollowModel');
     const compatibleModelId = savedDraft ? (savedDraft.compatibleModelId || '') : (profile?.compatibleModelId || '');
     const contextTokens = savedDraft ? (savedDraft.contextTokens || 0) : (profile?.contextTokens || 0);
@@ -1976,134 +2252,6 @@
       if (profile.lastTestOutcome === 'ok' && profile.lastTestLatencyMs != null) statusLabel = `${profile.lastTestLatencyMs}ms`;
     }
 
-    if (isManaged) {
-      const delArmed = state.confirmDeleteProfileId === profile.id;
-      const managedModelValue = Object.prototype.hasOwnProperty.call(state.managedModelDrafts, profile.id)
-        ? state.managedModelDrafts[profile.id]
-        : model;
-      const managedReasoningValue = Object.prototype.hasOwnProperty.call(state.managedReasoningDrafts, profile.id)
-        ? state.managedReasoningDrafts[profile.id]
-        : (profile?.reasoningLevel || 'auto');
-      content.innerHTML = `
-        <div class="eh-detail-bar">
-          <button class="btn btn-xs" id="ehDetailBackBtn" type="button">← 返回服务列表</button>
-          <div class="row" style="min-width:0;flex:1">
-            ${brandBadge(brandKey, title, true)}
-            <span class="eh-detail-title">${esc(title)}</span>
-          </div>
-          <span class="stat-inline"><span class="dot ${dotClass}"></span> ${esc(statusLabel)}</span>
-        </div>
-        <div class="set-card" style="padding:12px;display:flex;flex-direction:column;gap:10px">
-          ${viewError ? `<div class="le-form-msg is-error" role="alert">${esc(viewError)}</div>` : ''}
-          ${testFeedback?.detail ? `<div class="le-form-msg ${testFeedback.ok ? 'is-ok' : 'is-error'}">${esc(testFeedback.detail)}</div>` : ''}
-          <div class="form-grid">
-            <div>
-              <label class="field-label" for="ehManagedModelInput">模型名称</label>
-              <input class="input-compact mono" id="ehManagedModelInput" type="text" value="${esc(managedModelValue)}" placeholder="模型名称" aria-label="托管连接模型名称" />
-            </div>
-            <div>
-              <label class="field-label" for="ehManagedReasoningSel">思考强度</label>
-              <select class="select-compact ${activeAssessment?.isValid === false ? 'is-invalid' : ''}" id="ehManagedReasoningSel" style="width:100%" aria-invalid="${activeAssessment?.isValid === false ? 'true' : 'false'}">
-                ${buildReasoningOptionsHtml(managedReasoningValue, activeAssessment)}
-              </select>
-            </div>
-          </div>
-          <div id="ehCapHintSlot">${renderCapabilityHintHtml(activeAssessment)}</div>
-          <div class="row-between">
-            <label class="le-check-label" style="font-size:12px">
-              <input type="checkbox" id="ehEnabledChk" ${isEnabled ? 'checked' : ''} />
-              <span>启用</span>
-            </label>
-            <button class="btn" id="ehSaveManagedModelBtn" type="button" ${isSaving ? 'disabled' : ''}>${isSaving ? '保存中…' : '保存模型与思考设置'}</button>
-          </div>
-          <div class="row-between" style="padding-top:6px;border-top:1px solid var(--border)">
-            <button class="btn btn-danger" id="ehDelBtn" type="button" ${isSaving ? 'disabled' : ''}>${delArmed ? '确认删除？' : '删除'}</button>
-            <div class="row">
-              <button class="btn" id="ehTestBtn" type="button" ${isTesting ? 'disabled' : ''}>${isTesting ? '测试中…' : '测试连接（草稿）'}</button>
-              <button class="btn btn-primary" id="ehSetPrimaryBtn" type="button" ${profile.isActive || isSaving ? 'disabled' : ''}>${profile.isActive ? '当前默认' : '设为默认'}</button>
-            </div>
-          </div>
-        </div>
-      `;
-
-      $('#ehDetailBackBtn', content)?.addEventListener('click', () => {
-        state.ehView = 'active';
-        state.confirmDeleteProfileId = null;
-        renderEngines();
-      });
-      const syncManagedDraftAndAssess = () => {
-        const curModel = ($('#ehManagedModelInput', content)?.value || '').trim();
-        const curReasoning = $('#ehManagedReasoningSel', content)?.value || 'auto';
-        state.managedModelDrafts[profile.id] = curModel;
-        state.managedReasoningDrafts[profile.id] = curReasoning;
-        postAssessDraft({ providerType: profile.providerType, textModel: curModel, reasoningLevel: curReasoning });
-      };
-      $('#ehManagedModelInput', content)?.addEventListener('input', syncManagedDraftAndAssess);
-      $('#ehManagedReasoningSel', content)?.addEventListener('change', syncManagedDraftAndAssess);
-      postAssessDraft({ providerType: profile.providerType, textModel: managedModelValue, reasoningLevel: managedReasoningValue });
-      $('#ehSaveManagedModelBtn', content)?.addEventListener('click', () => {
-        if (isViewSaving(viewKey)) return;
-        const modelId = ($('#ehManagedModelInput', content)?.value || '').trim();
-        const reasoningVal = $('#ehManagedReasoningSel', content)?.value || 'auto';
-        state.managedModelDrafts[profile.id] = modelId;
-        state.managedReasoningDrafts[profile.id] = reasoningVal;
-        const reqId = nextRequestId('eng-mgd-model');
-        pendingEngineSaves.set(reqId, { viewKey, type: 'managed', profileId: profile.id });
-        delete state.formErrorsByView[viewKey];
-        renderEngines();
-        if (!postToHost({ action: 'engines:updateManagedModel', requestId: reqId, id: profile.id, modelId, reasoningLevel: reasoningVal })) {
-          pendingEngineSaves.delete(reqId);
-          renderEngines();
-        }
-      });
-      $('#ehEnabledChk', content)?.addEventListener('change', (e) => {
-        const reqId = nextRequestId('eng-en');
-        pendingEngineSaves.set(reqId, { viewKey, type: 'toggle' });
-        postToHost({ action: 'engines:setProfileEnabled', requestId: reqId, id: profile.id, enabled: e.target.checked });
-      });
-      $('#ehTestBtn', content)?.addEventListener('click', () => {
-        if (state.testingKeys.has(viewKey)) return;
-        const modelId = ($('#ehManagedModelInput', content)?.value || '').trim();
-        const reasoningVal = $('#ehManagedReasoningSel', content)?.value || 'auto';
-        const reqId = nextRequestId('eng-test');
-        pendingTestRequests.set(reqId, viewKey);
-        pendingTestStateRequests.set(reqId, viewKey);
-        state.testingKeys.add(viewKey);
-        state.testingKey = viewKey;
-        renderEngines();
-        if (!postToHost({
-          action: 'engines:testProfile',
-          requestId: reqId,
-          id: profile.id,
-          name: profile.name,
-          textModel: modelId,
-          reasoningLevel: reasoningVal,
-        })) {
-          pendingTestRequests.delete(reqId);
-          pendingTestStateRequests.delete(reqId);
-          state.testingKeys.delete(viewKey);
-          renderEngines();
-        }
-      });
-      $('#ehSetPrimaryBtn', content)?.addEventListener('click', () => {
-        if (isViewSaving(viewKey)) return;
-        const reqId = nextRequestId('eng-act');
-        pendingEngineSaves.set(reqId, { viewKey, type: 'activate' });
-        renderEngines();
-        postToHost({ action: 'engines:activate', requestId: reqId, kind: 'profile', id: profile.id });
-      });
-      $('#ehDelBtn', content)?.addEventListener('click', () => {
-        if (isViewSaving(viewKey)) return;
-        if (state.confirmDeleteProfileId !== profile.id) { state.confirmDeleteProfileId = profile.id; renderEngines(); return; }
-        state.confirmDeleteProfileId = null;
-        const reqId = nextRequestId('eng-del');
-        pendingEngineSaves.set(reqId, { viewKey, type: 'delete', profileId: profile.id });
-        renderEngines();
-        postToHost({ action: 'engines:deleteProfile', requestId: reqId, id: profile.id });
-      });
-      return;
-    }
-
     const delArmed = profile && state.confirmDeleteProfileId === profile.id;
     const savedOriginSource = profile ? (profile.credentialOrigin || profile.apiBaseUrl) : '';
     const computeKeyPlaceholder = (isClear, urlVal) => {
@@ -2130,7 +2278,111 @@
     };
     const keyPlaceholder = computeKeyPlaceholder(clearKeyRequested, baseUrl);
     const keyHintText = computeKeyHintText(clearKeyRequested, baseUrl);
-    const hasAdvancedValues = Boolean(savedDraft?.advancedOpen) || Boolean(visionModel) || allowLan || reasoningLevel !== 'auto' || capabilityMode !== 'FollowModel' || Boolean(compatibleModelId) || contextTokens > 0 || outputTokens > 0;
+    const hasAdvancedValues = Boolean(savedDraft?.advancedOpen) || Boolean(visionModel) || allowLan || capabilityMode !== 'FollowModel' || contextTokens > 0 || outputTokens > 0;
+    const isFetchingModels = state.fetchingModelsKeys.has(viewKey);
+    const fetchedModels = state.fetchedModelsByView[viewKey] || null;
+    const curatedModels = SUGGESTED_MODELS_BY_BRAND[brandKey] || [];
+    const fetchedList = Array.isArray(fetchedModels) ? fetchedModels : [];
+    const isModelDropdownOpen = state.modelDropdownOpenView === viewKey;
+    const keyRevealed = Boolean(state.keyRevealedByView[viewKey]);
+
+    const currentHost = extractHostLabel(baseUrl);
+    const isOfficialPresetUrl = Boolean(brandDefaults?.officialHost && currentHost && currentHost.toLowerCase() === brandDefaults.officialHost.toLowerCase());
+    const hideConnectionBoilerplate = !isLocal && brandKey !== 'custom' && brandKey !== 'litellm' && isOfficialPresetUrl;
+    const detectedBrand = detectBrandFromApiKey(typedApiKey);
+    const keyMismatchBrand = detectedBrand && detectedBrand.key !== brandKey ? detectedBrand : null;
+    const quickGuideLine = isLocal
+      ? '本机模型无需 API Key，点「拉取模型」自动识别已装模型，再点「测试并启用」即可使用。'
+      : hideConnectionBoilerplate
+        ? `已预填 ${title} 官方地址（${currentHost}）与推荐翻译模型，只需粘贴 API Key 即可一键启用。`
+        : '填好服务地址、API Key 和模型后，点「测试并启用」一步完成测速与切换。';
+    const resolvedUrlPreview = resolveEndpointPreview(baseUrl, endpoint, model);
+
+    const connectionFieldsHtml = `
+      <div class="form-grid">
+        <div>
+          <label class="field-label" for="ehNameInput">服务名称</label>
+          <input class="input-compact" id="ehNameInput" type="text" value="${esc(title)}" placeholder="OpenAI / DeepSeek" />
+        </div>
+        <div>
+          <label class="field-label" for="ehProviderTypeSel">接口协议</label>
+          <select class="select-compact" id="ehProviderTypeSel" style="width:100%">
+            <option value="OpenAiCompatible" ${providerType === 'OpenAiCompatible' ? 'selected' : ''}>OpenAI 兼容 (Chat)</option>
+            <option value="OpenAiResponses" ${providerType === 'OpenAiResponses' ? 'selected' : ''}>OpenAI Responses</option>
+            <option value="AnthropicMessages" ${providerType === 'AnthropicMessages' ? 'selected' : ''}>Anthropic Messages</option>
+            <option value="GeminiGenerateContent" ${providerType === 'GeminiGenerateContent' ? 'selected' : ''}>Google Gemini</option>
+          </select>
+        </div>
+      </div>
+      <div>
+        <label class="field-label" for="ehBaseUrlInput">服务地址（Base URL）</label>
+        <input class="input-compact mono" id="ehBaseUrlInput" type="text" value="${esc(baseUrl)}" placeholder="https://api.openai.com/v1" />
+        <div class="le-url-preview mono" id="ehUrlPreviewSlot">${resolvedUrlPreview ? `实际请求：${esc(resolvedUrlPreview)}` : ''}</div>
+      </div>
+    `;
+
+    const buildModelDropdownItemsHtml = (filterQuery) => {
+      const q = String(filterQuery || '').trim().toLowerCase();
+      const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
+      const matches = (id) => {
+        if (!tokens.length) return true;
+        const low = String(id).toLowerCase();
+        return tokens.every((t) => low.includes(t));
+      };
+      const matchedCurated = curatedModels.filter(matches);
+      const curatedSet = new Set(curatedModels);
+      const matchedFetched = fetchedList.filter((m) => !curatedSet.has(m) && matches(m));
+      const parts = [];
+      if (matchedCurated.length > 0) {
+        parts.push(`<div class="le-mp-group">推荐翻译模型</div>`);
+        matchedCurated.forEach((m, idx) => {
+          const active = m === model;
+          const tag = describeSuggestedModelTag(brandKey, m, curatedModels.indexOf(m));
+          parts.push(`<button class="le-mp-item ${active ? 'active' : ''}" type="button" role="option" aria-selected="${active ? 'true' : 'false'}" data-mp-pick="${esc(m)}">
+            <span class="le-mp-name mono">${esc(m)}</span>
+            <span class="le-mp-right"><span class="le-mp-tag">${esc(tag)}</span>${active ? '<span class="le-mp-check">✓</span>' : ''}</span>
+          </button>`);
+        });
+      }
+      if (matchedFetched.length > 0) {
+        parts.push(`<div class="le-mp-group">已从接口拉取（${matchedFetched.length}）</div>`);
+        matchedFetched.slice(0, 120).forEach((m) => {
+          const active = m === model;
+          parts.push(`<button class="le-mp-item ${active ? 'active' : ''}" type="button" role="option" aria-selected="${active ? 'true' : 'false'}" data-mp-pick="${esc(m)}">
+            <span class="le-mp-name mono">${esc(m)}</span>
+            <span class="le-mp-right">${active ? '<span class="le-mp-check">✓</span>' : ''}</span>
+          </button>`);
+        });
+        if (matchedFetched.length > 120) {
+          parts.push(`<div class="le-mp-hint">仅展示前 120 项，请输入关键词缩小范围</div>`);
+        }
+      }
+      if (!parts.length) {
+        const trimmedQ = String(filterQuery || '').trim();
+        if (trimmedQ) {
+          parts.push(`<button class="le-mp-item" type="button" data-mp-pick="${esc(trimmedQ)}">
+            <span class="le-mp-name">使用自定义模型：<strong class="mono">${esc(trimmedQ)}</strong></span>
+          </button>`);
+        } else {
+          parts.push(`<div class="le-mp-hint">可直接输入模型 ID，或点击右侧「拉取模型」获取列表</div>`);
+        }
+      }
+      return parts.join('');
+    };
+
+    const totalCatalogCount = new Set([...curatedModels, ...fetchedList]).size;
+    const feedbackBannerHtml = (() => {
+      if (viewError) {
+        return renderCompactBannerHtml(false, summarizeEngineError(viewError, '操作失败'), viewError);
+      }
+      if (testFeedback) {
+        if (testFeedback.ok) {
+          return renderCompactBannerHtml(true, `连接成功 · ${testFeedback.text}`, '');
+        }
+        return renderCompactBannerHtml(false, summarizeEngineError(testFeedback.detail || testFeedback.text, '连接失败'), testFeedback.detail || testFeedback.text);
+      }
+      return '';
+    })();
 
     content.innerHTML = `
       <div class="eh-detail-bar">
@@ -2141,33 +2393,65 @@
         </div>
         <span class="stat-inline" id="ehConnStat"><span class="dot ${dotClass}"></span> ${esc(statusLabel)}</span>
       </div>
-      <div class="set-card" style="padding:12px;display:flex;flex-direction:column;gap:9px">
-        ${viewError ? `<div class="le-form-msg is-error" role="alert">${esc(viewError)}</div>` : ''}
-        ${testFeedback?.detail ? `<div class="le-form-msg ${testFeedback.ok ? 'is-ok' : 'is-error'}">${esc(testFeedback.detail)}</div>` : ''}
+      <div class="set-card" style="padding:14px;display:flex;flex-direction:column;gap:12px">
+        ${isNew ? `<div class="le-quick-banner">${esc(quickGuideLine)}</div>` : ''}
+        ${feedbackBannerHtml}
 
-        <div class="form-grid">
-          <div>
-            <label class="field-label" for="ehNameInput">名称</label>
-            <input class="input-compact" id="ehNameInput" type="text" value="${esc(title)}" placeholder="OpenAI / DeepSeek" />
-          </div>
-          <div>
-            <label class="field-label" for="ehModelInput">模型 ID</label>
-            <input class="input-compact mono" id="ehModelInput" type="text" value="${esc(model)}" placeholder="gpt-4o-mini" />
-          </div>
-        </div>
+        ${hideConnectionBoilerplate ? '' : connectionFieldsHtml}
 
         <div>
-          <label class="field-label" for="ehBaseUrlInput">服务地址（Base URL）</label>
-          <input class="input-compact mono" id="ehBaseUrlInput" type="text" value="${esc(baseUrl)}" placeholder="https://api.openai.com/v1" />
-        </div>
-
-        <div>
-          <label class="field-label" for="ehKeyInput">API Key</label>
+          <label class="field-label" for="ehKeyInput">${!isLocal ? `API Key ${isNew ? '<span class="le-req-tag">必填</span>' : ''}` : 'API Key（本机默认留空）'}</label>
           <div class="row">
-            <input class="input-compact" id="ehKeyInput" type="password" value="${esc(typedApiKey)}" autocomplete="off" placeholder="${esc(keyPlaceholder)}" />
-            <button class="btn" id="ehTestBtn" type="button" ${isTesting ? 'disabled' : ''}>${isTesting ? '测试中…' : '测试连接'}</button>
+            <div class="le-key-wrap">
+              <input class="input-compact le-key-input" id="ehKeyInput" type="${keyRevealed ? 'text' : 'password'}" value="${esc(typedApiKey)}" autocomplete="off" placeholder="${esc(keyPlaceholder)}" />
+              <button class="le-key-eye" id="ehKeyRevealBtn" type="button" title="${keyRevealed ? '隐藏密钥' : '显示密钥'}" aria-label="${keyRevealed ? '隐藏密钥' : '显示密钥'}">${keyRevealed ? '隐藏' : '显示'}</button>
+            </div>
+            <button class="btn" id="ehTestBtn" type="button" ${isTesting ? 'disabled' : ''}>${isTesting ? '测试中…' : '测速'}</button>
           </div>
-          ${hasKey ? `<div class="le-field-hint"><span id="ehKeyHintText">${esc(keyHintText)}</span><button type="button" class="le-footer-link" id="ehClearKeyBtn">清除密钥</button></div>` : ''}
+          ${!isLocal ? `<div id="ehKeyBrandHintSlot">${keyMismatchBrand ? `<div class="le-key-detect">检测到 <strong>${esc(keyMismatchBrand.label)}</strong> 密钥 <button class="btn btn-xs" type="button" id="ehSwitchDetectedBrandBtn" data-switch-brand="${esc(keyMismatchBrand.key)}">一键切换到 ${esc(keyMismatchBrand.label)}</button></div>` : ''}</div>` : ''}
+          ${!isLocal && hasKey ? `<div class="le-field-hint"><span id="ehKeyHintText">${esc(keyHintText)}</span><button type="button" class="le-footer-link" id="ehClearKeyBtn">清除密钥</button></div>` : ''}
+        </div>
+
+        <div class="le-model-section">
+          <div class="row-between">
+            <label class="field-label" for="ehModelInput" style="margin-bottom:0">翻译模型</label>
+            ${fetchedList.length > 0 ? `<span class="dim" style="font-size:11px">已拉取 ${fetchedList.length} 个模型</span>` : ''}
+          </div>
+          <div class="le-model-combo" id="ehModelCombo">
+            <div class="row">
+              <div class="le-combo-input-wrap">
+                <input class="input-compact mono le-combo-input" id="ehModelInput" type="text" autocomplete="off" value="${esc(model)}" placeholder="选择或输入模型 ID" />
+                <button class="le-combo-caret ${isModelDropdownOpen ? 'is-open' : ''}" id="ehModelDropBtn" type="button" aria-label="展开模型列表" aria-expanded="${isModelDropdownOpen ? 'true' : 'false'}" title="选择模型">▾</button>
+              </div>
+              <button class="btn" id="ehFetchModelsBtn" type="button" ${isFetchingModels ? 'disabled' : ''} title="从服务地址拉取可用模型">${isFetchingModels ? '拉取中…' : '拉取模型'}</button>
+            </div>
+            <div class="le-mp-popover" id="ehModelDropdown" role="listbox" ${isModelDropdownOpen ? '' : 'hidden'}>
+              ${totalCatalogCount > 5 ? `
+                <div class="le-mp-search-wrap">
+                  <input class="input-compact le-mp-search" id="ehModelSearchInp" type="text" autocomplete="off" value="${esc(state.modelDropdownFilter)}" placeholder="搜索模型（共 ${totalCatalogCount} 个）…" />
+                </div>
+              ` : ''}
+              <div class="le-mp-list" id="ehModelDropdownList">
+                ${buildModelDropdownItemsHtml(state.modelDropdownFilter)}
+              </div>
+            </div>
+          </div>
+          ${curatedModels.length > 0 ? `
+            <div class="le-model-chips" id="ehModelChips">
+              ${curatedModels.slice(0, 3).map((m) => `<button class="le-model-chip ${m === model ? 'active' : ''}" type="button" data-pick-model="${esc(m)}">${esc(m)}</button>`).join('')}
+            </div>
+          ` : ''}
+        </div>
+
+        <div class="le-think-section">
+          <div class="row-between">
+            <label class="field-label" for="ehReasoningSel" style="margin-bottom:0">思考程度（日常翻译推荐极速直译）</label>
+            <select class="select-compact" id="ehReasoningSel" hidden aria-hidden="true">
+              ${buildReasoningOptionsHtml(reasoningLevel, activeAssessment)}
+            </select>
+          </div>
+          <div id="ehThinkPillsWrap">${buildThinkingPillsHtml(reasoningLevel, activeAssessment)}</div>
+          <div id="ehThinkTipSlot">${describeThinkingPlainTip(reasoningLevel, activeAssessment)}</div>
         </div>
 
         <div class="le-toggle-row">
@@ -2175,84 +2459,65 @@
             <input type="checkbox" id="ehEnabledChk" ${isEnabled ? 'checked' : ''} />
             <span>启用</span>
           </label>
+          <label class="le-check-label">
+            <input type="checkbox" id="ehSupportsVisionChk" ${supportsVision ? 'checked' : ''} />
+            <span>允许视觉直译</span>
+          </label>
           ${profile?.inComparison ? `
             <label class="le-check-label" title="不自动翻译，点 ▶ 才调用，省额度">
               <input type="checkbox" id="ehStandbyChk" ${comparisonStandby ? 'checked' : ''} />
-              <span>对比时手动触发（不自动调用）</span>
+              <span>对比时手动触发</span>
             </label>
           ` : ''}
         </div>
 
         <details class="le-advanced" id="ehAdvancedDetails" ${hasAdvancedValues ? 'open' : ''}>
-          <summary>协议与高级参数</summary>
+          <summary>${hideConnectionBoilerplate ? `接口地址与高级参数（${esc(currentHost)}）` : '高级参数（路径 / Token 限制 / 协议覆写）'}</summary>
           <div class="le-advanced-body">
+            ${hideConnectionBoilerplate ? connectionFieldsHtml : ''}
             <div class="form-grid">
               <div>
-                <label class="field-label" for="ehProviderTypeSel">协议</label>
-                <select class="select-compact" id="ehProviderTypeSel" style="width:100%">
-                  <option value="OpenAiCompatible" ${providerType === 'OpenAiCompatible' ? 'selected' : ''}>OpenAI Chat</option>
-                  <option value="OpenAiResponses" ${providerType === 'OpenAiResponses' ? 'selected' : ''}>OpenAI Responses</option>
-                  <option value="AnthropicMessages" ${providerType === 'AnthropicMessages' ? 'selected' : ''}>Anthropic Messages</option>
-                  <option value="GeminiGenerateContent" ${providerType === 'GeminiGenerateContent' ? 'selected' : ''}>Google Gemini</option>
-                </select>
-              </div>
-              <div>
-                <label class="field-label" for="ehTextEndpointInput">接口路径</label>
+                <label class="field-label" for="ehTextEndpointInput">文本接口路径</label>
                 <input class="input-compact mono" id="ehTextEndpointInput" type="text" value="${esc(endpoint)}" />
               </div>
-            </div>
-            <div class="form-grid">
               <div>
-                <label class="field-label" for="ehVisionModelInput">视觉模型</label>
-                <input class="input-compact mono" id="ehVisionModelInput" type="text" value="${esc(visionModel)}" placeholder="可选" />
-              </div>
-              <div>
-                <label class="field-label" for="ehVisionEndpointInput">视觉路径</label>
-                <input class="input-compact mono" id="ehVisionEndpointInput" type="text" value="${esc(visionEndpoint)}" />
-              </div>
-            </div>
-            <div class="form-grid">
-              <div>
-                <label class="field-label" for="ehReasoningSel">思考强度</label>
-                <select class="select-compact ${activeAssessment?.isValid === false ? 'is-invalid' : ''}" id="ehReasoningSel" style="width:100%" aria-invalid="${activeAssessment?.isValid === false ? 'true' : 'false'}">
-                  ${buildReasoningOptionsHtml(reasoningLevel, activeAssessment)}
-                </select>
-              </div>
-              <div class="form-grid">
-                <div>
-                  <label class="field-label" for="ehCtxTokensInput">上下文</label>
-                  <input class="input-compact mono" id="ehCtxTokensInput" type="number" min="0" step="1024" value="${contextTokens}" />
-                </div>
-                <div>
-                  <label class="field-label" for="ehOutTokensInput">输出</label>
-                  <input class="input-compact mono" id="ehOutTokensInput" type="number" min="0" step="256" value="${outputTokens}" />
-                </div>
-              </div>
-            </div>
-            <div class="form-grid">
-              <div>
-                <label class="field-label" for="ehCapabilityModeSel">高级能力覆盖</label>
+                <label class="field-label" for="ehCapabilityModeSel">思考协议覆写</label>
                 <select class="select-compact" id="ehCapabilityModeSel" style="width:100%">
-                  <option value="FollowModel" ${capabilityMode === 'FollowModel' ? 'selected' : ''}>按模型识别（默认）</option>
-                  <option value="None" ${capabilityMode === 'None' ? 'selected' : ''}>无思考控制</option>
+                  <option value="FollowModel" ${capabilityMode === 'FollowModel' ? 'selected' : ''}>自动识别（推荐）</option>
+                  <option value="None" ${capabilityMode === 'None' ? 'selected' : ''}>不发送思考参数</option>
                   <option value="Effort" ${capabilityMode === 'Effort' ? 'selected' : ''}>OpenAI Effort (low/med/high)</option>
                   <option value="EffortWithNone" ${capabilityMode === 'EffortWithNone' ? 'selected' : ''}>OpenAI Effort (含 none 关闭)</option>
-                  <option value="Toggle" ${capabilityMode === 'Toggle' ? 'selected' : ''}>仅开关 (enabled / disabled)</option>
+                  <option value="Toggle" ${capabilityMode === 'Toggle' ? 'selected' : ''}>思考开关 (enabled/disabled)</option>
                   <option value="ManualBudget" ${capabilityMode === 'ManualBudget' ? 'selected' : ''}>手动 Token 预算</option>
                   <option value="AdaptiveEffort" ${capabilityMode === 'AdaptiveEffort' ? 'selected' : ''}>Claude 自适应 (adaptive)</option>
                   <option value="ThinkingLevel" ${capabilityMode === 'ThinkingLevel' ? 'selected' : ''}>Gemini thinkingLevel</option>
                 </select>
               </div>
+            </div>
+            <div class="form-grid">
               <div>
-                <label class="field-label" for="ehCompatibleModelInput">兼容模型识别（不改请求体模型名）</label>
-                <input class="input-compact mono" id="ehCompatibleModelInput" type="text" value="${esc(compatibleModelId)}" placeholder="如 gpt-5 / glm-4.7 / claude-sonnet-4-5" />
+                <label class="field-label" for="ehVisionModelInput">独立视觉模型（可选）</label>
+                <input class="input-compact mono" id="ehVisionModelInput" type="text" value="${esc(visionModel)}" placeholder="留空则使用主模型" />
+              </div>
+              <div>
+                <label class="field-label" for="ehVisionEndpointInput">视觉接口路径</label>
+                <input class="input-compact mono" id="ehVisionEndpointInput" type="text" value="${esc(visionEndpoint)}" />
               </div>
             </div>
-            <div id="ehCapHintSlot">${renderCapabilityHintHtml(activeAssessment)}</div>
-            <div class="le-toggle-row">
-              <label class="le-check-label"><input type="checkbox" id="ehSupportsVisionChk" ${supportsVision ? 'checked' : ''} /><span>允许视觉直译</span></label>
-              <label class="le-check-label"><input type="checkbox" id="ehAllowLanChk" ${allowLan ? 'checked' : ''} /><span>允许局域网地址</span></label>
+            <div class="form-grid">
+              <div>
+                <label class="field-label" for="ehCtxTokensInput">上下文上限（0 = 自动）</label>
+                <input class="input-compact mono" id="ehCtxTokensInput" type="number" min="0" step="1024" value="${contextTokens}" />
+              </div>
+              <div>
+                <label class="field-label" for="ehOutTokensInput">输出上限（0 = 自动）</label>
+                <input class="input-compact mono" id="ehOutTokensInput" type="number" min="0" step="256" value="${outputTokens}" />
+              </div>
             </div>
+            <div class="le-toggle-row">
+              <label class="le-check-label"><input type="checkbox" id="ehAllowLanChk" ${allowLan ? 'checked' : ''} /><span>允许访问局域网地址</span></label>
+            </div>
+            <div id="ehCapHintSlot">${renderCapabilityHintHtml(activeAssessment)}</div>
           </div>
         </details>
 
@@ -2261,8 +2526,10 @@
             ? `<button class="btn" id="ehBackGalleryBtn" type="button">返回</button>`
             : `<button class="btn btn-danger" id="ehDelBtn" type="button" ${isSaving ? 'disabled' : ''}>${delArmed ? '确认删除？' : '删除'}</button>`}
           <div class="row">
-            <button class="btn btn-primary" id="ehSaveBtn" type="button" ${isSaving ? 'disabled' : ''}>${isSaving ? '保存中…' : '保存配置'}</button>
-            <button class="btn" title="保存配置并设为默认翻译引擎" id="ehSavePrimaryBtn" type="button" ${isSaving ? 'disabled' : ''}>${isSaving ? '保存中…' : '保存并设为默认'}</button>
+            <button class="btn" id="ehSaveBtn" type="button" ${isSaving ? 'disabled' : ''}>${isSaving ? '保存中…' : '仅保存'}</button>
+            ${isNew
+              ? `<button class="btn btn-primary" title="自动测速验证，通过后保存并设为默认引擎" id="ehQuickEnableBtn" type="button" ${isTesting || isSaving ? 'disabled' : ''}>${isTesting ? '验证连接中…' : isSaving ? '启用中…' : '测试并启用'}</button>`
+              : `<button class="btn btn-primary" title="保存配置并设为默认翻译引擎" id="ehSavePrimaryBtn" type="button" ${isSaving ? 'disabled' : ''}>${isSaving ? '保存中…' : '保存并设为默认'}</button>`}
           </div>
         </div>
       </div>
@@ -2283,7 +2550,7 @@
         supportsVision: $('#ehSupportsVisionChk', content)?.checked ?? false,
         reasoningLevel: $('#ehReasoningSel', content)?.value || 'auto',
         capabilityMode: $('#ehCapabilityModeSel', content)?.value || 'FollowModel',
-        compatibleModelId: ($('#ehCompatibleModelInput', content)?.value || '').trim(),
+        compatibleModelId: compatibleModelId || '',
         contextTokens: Number.isFinite(ctxVal) && ctxVal >= 0 ? ctxVal : 0,
         outputTokens: Number.isFinite(outVal) && outVal >= 0 ? outVal : 0,
         allowLanEndpoints: $('#ehAllowLanChk', content)?.checked ?? false,
@@ -2303,7 +2570,7 @@
       const hintEl = $('#ehKeyHintText', content);
       if (hintEl) hintEl.textContent = computeKeyHintText(clearKeyRequested, urlVal);
     };
-    const assessInputs = new Set(['ehModelInput', 'ehProviderTypeSel', 'ehReasoningSel', 'ehCapabilityModeSel', 'ehCompatibleModelInput', 'ehCtxTokensInput', 'ehOutTokensInput']);
+    const assessInputs = new Set(['ehModelInput', 'ehProviderTypeSel', 'ehReasoningSel', 'ehCapabilityModeSel', 'ehCtxTokensInput', 'ehOutTokensInput']);
     $$('input, select', content).forEach((f) => {
       const onUpdate = () => {
         if (f.id === 'ehKeyInput' && (f.value || '').trim()) {
@@ -2311,6 +2578,11 @@
           syncKeyOriginHint();
         } else if (f.id === 'ehBaseUrlInput') {
           syncKeyOriginHint();
+        } else if (f.id === 'ehModelInput') {
+          const curM = (f.value || '').trim();
+          $$('[data-pick-model]', content).forEach((chip) => {
+            chip.classList.toggle('active', chip.dataset.pickModel === curM);
+          });
         }
         const d = readFormDraft();
         state.profileDrafts[viewKey] = d;
@@ -2318,6 +2590,159 @@
       };
       f.addEventListener('input', onUpdate);
       f.addEventListener('change', onUpdate);
+    });
+    $('#ehThinkPillsWrap', content)?.addEventListener('click', (e) => {
+      const pill = e.target?.closest?.('[data-think-val]');
+      if (!pill || pill.disabled) return;
+      state.manualThinkingViews.add(viewKey);
+      const val = pill.dataset.thinkVal || 'auto';
+      const sel = $('#ehReasoningSel', content);
+      if (sel) {
+        if (!Array.from(sel.options).some((o) => o.value === val)) {
+          const opt = document.createElement('option');
+          opt.value = val;
+          opt.textContent = val;
+          sel.appendChild(opt);
+        }
+        sel.value = val;
+      }
+      const d = readFormDraft();
+      state.profileDrafts[viewKey] = d;
+      const cap = state.assessmentByView[viewKey] || activeAssessment;
+      const wrap = $('#ehThinkPillsWrap', content);
+      if (wrap) wrap.innerHTML = buildThinkingPillsHtml(val, cap);
+      const tipWrap = $('#ehThinkTipSlot', content);
+      if (tipWrap) tipWrap.innerHTML = describeThinkingPlainTip(val, cap);
+      postAssessDraft(d);
+    });
+    const setModelDropdownOpen = (open) => {
+      state.modelDropdownOpenView = open ? viewKey : null;
+      if (!open) state.modelDropdownFilter = '';
+      const dd = $('#ehModelDropdown', content);
+      const caret = $('#ehModelDropBtn', content);
+      if (dd) dd.hidden = !open;
+      if (caret) {
+        caret.classList.toggle('is-open', open);
+        caret.setAttribute('aria-expanded', open ? 'true' : 'false');
+      }
+      if (open) {
+        const listEl = $('#ehModelDropdownList', content);
+        if (listEl) listEl.innerHTML = buildModelDropdownItemsHtml(state.modelDropdownFilter);
+        const searchInp = $('#ehModelSearchInp', content);
+        if (searchInp) {
+          searchInp.value = state.modelDropdownFilter;
+          setTimeout(() => searchInp.focus({ preventScroll: true }), 0);
+        }
+      }
+    };
+
+    const pickModelValue = (picked) => {
+      const inp = $('#ehModelInput', content);
+      if (inp) {
+        inp.value = picked;
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      $$('[data-pick-model]', content).forEach((c) => c.classList.toggle('active', c.dataset.pickModel === picked));
+      setModelDropdownOpen(false);
+    };
+
+    $('#ehModelDropBtn', content)?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setModelDropdownOpen(state.modelDropdownOpenView !== viewKey);
+    });
+
+    $('#ehModelInput', content)?.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowDown' && state.modelDropdownOpenView !== viewKey) {
+        e.preventDefault();
+        setModelDropdownOpen(true);
+      } else if (e.key === 'Escape' && state.modelDropdownOpenView === viewKey) {
+        e.preventDefault();
+        setModelDropdownOpen(false);
+      }
+    });
+
+    $('#ehModelSearchInp', content)?.addEventListener('input', (e) => {
+      state.modelDropdownFilter = e.target.value || '';
+      const listEl = $('#ehModelDropdownList', content);
+      if (listEl) listEl.innerHTML = buildModelDropdownItemsHtml(state.modelDropdownFilter);
+    });
+
+    $('#ehModelSearchInp', content)?.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setModelDropdownOpen(false);
+        $('#ehModelInput', content)?.focus();
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        const firstItem = $('#ehModelDropdownList [data-mp-pick]', content);
+        if (firstItem) pickModelValue(firstItem.dataset.mpPick || '');
+      }
+    });
+
+    $('#ehModelDropdownList', content)?.addEventListener('click', (e) => {
+      const item = e.target?.closest?.('[data-mp-pick]');
+      if (!item) return;
+      pickModelValue(item.dataset.mpPick || '');
+    });
+
+    $('#ehModelChips', content)?.addEventListener('click', (e) => {
+      const chip = e.target?.closest?.('[data-pick-model]');
+      if (!chip) return;
+      pickModelValue(chip.dataset.pickModel || '');
+    });
+
+    const updateUrlPreview = () => {
+      const slot = $('#ehUrlPreviewSlot', content);
+      if (!slot) return;
+      const preview = resolveEndpointPreview(
+        $('#ehBaseUrlInput', content)?.value || '',
+        $('#ehTextEndpointInput', content)?.value || endpoint,
+        $('#ehModelInput', content)?.value || '');
+      slot.textContent = preview ? `实际请求：${preview}` : '';
+    };
+    $('#ehBaseUrlInput', content)?.addEventListener('input', updateUrlPreview);
+    $('#ehTextEndpointInput', content)?.addEventListener('input', updateUrlPreview);
+    $('#ehModelInput', content)?.addEventListener('input', updateUrlPreview);
+
+    $('#ehKeyRevealBtn', content)?.addEventListener('click', () => {
+      const next = !state.keyRevealedByView[viewKey];
+      state.keyRevealedByView[viewKey] = next;
+      const inp = $('#ehKeyInput', content);
+      const btn = $('#ehKeyRevealBtn', content);
+      if (inp) inp.type = next ? 'text' : 'password';
+      if (btn) {
+        btn.textContent = next ? '隐藏' : '显示';
+        btn.title = next ? '隐藏密钥' : '显示密钥';
+      }
+    });
+
+    $('#ehFetchModelsBtn', content)?.addEventListener('click', () => {
+      if (state.fetchingModelsKeys.has(viewKey)) return;
+      const draft = readFormDraft();
+      state.profileDrafts[viewKey] = draft;
+      if (!draft.apiBaseUrl) {
+        state.formErrorsByView[viewKey] = '请先填写服务地址（Base URL）';
+        renderEngines();
+        return;
+      }
+      state.fetchingModelsKeys.add(viewKey);
+      delete state.formErrorsByView[viewKey];
+      renderEngines();
+      const reqId = nextRequestId('eng-models');
+      if (!postToHost({
+        action: 'engines:fetchModels',
+        requestId: reqId,
+        viewKey,
+        id: draft.id,
+        providerType: draft.providerType,
+        apiBaseUrl: draft.apiBaseUrl,
+        apiKey: draft.apiKey,
+        clearKey: draft.clearKey,
+        allowLanEndpoints: draft.allowLanEndpoints,
+      })) {
+        state.fetchingModelsKeys.delete(viewKey);
+        renderEngines();
+      }
     });
     postAssessDraft(readFormDraft());
     $('#ehAdvancedDetails', content)?.addEventListener('toggle', persistProfileDraft);
@@ -2378,13 +2803,18 @@
       persistProfileDraft();
     });
 
-    $('#ehTestBtn', content)?.addEventListener('click', () => {
-      if (state.testingKeys.has(viewKey)) return;
+    const triggerProfileTest = (autoEnableOnSuccess) => {
+      if (state.testingKeys.has(viewKey) || isViewSaving(viewKey)) return;
       const draft = readFormDraft();
       state.profileDrafts[viewKey] = draft;
+      if (!draft.name) { state.formErrorsByView[viewKey] = '请填写名称'; renderEngines(); return; }
+      if (!draft.apiBaseUrl) { state.formErrorsByView[viewKey] = '请填写 Base URL'; renderEngines(); return; }
       const reqId = nextRequestId('eng-test');
       pendingTestRequests.set(reqId, viewKey);
       pendingTestStateRequests.set(reqId, viewKey);
+      if (autoEnableOnSuccess) {
+        pendingQuickEnableByTestReq.set(reqId, { viewKey, draft: { ...draft, isEnabled: true } });
+      }
       state.testingKeys.add(viewKey);
       state.testingKey = viewKey;
       delete state.formErrorsByView[viewKey];
@@ -2409,10 +2839,79 @@
       })) {
         pendingTestRequests.delete(reqId);
         pendingTestStateRequests.delete(reqId);
+        pendingQuickEnableByTestReq.delete(reqId);
         state.testingKeys.delete(viewKey);
         renderEngines();
       }
-    });
+    };
+
+    $('#ehTestBtn', content)?.addEventListener('click', () => triggerProfileTest(false));
+    $('#ehQuickEnableBtn', content)?.addEventListener('click', () => triggerProfileTest(true));
+
+    // Smart API key prefix recognition: suggest switching to the detected provider in 1 click.
+    const updateKeyBrandHint = () => {
+      const slot = $('#ehKeyBrandHintSlot', content);
+      if (!slot) return;
+      const detected = detectBrandFromApiKey($('#ehKeyInput', content)?.value || '');
+      if (detected && detected.key !== brandKey) {
+        slot.innerHTML = `<div class="le-key-detect">检测到 <strong>${esc(detected.label)}</strong> 密钥 <button class="btn btn-xs" type="button" id="ehSwitchDetectedBrandBtn" data-switch-brand="${esc(detected.key)}">一键切换到 ${esc(detected.label)}</button></div>`;
+        $('#ehSwitchDetectedBrandBtn', slot)?.addEventListener('click', () => {
+          const tpl = state.templates.find((t) => t.presetId === detected.key || t.brandKey === detected.key);
+          if (!tpl) return;
+          const rawKey = ($('#ehKeyInput', content)?.value || '').trim();
+          const nextKey = `new:${tpl.presetId}`;
+          const nextDefaults = FOOLPROOF_BRAND_DEFAULTS[detected.key] || null;
+          state.profileDrafts[nextKey] = {
+            id: null,
+            name: tpl.name,
+            providerType: tpl.providerType || 'OpenAiCompatible',
+            apiBaseUrl: tpl.apiBaseUrl || '',
+            textEndpoint: tpl.textEndpoint || '/chat/completions',
+            textModel: tpl.defaultModel || nextDefaults?.model || '',
+            visionModel: '',
+            visionEndpoint: tpl.textEndpoint || '/chat/completions',
+            supportsVision: false,
+            apiKey: rawKey,
+            clearKey: false,
+            allowLanEndpoints: false,
+            reasoningLevel: nextDefaults?.reasoning || 'auto',
+            capabilityMode: 'FollowModel',
+            compatibleModelId: '',
+            contextTokens: 0,
+            outputTokens: 0,
+            isEnabled: true,
+            comparisonStandby: false,
+            advancedOpen: false,
+          };
+          state.draftPreset = tpl;
+          state.ehView = nextKey;
+          showToast(`已切换至 ${tpl.name} 并保留密钥`);
+          renderEngines();
+        });
+      } else {
+        slot.innerHTML = '';
+      }
+    };
+    $('#ehKeyInput', content)?.addEventListener('input', updateKeyBrandHint);
+    if (keyMismatchBrand) updateKeyBrandHint();
+
+    // Local runtime (Ollama / LM Studio): automatically discover installed models once on first open.
+    if (isNew && brandDefaults?.localAutoFetch && !autoFetchedLocalViews.has(viewKey) && !state.fetchingModelsKeys.has(viewKey) && baseUrl) {
+      autoFetchedLocalViews.add(viewKey);
+      const reqId = nextRequestId('eng-models-auto');
+      state.fetchingModelsKeys.add(viewKey);
+      postToHost({
+        action: 'engines:fetchModels',
+        requestId: reqId,
+        viewKey,
+        id: null,
+        providerType,
+        apiBaseUrl: baseUrl,
+        apiKey: '',
+        clearKey: false,
+        allowLanEndpoints: false,
+      });
+    }
 
     const submitSave = (makePrimary) => {
       if (isViewSaving(viewKey)) return;
@@ -3209,16 +3708,6 @@
             </div>
           ` : ''}
         </div>
-        <div class="set-card">
-          <div class="set-row">
-            <span>使用指南</span>
-            <button class="btn" type="button" data-guide-go="help">怎么用</button>
-          </div>
-          <div class="set-row">
-            <span>新手引导</span>
-            <button class="btn" type="button" data-guide-go="reopenOnboarding">重新显示引导</button>
-          </div>
-        </div>
         ${updateBannerHtml}
         <div class="row-between dim" style="font-size:11.5px;padding:0 4px">
           <span>PopGlot <span class="mono">v${esc(d.version || '0.0.0')}</span></span>
@@ -3324,24 +3813,42 @@
     }
 
     if (state.setTab === 'shortcuts') {
+      const g = d.general || {};
       const hks = Array.isArray(d.hotkeys) ? d.hotkeys : [];
+      const ifHks = Array.isArray(d.interfaceHotkeys) ? d.interfaceHotkeys : [];
       const fr = d.fixedRegion || {};
-      body.innerHTML = `
-        ${state.hotkeyError ? `<div class="le-form-msg is-error" role="alert">${esc(state.hotkeyError)}</div>` : ''}
-        <div class="set-card">
-          ${hks.map((h) => `
-            <div class="set-row">
-              <span>${esc(h.label)}</span>
-              <button class="hk-pill ${state.recordingSlot === h.slot ? 'recording' : ''}" type="button" data-hk-slot="${esc(h.slot)}" title="点击录制，Backspace 清除" aria-label="${esc(h.label)}快捷键：${state.recordingSlot === h.slot ? '按下组合键' : esc(h.value)}">
-                ${state.recordingSlot === h.slot ? '按下组合键…' : esc(h.value)}
-              </button>
-            </div>
-          `).join('')}
+      const CORE_SLOTS = new Set(['Screenshot', 'FixedRegion', 'QuickSearch', 'ShowWindow']);
+      const coreHks = hks.filter((h) => CORE_SLOTS.has(h.slot));
+      const extraGlobalHks = hks.filter((h) => !CORE_SLOTS.has(h.slot));
+      const extraAllHks = [...extraGlobalHks, ...ifHks];
+      const recordingExtra = Boolean(state.recordingSlot && extraAllHks.some((x) => x.slot === state.recordingSlot));
+      const openMore = Boolean(state.moreHotkeysOpen || recordingExtra);
+      const renderHkRow = (h) => `
+        <div class="set-row">
+          <span>${esc(h.label)}</span>
+          <button class="hk-pill ${state.recordingSlot === h.slot ? 'recording' : ''} ${h.isUnset ? 'is-unset' : ''}" type="button" data-hk-slot="${esc(h.slot)}" title="点击录制，Backspace 解绑，Esc 取消" aria-label="${esc(h.label)}快捷键：${state.recordingSlot === h.slot ? '按下组合键' : esc(h.value)}">
+            ${state.recordingSlot === h.slot ? '按下组合键…' : esc(h.value)}
+          </button>
         </div>
+      `;
+      body.innerHTML = `
+        ${state.hotkeyError ? renderCompactBannerHtml(false, '快捷键冲突或不可用', state.hotkeyError) : ''}
+        <div class="le-section-title">常用翻译入口</div>
         <div class="set-card">
           <div class="set-row">
             <div>
-              <div>固定截图区域</div>
+              <div>双击 <kbd class="mono">Ctrl+C+C</kbd> 划词翻译</div>
+              <div class="dim" style="font-size:11px">选中文字后连按两次 Ctrl+C 立即弹出译文（默认开启）</div>
+            </div>
+            <button class="sw ${g.doubleCopyTranslateEnabled ? 'on' : ''}" id="setDoubleCopySw" type="button" role="switch" aria-checked="${Boolean(g.doubleCopyTranslateEnabled)}" aria-label="双击 Ctrl+C 划词翻译"></button>
+          </div>
+          ${coreHks.map(renderHkRow).join('')}
+        </div>
+        <div class="le-section-title">固定截图区域</div>
+        <div class="set-card">
+          <div class="set-row">
+            <div>
+              <div>当前固定区域</div>
               <div class="mono dim" style="font-size:11px">${esc(fr.summary || '未框选')}</div>
             </div>
             <div class="row">
@@ -3351,11 +3858,34 @@
             </div>
           </div>
         </div>
-        <div class="row-between" style="padding:0 2px">
-          <span class="dim" style="font-size:11.5px">录制时按 Backspace 可解绑</span>
-          <button class="btn btn-xs" id="setResetHkBtn" type="button">恢复默认快捷键</button>
+        <details class="le-advanced le-more-hotkeys" id="setMoreHotkeysDetails" ${openMore ? 'open' : ''}>
+          <summary>高级与窗口内快捷键（${extraAllHks.length} 项）</summary>
+          <div class="set-card" style="margin-top:8px">
+            ${extraAllHks.map(renderHkRow).join('')}
+          </div>
+        </details>
+        <div class="row-between" style="padding:2px">
+          <span class="dim" style="font-size:11.5px">点击快捷键录制 · Backspace 解绑</span>
+          <button class="btn btn-xs" id="setResetHkBtn" type="button">恢复默认</button>
         </div>
       `;
+
+      $('#setDoubleCopySw', body)?.addEventListener('click', (e) => {
+        const btn = e.currentTarget;
+        const next = !btn.classList.contains('on');
+        const reqId = nextRequestId('set-gen');
+        pendingSettingsRequests.set(reqId, { kind: 'general', tab: 'shortcuts', key: 'doubleCopyTranslateEnabled' });
+        if (postToHost({ action: 'settings:updateGeneral', requestId: reqId, key: 'doubleCopyTranslateEnabled', value: next })) {
+          btn.classList.toggle('on', next);
+          btn.setAttribute('aria-checked', String(next));
+        } else {
+          pendingSettingsRequests.delete(reqId);
+        }
+      });
+
+      $('#setMoreHotkeysDetails', body)?.addEventListener('toggle', (e) => {
+        state.moreHotkeysOpen = Boolean(e.currentTarget.open);
+      });
 
       $$('[data-hk-slot]', body).forEach((btn) => {
         btn.addEventListener('click', () => {
@@ -3482,6 +4012,146 @@
         }
       });
       restoreFocusState(body, focusInfo);
+      return;
+    }
+
+    if (state.setTab === 'help') {
+      const articles = Array.isArray(d.helpArticles) && d.helpArticles.length > 0
+        ? d.helpArticles
+        : [
+            { title: '帮助首页', file: 'index.md', available: true },
+            { title: '快速上手', file: 'getting-started.md', available: true },
+            { title: '快捷键全景', file: 'keyboard-shortcuts.md', available: true },
+            { title: '翻译引擎配置', file: 'provider-setup/index.md', available: true },
+            { title: '隐私与数据安全', file: 'privacy-and-security.md', available: true },
+            { title: '故障排查', file: 'troubleshooting.md', available: true },
+          ];
+      const activeFile = state.helpArticleFile || articles[0].file;
+      const cached = state.helpArticleCache[activeFile] || null;
+      if (!cached && !state.helpLoading) {
+        state.helpLoading = true;
+        postToHost({ action: 'settings:loadHelpArticle', requestId: nextRequestId('set-help'), file: activeFile });
+      }
+      const renderInlineMd = (text) => esc(text)
+        .replace(/\[([^\]]+)\]\((?:https?:\/\/|[^)\s]+\.md)[^)]*\)/g, '$1')
+        .replace(/`([^`]+)`/g, '<code>$1</code>')
+        .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+      const renderMarkdownSafe = (md) => {
+        if (!md) return '<div class="dim" style="padding:12px">正在读取离线手册…</div>';
+        const lines = String(md).replace(/\r\n/g, '\n').split('\n');
+        const out = [];
+        let inList = false;
+        let inCode = false;
+        let codeLines = [];
+        const closeList = () => { if (inList) { out.push('</ul>'); inList = false; } };
+        for (const raw of lines) {
+          if (raw.trim().startsWith('```')) {
+            closeList();
+            if (inCode) {
+              out.push(`<pre class="help-md-pre"><code>${esc(codeLines.join('\n'))}</code></pre>`);
+              codeLines = [];
+              inCode = false;
+            } else {
+              inCode = true;
+            }
+            continue;
+          }
+          if (inCode) { codeLines.push(raw); continue; }
+          const trimmed = raw.trim();
+          if (!trimmed) { closeList(); continue; }
+          if (trimmed.startsWith('### ')) { closeList(); out.push(`<h4>${renderInlineMd(trimmed.slice(4))}</h4>`); continue; }
+          if (trimmed.startsWith('## ')) { closeList(); out.push(`<h3>${renderInlineMd(trimmed.slice(3))}</h3>`); continue; }
+          if (trimmed.startsWith('# ')) { closeList(); out.push(`<h2>${renderInlineMd(trimmed.slice(2))}</h2>`); continue; }
+          if (/^[-*]\s+/.test(trimmed)) {
+            if (!inList) { out.push('<ul>'); inList = true; }
+            out.push(`<li>${renderInlineMd(trimmed.replace(/^[-*]\s+/, ''))}</li>`);
+            continue;
+          }
+          if (/^\d+\.\s+/.test(trimmed)) {
+            if (!inList) { out.push('<ul>'); inList = true; }
+            out.push(`<li>${renderInlineMd(trimmed.replace(/^\d+\.\s+/, ''))}</li>`);
+            continue;
+          }
+          closeList();
+          out.push(`<p>${renderInlineMd(trimmed)}</p>`);
+        }
+        closeList();
+        return out.join('');
+      };
+
+      body.innerHTML = `
+        <div class="le-section-title">快速上手</div>
+        <div class="set-card help-card">
+          <div class="help-flow-list">
+            <div class="help-flow-row">
+              <span class="help-flow-icon"><svg width="14" height="14" viewBox="0 0 24 24"><use href="#ic-translate"/></svg></span>
+              <div class="help-flow-text">
+                <strong>多路对照</strong>
+                <span class="dim">点引擎图标启停对比，拖拽译文卡片左侧可直排顺序</span>
+              </div>
+              <button class="btn btn-xs" type="button" data-guide-go="workbench">工作台</button>
+            </div>
+            <div class="help-flow-row">
+              <span class="help-flow-icon"><svg width="14" height="14" viewBox="0 0 24 24"><use href="#ic-float"/></svg></span>
+              <div class="help-flow-text">
+                <strong>划词浮窗</strong>
+                <span class="dim">选中文字按划词键即译，支持合并断行、编辑与写回</span>
+              </div>
+              <button class="btn btn-xs" type="button" data-guide-go="floating">浮窗</button>
+            </div>
+            <div class="help-flow-row">
+              <span class="help-flow-icon"><svg width="14" height="14" viewBox="0 0 24 24"><use href="#ic-compare"/></svg></span>
+              <div class="help-flow-text">
+                <strong>截图翻译</strong>
+                <span class="dim">拖框识图翻译，Shift 仅提字，Ctrl / F 锁固定区</span>
+              </div>
+              <button class="btn btn-xs" type="button" data-guide-go="screenshot">截图</button>
+            </div>
+            <div class="help-flow-row">
+              <span class="help-flow-icon"><svg width="14" height="14" viewBox="0 0 24 24"><use href="#ic-search"/></svg></span>
+              <div class="help-flow-text">
+                <strong>查词与词库</strong>
+                <span class="dim">极速查词支持生词收藏，术语表自动高亮与替换</span>
+              </div>
+              <button class="btn btn-xs" type="button" data-guide-go="quicksearch">查词</button>
+            </div>
+            <div class="help-flow-row">
+              <span class="help-flow-icon"><svg width="14" height="14" viewBox="0 0 24 24"><use href="#ic-bolt"/></svg></span>
+              <div class="help-flow-text">
+                <strong>引擎与思考程度</strong>
+                <span class="dim">支持免 Key 公共线路、主流 AI API（可独立调思考程度）及 Ollama</span>
+              </div>
+              <button class="btn btn-xs" type="button" data-guide-go="engines" data-guide-view="gallery">添加</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="row-between" style="padding:2px 2px 0">
+          <span class="le-section-title" style="margin:0">离线完整手册</span>
+          <button class="btn btn-xs" type="button" data-guide-go="reopenOnboarding">重新显示新手引导</button>
+        </div>
+        <div class="le-model-chips" id="setHelpArticleTabs">
+          ${articles.map((a) => `
+            <button class="le-model-chip ${a.file === activeFile ? 'active' : ''}" type="button" data-help-file="${esc(a.file)}" ${a.available === false ? 'disabled' : ''}>${esc(a.title)}</button>
+          `).join('')}
+        </div>
+        <div class="set-card help-md-body" id="setHelpArticleBody">
+          ${renderMarkdownSafe(cached?.markdown || '')}
+        </div>
+      `;
+
+      $$('[data-help-file]', body).forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const file = btn.dataset.helpFile;
+          if (!file) return;
+          state.helpArticleFile = file;
+          if (!state.helpArticleCache[file]) {
+            state.helpLoading = true;
+            postToHost({ action: 'settings:loadHelpArticle', requestId: nextRequestId('set-help'), file });
+          }
+          renderSettings();
+        });
+      });
       return;
     }
 
@@ -3751,6 +4421,32 @@
         break;
       }
 
+      case 'engines:models': {
+        const vk = typeof data.viewKey === 'string' && data.viewKey ? data.viewKey : null;
+        const reqId = typeof data.requestId === 'string' ? data.requestId : '';
+        const isAutoLocal = reqId.startsWith('eng-models-auto');
+        if (vk) state.fetchingModelsKeys.delete(vk);
+        if (data.ok && vk && Array.isArray(data.models) && data.models.length > 0) {
+          state.fetchedModelsByView[vk] = data.models;
+          // Auto-open the themed model picker right after manual fetch so user sees models immediately.
+          if (!isAutoLocal && vk === state.ehView) {
+            state.modelDropdownOpenView = vk;
+            state.modelDropdownFilter = '';
+          }
+          // Auto-select the first discovered local model if user hasn't customized one yet.
+          if (isAutoLocal && vk.startsWith('new:')) {
+            state.autoDiscoveredModelByView[vk] = data.models[0];
+            const curDraft = state.profileDrafts[vk];
+            if (curDraft && (!curDraft.textModel || SUGGESTED_MODELS_BY_BRAND[vk.slice(4)]?.includes(curDraft.textModel))) {
+              curDraft.textModel = data.models[0];
+            }
+          }
+        }
+        if (data.message && !isAutoLocal) showToast(data.message);
+        if (vk && vk === state.ehView) renderEngines();
+        break;
+      }
+
       case 'engines:assessment': {
         const cap = data.capability || null;
         const reqId = typeof data.requestId === 'string' ? data.requestId : '';
@@ -3762,7 +4458,7 @@
         }
         state.assessmentByView[vk] = cap;
         if (vk === state.ehView) {
-          applyAssessmentToDom(cap);
+          applyAssessmentToDom(cap, vk);
         }
         break;
       }
@@ -3770,7 +4466,11 @@
       case 'engines:test-result': {
         const reqId = typeof data.requestId === 'string' ? data.requestId : '';
         const trackedKey = reqId && pendingTestRequests.has(reqId) ? pendingTestRequests.get(reqId) : null;
-        if (reqId) pendingTestRequests.delete(reqId);
+        const quickEnable = reqId && pendingQuickEnableByTestReq.has(reqId) ? pendingQuickEnableByTestReq.get(reqId) : null;
+        if (reqId) {
+          pendingTestRequests.delete(reqId);
+          pendingQuickEnableByTestReq.delete(reqId);
+        }
         if (trackedKey) {
           state.testingKeys.delete(trackedKey);
         } else if (!reqId) {
@@ -3786,6 +4486,19 @@
         };
         if (key) state.testFeedbackByKey[key] = msgObj;
         state.lastTestMessage = msgObj;
+        if (quickEnable && data.ok) {
+          const saveReqId = nextRequestId('eng-save');
+          pendingEngineSaves.set(saveReqId, { viewKey: quickEnable.viewKey, type: 'profile' });
+          state.saving = true;
+          delete state.formErrorsByView[quickEnable.viewKey];
+          showToast(data.latencyMs != null ? `连通 (${data.latencyMs}ms)，正在设为默认引擎…` : '连通，正在设为默认引擎…');
+          if (!postToHost({ action: 'engines:saveProfile', requestId: saveReqId, ...quickEnable.draft, makePrimary: true })) {
+            pendingEngineSaves.delete(saveReqId);
+            state.saving = pendingEngineSaves.size > 0;
+          }
+          renderEngines();
+          break;
+        }
         if (data.message) showToast(data.message);
         renderEngines();
         break;
@@ -3829,16 +4542,8 @@
             delete state.formErrorsByView[originView];
           }
           state.formError = null;
-          if (data.ok && pendingSave?.type === 'managed' && pendingSave.profileId) {
-            delete state.managedModelDrafts[pendingSave.profileId];
-            delete state.managedReasoningDrafts[pendingSave.profileId];
-            delete state.assessmentByView[`profile:${pendingSave.profileId}`];
-            latestAssessRequestByView.delete(`profile:${pendingSave.profileId}`);
-          }
           if (data.ok && pendingSave?.type === 'delete' && pendingSave.profileId) {
             delete state.profileDrafts[`profile:${pendingSave.profileId}`];
-            delete state.managedModelDrafts[pendingSave.profileId];
-            delete state.managedReasoningDrafts[pendingSave.profileId];
             delete state.assessmentByView[`profile:${pendingSave.profileId}`];
             latestAssessRequestByView.delete(`profile:${pendingSave.profileId}`);
           }
@@ -3908,6 +4613,7 @@
         if (reqId) {
           pendingTestRequests.delete(reqId);
           pendingTestStateRequests.delete(reqId);
+          pendingQuickEnableByTestReq.delete(reqId);
         }
         if (testView) state.testingKeys.delete(testView);
         state.saving = [...pendingEngineSaves.values()].some((p) => p.type !== 'comparison');
@@ -3981,6 +4687,19 @@
         } else {
           showToast(message || '已是最新版本');
         }
+        break;
+      }
+
+      case 'settings:helpArticle': {
+        state.helpLoading = false;
+        if (typeof data.file === 'string' && data.file) {
+          state.helpArticleCache[data.file] = {
+            title: data.title || '',
+            markdown: data.markdown || '',
+            ok: Boolean(data.ok),
+          };
+        }
+        if (state.setTab === 'help') renderSettings();
         break;
       }
 

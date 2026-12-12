@@ -10,10 +10,8 @@ internal static partial class Program
     private static void FixedRegionDefaultHotkeyPolicyAndNoConflicts()
     {
         var defaultBinding = HotkeyBinding.FixedRegionDefault;
-        Equal("Ctrl+Shift+G", defaultBinding.DisplayName, "fixed region default hotkey must be Ctrl+Shift+G");
+        Equal("Ctrl+Alt+Shift+F", defaultBinding.DisplayName, "fixed region default hotkey must be Ctrl+Alt+Shift+F");
         True(defaultBinding.IsValid && !defaultBinding.IsUnset, "fixed region default hotkey must be valid");
-        Equal(0u, defaultBinding.Modifiers & HotkeyBinding.ModAlt,
-            "fixed region default hotkey must be Alt-free so games and menus do not lose focus");
 
         True(!InterfaceKeys.IsFixedAction(defaultBinding), "fixed region default must not collide with fixed actions");
         True(!InterfaceKeys.IsReserved(defaultBinding), "fixed region default must not collide with reserved keys");

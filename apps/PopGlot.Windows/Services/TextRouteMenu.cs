@@ -1,7 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
-using PopGlot.Windows.Services.AiConnections;
 using ContextMenu = System.Windows.Controls.ContextMenu;
 using MenuItem = System.Windows.Controls.MenuItem;
 
@@ -123,8 +122,8 @@ internal static class TextRouteMenu
         var profile = config.TryGetActiveProfile();
         if (profile is not null)
         {
-            var keyPresent = profile.ExecutionFacts.IsManagedExecution || CredentialStore.HasApiKey(ProfileManager.ResolveCredentialTargetFor(profile));
-            var key = profile.ExecutionFacts.IsManagedExecution ? null : (keyPresent ? KeyPresent : null);
+            var keyPresent = CredentialStore.HasApiKey(ProfileManager.ResolveCredentialTargetFor(profile));
+            var key = keyPresent ? KeyPresent : null;
             var capability = TranslationCoordinator.ResolveTextRouteCapability(
                 profile.ToProviderSettings(settings), key, settings, profile);
             if (capability.HasConfiguredProvider)
@@ -189,13 +188,7 @@ internal static class TextRouteMenu
 
         return (FreeName(shell.FreeEngineProvider), FreeDetail(shell.FreeEngineProvider), null, true, freeTone);
     }
-    internal static string ShortName(ProviderProfile profile) => profile.ResolvedExecutionKind switch
-    {
-        EngineExecutionKind.CodexAppServer => "Codex",
-        EngineExecutionKind.ChatGptDirect => "ChatGPT",
-        EngineExecutionKind.OmpRpc => OmpProviderShortName(profile.CliConnection?.UpstreamProviderId),
-        _ => CompactProviderName(profile.Name),
-    };
+    internal static string ShortName(ProviderProfile profile) => CompactProviderName(profile.Name);
 
     internal static string CompactProviderName(string? name) => (name ?? string.Empty).Trim() switch
     {
@@ -224,32 +217,9 @@ internal static class TextRouteMenu
         return trimmed;
     }
 
-    /// <summary>
-    /// OMP 连接的统一命名：以「提供方」为显示主体（配置维度是 提供方+模型，
-    /// 一个档案即一个提供方下的一个模型），不再把所有提供方笼统显示为 OMP。
-    /// 已知 id 给出稳定短名；未知 id 原样显示（仍可区分是哪个提供方）；
-    /// 缺失时才回退到 OMP。
-    /// </summary>
-    internal static string OmpProviderShortName(string? providerId) => providerId switch
-    {
-        null or "" => "OMP",
-        "google-antigravity" => "Antigravity",
-        "openai-codex" => "Codex",
-        "github-copilot" => "Copilot",
-        "anthropic" or "claude-code" => "Claude",
-        "openai" => "OpenAI",
-        "google" or "google-gemini-cli" => "Gemini",
-        _ => providerId,
-    };
-
     internal static string FreeName(FreeEngineProvider provider) => EngineWording.NameFor(provider);
 
-    internal static string ModelName(ProviderProfile profile) => profile.ResolvedExecutionKind switch
-    {
-        EngineExecutionKind.CodexAppServer or EngineExecutionKind.OmpRpc => profile.CliConnection?.ModelId ?? string.Empty,
-        EngineExecutionKind.ChatGptDirect => profile.DirectConnection?.ModelId ?? string.Empty,
-        _ => profile.TextModel,
-    };
+    internal static string ModelName(ProviderProfile profile) => profile.TextModel;
 
 
     internal static ContextMenu Create(
@@ -504,14 +474,7 @@ internal static class TextRouteMenu
 
     private static string Detail(ProviderProfile profile, string model)
     {
-        var source = profile.ResolvedExecutionKind switch
-        {
-            EngineExecutionKind.CodexAppServer => "Codex 登录",
-            EngineExecutionKind.OmpRpc => $"OMP · {OmpProviderShortName(profile.CliConnection?.UpstreamProviderId)}",
-            EngineExecutionKind.ChatGptDirect => "ChatGPT 账号直连",
-            EngineExecutionKind.Unknown => "不支持的连接类型",
-            _ => ProviderSettings.ClassifyEndpoint(profile.ApiBaseUrl) == EndpointClass.Loopback ? "本机服务" : "API 服务",
-        };
+        var source = ProviderSettings.ClassifyEndpoint(profile.ApiBaseUrl) == EndpointClass.Loopback ? "本机服务" : "API 服务";
         var title = ShortName(profile);
         return string.IsNullOrWhiteSpace(model)
             ? $"{title}\n{source}"

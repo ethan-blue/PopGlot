@@ -476,6 +476,10 @@ pub(crate) fn strip_known_model_prefix(model: &str) -> &str {
         "qwen/",
         "zhipu/",
         "z-ai/",
+        "x-ai/",
+        "moonshotai/",
+        "bytedance/",
+        "volcengine/",
     ] {
         // Every prefix above is pure ASCII, so a case-insensitive byte prefix
         // match guarantees `prefix.len()` sits on a valid UTF-8 char boundary.

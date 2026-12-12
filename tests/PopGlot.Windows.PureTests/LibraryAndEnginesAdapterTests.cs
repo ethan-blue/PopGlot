@@ -1,6 +1,5 @@
 using System.IO;
 using PopGlot.Windows.Services;
-using PopGlot.Windows.Services.AiConnections;
 
 namespace PopGlot.Windows.PureTests;
 
@@ -38,8 +37,6 @@ internal static class LibraryAndEnginesAdapterTests
         public bool FailCredentialWrite;
         public HistoryStore? History;
         public VocabularyStore? Vocab;
-        /// <summary>Optional override for the managed (Codex/OMP/ChatGPT) connection test; default is a success.</summary>
-        public Func<ProviderProfile, CancellationToken, Task<TranslationResponse>>? ManagedTest;
         /// <summary>Optional override for the upstream HTTP draft test; default is a success.</summary>
         public Func<ProviderSettings, string, Task<TranslationResponse>>? DraftTest;
 
@@ -116,10 +113,6 @@ internal static class LibraryAndEnginesAdapterTests
                             UpstreamConfirmed: true,
                             HasResponseBody: true)));
                 },
-                TestManagedProfileAsync = (profile, ct) =>
-                    ManagedTest?.Invoke(profile, ct) ?? Task.FromResult(new TranslationResponse(
-                        new TranslationResult("你好", "", "", [], []),
-                        null)),
                 AssessGenerationPolicy = (settings, _) =>
                 {
                     var level = ServiceDraftCoordinator.NormalizeReasoningLevel(settings.ReasoningLevel);
@@ -335,57 +328,23 @@ internal static class LibraryAndEnginesAdapterTests
         ProfileManager.ConfigPathOverride = Path.Combine(dir, "product-config.json");
         try
         {
-            var managed = new ProviderProfile
-            {
-                Id = "mgd-retest",
-                Name = "Codex CLI",
-                ExecutionKind = "codex-app-server",
-                CliConnection = new CliConnectionSettings { ModelId = "codex-1" },
-                SupportsText = true,
-                IsEnabled = true,
-                ReasoningLevel = "auto",
-            };
             var http = ProviderProfile.CreateOpenAi();
             http.Id = "http-retest";
             http.Name = "Http";
             http.TextModel = "m";
             http.CredentialTarget = "PopGlot/provider/http-retest";
-            ProfileManager.Save(new CoreProductConfig { Profiles = [managed, http], ActiveProfileId = http.Id });
+            ProfileManager.Save(new CoreProductConfig { Profiles = [http], ActiveProfileId = http.Id });
 
             var h = new Harness();
             h.Keys[http.CredentialTarget] = "synthetic-test-only";
             var adapter = h.CreateAdapter(dir);
             h.Config = ProfileManager.Load();
-            var cmd = new TestEngineProfileCommand(managed.Id, managed.Name, "", "", "", "", null);
             var httpCmd = new TestEngineProfileCommand(http.Id, http.Name, http.ProviderType.ToString(), http.ApiBaseUrl, http.TextEndpoint, http.TextModel, null);
             EngineProfileDto Row(string id)
             {
                 h.Config = ProfileManager.Load();
                 return adapter.GetEnginesState().Profiles.First(x => x.Id == id);
             }
-
-            var ok = await adapter.TestProfileAsync(cmd, "retest-ok");
-            True(ok.Result.Ok, $"the managed success must pass: {ok.Result.Message}");
-            Equal("ok", Row(managed.Id).LastTestOutcome, "success is recorded");
-
-            h.ManagedTest = (_, _) => Task.FromException<TranslationResponse>(
-                new InvalidOperationException("Codex 模型 codex-1 不支持关闭思考（none；支持：low）；请改用自动。"));
-            var failed = await adapter.TestProfileAsync(cmd, "retest-fail");
-            True(!failed.Result.Ok, "the managed failure must fail");
-            Equal("fail", Row(managed.Id).LastTestOutcome, "a failed re-test of the saved configuration must replace the recorded success");
-            True((failed.Result.Detail ?? string.Empty).Contains("不支持关闭思考", StringComparison.Ordinal),
-                $"PopGlot's own managed guidance must stay in the detail: {failed.Result.Detail}");
-            True((failed.Result.Message ?? string.Empty).Contains("连接测试未通过", StringComparison.Ordinal),
-                "the toast keeps the fixed sentence");
-
-            h.ManagedTest = (_, _) => Task.FromResult(new TranslationResponse(new TranslationResult("你好", "", "", [], []), null));
-            True((await adapter.TestProfileAsync(cmd, "retest-ok-2")).Result.Ok, "second success must pass");
-            h.ManagedTest = (_, _) => Task.FromException<TranslationResponse>(new OperationCanceledException("user cancelled"));
-            var cancelled = await adapter.TestProfileAsync(cmd, "retest-cancel");
-            True(!cancelled.Result.Ok && cancelled.Result.Outcome == "cancel", "a cancel is reported as cancelled");
-            True((cancelled.Result.Detail ?? string.Empty).Contains("已取消", StringComparison.Ordinal),
-                $"a cancel reads as cancelled, not as a generic failure: {cancelled.Result.Detail}");
-            Equal("ok", Row(managed.Id).LastTestOutcome, "a cancel says nothing about the engine and must not replace the recorded success");
 
             var httpOk = await adapter.TestProfileAsync(httpCmd, "http-ok");
             True(httpOk.Result.Ok, $"the HTTP success must pass: {httpOk.Result.Message} / {httpOk.Result.Detail}");
@@ -626,37 +585,6 @@ internal static class LibraryAndEnginesAdapterTests
             AllowLanEndpoints: true));
         True(testRes.Ok, $"TestProfileAsync must succeed: {testRes.Message}");
         True(h.LastTestedDraft?.AllowLanEndpoints == true, "TestProfileAsync must pass unsaved draft AllowLanEndpoints");
-
-        // UpdateManagedProfileModelAsync for Direct & CLI connections + error paths
-        h.Config.Profiles.Add(new ProviderProfile
-        {
-            Id = "mgd-direct",
-            Name = "ChatGPT",
-            ExecutionKind = "chatgpt-direct",
-            DirectConnection = new DirectConnectionSettings { ModelId = "gpt-5-mini" },
-            SupportsText = true,
-            IsEnabled = true,
-        });
-        h.Config.Profiles.Add(new ProviderProfile
-        {
-            Id = "mgd-cli",
-            Name = "Codex CLI",
-            ExecutionKind = "codex-app-server",
-            CliConnection = new CliConnectionSettings { ModelId = "codex-1" },
-            SupportsText = true,
-            IsEnabled = true,
-        });
-
-        var emptyErr = await adapter.UpdateManagedProfileModelAsync("mgd-direct", "   ");
-        True(!emptyErr.Ok, "empty managed model must fail");
-
-        var directUpd = await adapter.UpdateManagedProfileModelAsync("mgd-direct", "gpt-5");
-        True(directUpd.Ok, "DirectConnection model update must succeed");
-        Equal("gpt-5", h.Config.Profiles.Single(x => x.Id == "mgd-direct").DirectConnection!.ModelId);
-
-        var cliUpd = await adapter.UpdateManagedProfileModelAsync("mgd-cli", "codex-2");
-        True(cliUpd.Ok, "CliConnection model update must succeed");
-        Equal("codex-2", h.Config.Profiles.Single(x => x.Id == "mgd-cli").CliConnection!.ModelId);
     }
 
     public static void ImportGlossaryCsvTextHandlesDuplicatesMalformedAndFormulas(string root)
@@ -780,20 +708,6 @@ internal static class LibraryAndEnginesAdapterTests
         };
         Equal("openrouter", CompactWebUiHost.ResolveBrandKeyForProfile(openRouterDeepSeek), "aggregator host takes priority over model name");
 
-        var ompQwen = new ProviderProfile
-        {
-            Id = "p-omp",
-            Name = "OMP Qwen",
-            ProviderType = ProviderType.OpenAiCompatible,
-            ApiBaseUrl = string.Empty,
-            TextEndpoint = "/chat/completions",
-            TextModel = "qwen-max",
-            SupportsText = true,
-            ExecutionKind = PopGlot.Windows.Services.AiConnections.EngineExecutionKindNames.OmpRpc,
-            CliConnection = new PopGlot.Windows.Services.AiConnections.CliConnectionSettings { UpstreamProviderId = "qwen" },
-        };
-        Equal("qwen", CompactWebUiHost.ResolveBrandKeyForProfile(ompQwen), "OMP upstream qwen resolves to qwen");
-
         var historyPairs = new (string Name, string Expected)[]
         {
             ("通义千问", "qwen"),
@@ -810,8 +724,6 @@ internal static class LibraryAndEnginesAdapterTests
             ("自动优选", "auto"),
             ("LM Studio", "lm-studio"),
             ("LiteLLM Proxy", "litellm"),
-            ("Codex CLI", "codex"),
-            ("OMP", "omp"),
             ("有道词典", "youdao"),
         };
         foreach (var (name, expected) in historyPairs)
@@ -1000,123 +912,5 @@ internal static class LibraryAndEnginesAdapterTests
         True(!h.Keys.ContainsKey(saved.CredentialTarget), "ClearKey removes key from vault");
         Equal(string.Empty, h.Config.Profiles.Single(p => p.Id == saved.Id).CredentialOrigin, "ClearKey clears CredentialOrigin");
         True(!clearedSave.Profiles.Single(p => p.Id == saved.Id).HasKey, "HasKey must be false after ClearKey");
-    }
-
-    public static async Task ManagedCapabilityMetadataUnifiesDiscoveryDisplaySaveAndModelSwitchAsync(string root)
-    {
-        ManagedModelCapabilityCatalog.ClearForTests();
-        try
-        {
-            var dir = Path.Combine(root, $"le-mgdcap-{Guid.NewGuid():N}");
-            Directory.CreateDirectory(dir);
-            var h = new Harness();
-            var adapter = h.CreateAdapter(dir);
-
-            var codexExeA = Path.Combine(dir, "codex-a.exe");
-            var codexExeB = Path.Combine(dir, "codex-b.exe");
-            ManagedModelCapabilityCatalog.ReplaceScope(EngineExecutionKind.CodexAppServer, codexExeA,
-            [
-                new ManagedModelCapability { ModelId = "custom-codex-none", SupportedLevels = ["none", "low"] },
-                new ManagedModelCapability { ModelId = "gpt-5.1", SupportedLevels = ["low"] },
-            ]);
-            ManagedModelCapabilityCatalog.ReplaceScope(EngineExecutionKind.CodexAppServer, codexExeB,
-            [
-                new ManagedModelCapability { ModelId = "gpt-5.1", SupportedLevels = ["none", "low", "medium", "high"] },
-            ]);
-
-            var ompExe = Path.Combine(dir, "omp.exe");
-            ManagedModelCapabilityCatalog.ReplaceScope(EngineExecutionKind.OmpRpc, ompExe,
-            [
-                new ManagedModelCapability { ModelId = "omp-fixed", Provider = "openrouter", SupportsThinking = false },
-                new ManagedModelCapability { ModelId = "omp-think", Provider = "openrouter", SupportsThinking = true },
-            ]);
-
-            h.Config.Profiles.Add(new ProviderProfile
-            {
-                Id = "codex-prof",
-                Name = "Codex",
-                ExecutionKind = EngineExecutionKindNames.CodexAppServer,
-                TextModel = "custom-codex-none",
-                ReasoningLevel = "off",
-                SupportsText = true,
-                IsEnabled = true,
-                CliConnection = new CliConnectionSettings
-                {
-                    ExecutablePath = codexExeA,
-                    ModelId = "custom-codex-none",
-                    Enabled = true,
-                    ModelCapability = new ManagedModelCapability
-                    {
-                        ModelId = "custom-codex-none",
-                        SupportedLevels = ["none", "low"],
-                    },
-                },
-            });
-
-            h.Config.Profiles.Add(new ProviderProfile
-            {
-                Id = "omp-prof",
-                Name = "OMP",
-                ExecutionKind = EngineExecutionKindNames.OmpRpc,
-                TextModel = "omp-fixed",
-                ReasoningLevel = "auto",
-                SupportsText = true,
-                IsEnabled = true,
-                CliConnection = new CliConnectionSettings
-                {
-                    ExecutablePath = ompExe,
-                    ModelId = "omp-fixed",
-                    UpstreamProviderId = "openrouter",
-                    Enabled = true,
-                },
-            });
-
-            // 1. Custom Codex model reporting "none" allows off + shows supportedLevels=["auto","off","low"]
-            var customOffAssess = adapter.AssessDraft(new AssessEngineDraftCommand("profile:codex-prof", "codex-prof", "OpenAiResponses", "custom-codex-none", "off", 0, 0, "FollowModel", ""));
-            True(customOffAssess.Capability.IsValid, "custom Codex model reporting none allows off");
-            True(customOffAssess.Capability.SupportedLevels.SequenceEqual(["auto", "off", "low"]), "custom Codex supportedLevels mismatch");
-            Equal("turn.effort=none", customOffAssess.Capability.WireControlPreview, "custom Codex off wire preview");
-
-            // 2. Codex model named gpt-5.1 on exeA reporting ONLY "low" must NOT let name inference enable off/medium/high
-            var gpt51LowAssess = adapter.AssessDraft(new AssessEngineDraftCommand("profile:codex-prof", "codex-prof", "OpenAiResponses", "gpt-5.1", "off", 0, 0, "FollowModel", ""));
-            True(!gpt51LowAssess.Capability.IsValid, "gpt-5.1 reporting only [low] must reject off (no name inference override)");
-            True(gpt51LowAssess.Capability.SupportedLevels.SequenceEqual(["auto", "low"]), "gpt-5.1 on exeA must expose only [auto, low]");
-
-            // Different executable scope keeps independent capabilities
-            var exeBProbe = new ProviderProfile
-            {
-                Id = "codex-b",
-                ExecutionKind = EngineExecutionKindNames.CodexAppServer,
-                TextModel = "gpt-5.1",
-                ReasoningLevel = "off",
-                CliConnection = new CliConnectionSettings { ExecutablePath = codexExeB, ModelId = "gpt-5.1", Enabled = true },
-            };
-            True(GenerationCapabilityCoordinator.AssessManaged(exeBProbe).IsValid, "exeB gpt-5.1 supports none per exeB scope");
-
-            // 3. Switching to an unknown Codex model clears stale saved capability & rejects non-auto
-            var unknownSwitchReject = await adapter.UpdateManagedProfileModelAsync("codex-prof", "brand-new-unknown", reasoningLevel: "off");
-            True(!unknownSwitchReject.Ok, "switching to unknown model with off must be rejected");
-            Equal("custom-codex-none", h.Config.Profiles.Single(x => x.Id == "codex-prof").TextModel, "rejected switch preserves old model");
-
-            var unknownSwitchAuto = await adapter.UpdateManagedProfileModelAsync("codex-prof", "brand-new-unknown", reasoningLevel: "auto");
-            True(unknownSwitchAuto.Ok, $"switching to unknown model with auto must succeed: {unknownSwitchAuto.Message}");
-            True(h.Config.Profiles.Single(x => x.Id == "codex-prof").CliConnection!.ModelCapability is null, "switching to unknown model clears stale ModelCapability");
-
-            // 4. OMP reasoning=false reports only ["auto"] and rejects BOTH off and low
-            var ompOff = adapter.AssessDraft(new AssessEngineDraftCommand("profile:omp-prof", "omp-prof", "OpenAiCompatible", "omp-fixed", "off", 0, 0, "FollowModel", ""));
-            True(!ompOff.Capability.IsValid, "OMP reasoning=false must reject off as well as low");
-            True(ompOff.Capability.SupportedLevels.SequenceEqual(["auto"]), "OMP reasoning=false exposes only auto");
-
-            var ompLowSave = await adapter.UpdateManagedProfileModelAsync("omp-prof", "omp-fixed", reasoningLevel: "low");
-            True(!ompLowSave.Ok, "OMP reasoning=false must reject saving low");
-
-            var ompUnknown = adapter.AssessDraft(new AssessEngineDraftCommand("profile:omp-prof", "omp-prof", "OpenAiCompatible", "omp-unlisted", "low", 0, 0, "FollowModel", ""));
-            True(!ompUnknown.Capability.IsValid, "unknown OMP model must reject non-auto");
-            True(ompUnknown.Capability.SupportedLevels.SequenceEqual(["auto"]), "unknown OMP model exposes only auto");
-        }
-        finally
-        {
-            ManagedModelCapabilityCatalog.ClearForTests();
-        }
     }
 }

@@ -78,15 +78,6 @@ internal static class ConnectionDiagnosticsTests
         True(ConnectionTestDiagnostics.ShouldRecordEvidence("fail") && ConnectionTestDiagnostics.ShouldRecordEvidence("auth"),
             "real failures are recorded");
 
-        // Managed backends author their own guidance; it stays in the detail while the toast keeps the fixed sentence.
-        var guidance = new InvalidOperationException("Codex 模型 codex-1 不支持关闭思考（none；支持：low）；请改用自动。");
-        Equal(guidance.Message, ConnectionTestDiagnostics.DescribeBackendDetail(guidance, "fail"), "managed guidance is kept");
-        Equal(ConnectionTestRunner.DescribeFailureOutcome("fail"), ConnectionTestDiagnostics.DescribeBackendSummary(guidance, "fail"),
-            "the managed toast keeps the fixed sentence");
-        var lan = new InvalidOperationException("该服务位于局域网的另一台设备；需在设置中单独允许局域网模型后才会发送内容。");
-        Equal(lan.Message, ConnectionTestDiagnostics.DescribeBackendSummary(lan, ConnectionTestDiagnostics.PermissionOutcome),
-            "a policy refusal keeps the core's wording in the toast too");
-
         // Detail keeps the core's own switch-naming wording only for policy
         // refusals; every other outcome uses the fixed sentence.
         var offline = new TranslationErrorException(

@@ -924,3 +924,45 @@ kbd {
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 3px; }
 ::-webkit-scrollbar-thumb:hover { background: var(--fg-dim); }
+
+.fp-err-compact,
+.qs-error-compact {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+}
+.fp-err-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.fp-err-badge {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--danger);
+}
+.fp-err-details {
+  font-size: 11px;
+  color: var(--fg-muted);
+}
+.fp-err-details > summary {
+  cursor: pointer;
+  user-select: none;
+  color: var(--fg-dim);
+  list-style: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.fp-err-details > summary::-webkit-details-marker { display: none; }
+.fp-err-details > summary::after { content: '▾'; font-size: 10px; }
+.fp-err-details[open] > summary::after { content: '▴'; }
+.fp-err-detail-body {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+  line-height: 1.45;
+  word-break: break-word;
+}

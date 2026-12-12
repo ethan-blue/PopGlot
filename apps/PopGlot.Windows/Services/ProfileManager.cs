@@ -35,17 +35,12 @@ internal sealed class ProviderProfile
         LastTestedAtUtc = source.LastTestedAtUtc;
         LastTestFingerprint = source.LastTestFingerprint;
         CredentialRevision = source.CredentialRevision;
-        // P05: the execution dimension is part of the profile identity.
-        // Serialized as a stable string so unknown values from newer builds
-        // round-trip (as unsupported) instead of failing the whole config.
-        ExecutionKind = source.ExecutionKind;
-        CliConnection = source.CliConnection?.Clone();
-        DirectConnection = source.DirectConnection?.Clone();
         ReasoningLevel = source.ReasoningLevel;
         ContextTokens = source.ContextTokens;
         OutputTokens = source.OutputTokens;
         CapabilityMode = source.CapabilityMode;
         CompatibleModelId = source.CompatibleModelId;
+        ExecutionKind = source.ExecutionKind;
         IsEnabled = source.IsEnabled;
     }
 
@@ -112,56 +107,20 @@ internal sealed class ProviderProfile
     public int CredentialRevision { get; set; }
 
     /// <summary>
-    /// P05: the execution dimension, serialized as a stable string
-    /// ("native-api" | "codex-app-server" | "omp-rpc"). Anything else loads
-    /// as unsupported — an unknown backend never silently executes as
-    /// NativeApi. Absent on legacy configs = native-api, and legacy fields
-    /// are never reset by the migration.
+    /// Legacy execution kind field kept strictly to filter out retired CLI/OMP/ChatGPT
+    /// profiles when loading older profiles.json files.
     /// </summary>
-    public string ExecutionKind { get; set; } =
-        AiConnections.EngineExecutionKindNames.NativeApi;
-
-    /// <summary>
-    /// P05: connection details when <see cref="ExecutionKind"/> routes this
-    /// profile through a local AI tool subprocess. Null for API profiles.
-    /// </summary>
-    public AiConnections.CliConnectionSettings? CliConnection { get; set; }
-    public AiConnections.DirectConnectionSettings? DirectConnection { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ExecutionKind { get; set; }
 
     /// <summary>Whether this engine is enabled in the quick switcher and routing.</summary>
     public bool IsEnabled { get; set; } = true;
 
-    /// <summary>Typed view of <see cref="ExecutionKind"/>; unknown stays unknown.</summary>
-    public AiConnections.EngineExecutionKind ResolvedExecutionKind =>
-        AiConnections.EngineExecutionKindNames.Parse(ExecutionKind);
+    internal bool IsRetiredLegacyManagedProfile =>
+        !string.IsNullOrWhiteSpace(ExecutionKind) &&
+        !string.Equals(ExecutionKind.Trim(), "native-api", StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>
-    /// P05: the typed execution facts every routing surface consumes. The
-    /// CLI profiles require an enabled adapter and complete connection. OMP
-    /// protocol compatibility is checked at runtime; vision is never
-    /// claimed for CLI execution (screenshots never enter a CLI channel).
-    /// </summary>
-    public AiConnections.EngineExecutionFacts ExecutionFacts => new(
-        ResolvedExecutionKind,
-        CliConnection,
-        TextCapable:
-            ResolvedExecutionKind == AiConnections.EngineExecutionKind.NativeApi
-                ? SupportsText && !string.IsNullOrWhiteSpace(TextModel)
-                : ResolvedExecutionKind == AiConnections.EngineExecutionKind.ChatGptDirect
-                    ? DirectConnection is { Enabled: true } direct && !string.IsNullOrWhiteSpace(direct.ModelId)
-                        && AiConnections.ChatGptAccountStore.HasCredentials(direct.AccountId)
-                : ResolvedExecutionKind is AiConnections.EngineExecutionKind.CodexAppServer or AiConnections.EngineExecutionKind.OmpRpc
-                    && CliConnection is { Enabled: true }
-                    && AiConnections.EngineExecutionFacts.AdapterEnabledFor(ResolvedExecutionKind)
-                    && (ResolvedExecutionKind == AiConnections.EngineExecutionKind.OmpRpc
-                        || CliConnection.ExpectedVersion == AiConnections.CliLauncher.ReferenceToolVersion(ResolvedExecutionKind))
-                    && !string.IsNullOrWhiteSpace(CliConnection.ExecutablePath)
-                    && !string.IsNullOrWhiteSpace(CliConnection.ModelId)
-                    && (ResolvedExecutionKind != AiConnections.EngineExecutionKind.OmpRpc || !string.IsNullOrWhiteSpace(CliConnection.UpstreamProviderId)),
-        VisionCapable:
-            ResolvedExecutionKind == AiConnections.EngineExecutionKind.NativeApi
-                && SupportsVision && !string.IsNullOrWhiteSpace(VisionModel),
-        NetworkRoute: ResolvedExecutionKind != AiConnections.EngineExecutionKind.Unknown);
+    internal bool IsVisionCapable => SupportsVision && !string.IsNullOrWhiteSpace(VisionModel);
 
     public static ProviderProfile CreateOpenAi() => new()
     {
@@ -244,15 +203,7 @@ internal sealed class ProviderProfile
     };
 
     public ProviderSettings ToProviderSettings(ProviderSettings baseSettings) =>
-        ExecutionFacts.IsManagedExecution ? baseSettings with
-        {
-            // The native core must never execute a CLI route as an HTTP profile.
-            TextModel = string.Empty, SupportsText = true, VisionModel = string.Empty, SupportsVision = false,
-            ApiBaseUrl = "https://api.openai.com/v1", TextEndpoint = "/chat/completions", VisionEndpoint = "/chat/completions",
-            ExtraHeaders = new Dictionary<string, string>(), VisionProvider = null,
-            AllowInsecureTls = false,
-            AllowLanEndpoints = false,
-        } : baseSettings with
+        baseSettings with
         {
             ProviderType = ProviderType,
             ApiBaseUrl = ApiBaseUrl,
@@ -367,10 +318,9 @@ internal sealed class CoreProductConfig
     {
         if (string.IsNullOrEmpty(VisionProfileId))
         {
-            return TryGetConfiguredDefaultProfile() is { ExecutionFacts.VisionCapable: true } follows ? follows : null;
+            return TryGetConfiguredDefaultProfile() is { IsVisionCapable: true } follows ? follows : null;
         }
-        return Profiles.FirstOrDefault(p => p.Id == VisionProfileId && p.IsEnabled) is { } explicitVision &&
-            explicitVision.ExecutionFacts.VisionCapable
+        return Profiles.FirstOrDefault(p => p.Id == VisionProfileId && p.IsEnabled) is { IsVisionCapable: true } explicitVision
             ? explicitVision
             : null;
     }
@@ -597,7 +547,18 @@ internal static class ProfileManager
                                 }
                             }
                         }
-                        if (originalVersion < 7 || migratedLegacyKey || markedCleanNoLegacyKey)
+                        var removedRetired = config.Profiles.RemoveAll(p => p.IsRetiredLegacyManagedProfile) > 0;
+                        foreach (var p in config.Profiles) p.ExecutionKind = null;
+                        if (removedRetired && !string.IsNullOrEmpty(config.ActiveProfileId) &&
+                            !config.Profiles.Any(p => p.Id == config.ActiveProfileId))
+                        {
+                            config.ActiveProfileId = config.Profiles.FirstOrDefault(p => p.IsEnabled)?.Id ?? string.Empty;
+                            if (string.IsNullOrEmpty(config.ActiveProfileId))
+                            {
+                                config.PreferFreeEngine = true;
+                            }
+                        }
+                        if (originalVersion < 7 || migratedLegacyKey || markedCleanNoLegacyKey || removedRetired)
                         {
                             try
                             {
@@ -939,7 +900,6 @@ internal static class ProfileManager
 
             var originMatches = config.Profiles
                 .Where(p =>
-                    !p.ExecutionFacts.IsManagedExecution &&
                     CredentialOriginBinding.TryNormalizeOrigin(p.ApiBaseUrl, out var pOrigin) &&
                     string.Equals(pOrigin, normalizedOrigin, StringComparison.Ordinal))
                 .ToList();
@@ -1016,50 +976,6 @@ internal static class ProfileManager
             SaveLocked(config);
             return config;
         }
-    }
-
-    public static void SaveCliProfile(ProviderProfile profile, string? editingId, bool use)
-    {
-        lock (Gate)
-        {
-            var config = Load();
-            var index = config.Profiles.FindIndex(p => p.Id == (editingId ?? profile.Id));
-            if (editingId is not null && index < 0) throw new InvalidOperationException("该连接已被删除，请重新连接后保存。");
-            if (!profile.ExecutionFacts.TextCapable) throw new InvalidOperationException("连接未配置完整。");
-            if (editingId is not null && profile.Id != editingId) throw new InvalidOperationException("引擎标识已改变，请重新打开编辑。");
-            var existing = index >= 0 ? config.Profiles[index] : null;
-            if (profile.LastTestFingerprint is null && existing?.LastTestFingerprint == ProfileVerification.EvidenceFingerprint(profile, false))
-            {
-                profile.LastTestOutcome = existing.LastTestOutcome;
-                profile.LastTestedAtUtc = existing.LastTestedAtUtc;
-                profile.LastTestFingerprint = existing.LastTestFingerprint;
-            }
-            if (index >= 0) config.Profiles[index] = profile.Clone();
-            else config.Profiles.Add(profile.Clone());
-            if (use) { config.ActiveProfileId = profile.Id; config.PreferFreeEngine = false; }
-            SaveLocked(config);
-            if (use || config.ActiveProfileId == profile.Id)
-            {
-                try { ApplyActiveToCore(config); }
-                catch (Exception exception) { throw new ProfileActivationException(profile.Id, exception); }
-            }
-        }
-    }
-
-    public static void DisableCliProfile(string id)
-    {
-        lock (Gate)
-        {
-            var config = Load();
-            var profile = config.Profiles.FirstOrDefault(p => p.Id == id);
-            if (profile?.CliConnection is { } connection) connection.Enabled = false;
-            else if (profile?.DirectConnection is { } direct) direct.Enabled = false;
-            else return;
-            profile.LastTestOutcome = null; profile.LastTestedAtUtc = null; profile.LastTestFingerprint = null;
-            SaveLocked(config);
-            AiConnections.CliTranslationExecutor.CancelProfile(id);
-        }
-        PruneComparisonSettingsInStore();
     }
 
     public static CoreProductConfig SetProfileEnabled(string id, bool enabled)
@@ -1343,17 +1259,6 @@ internal static class ProfileManager
 
     private static bool IsProfileExecutable(ProviderProfile profile, out string notReady)
     {
-        if (profile.ResolvedExecutionKind == AiConnections.EngineExecutionKind.ChatGptDirect)
-        { var ready = profile.ExecutionFacts.TextCapable; notReady = ready ? "" : "请登录 ChatGPT 并选择模型"; return ready; }
-        if (profile.ResolvedExecutionKind != AiConnections.EngineExecutionKind.NativeApi)
-        {
-            var facts = profile.ExecutionFacts;
-            var ready = facts.TextCapable && facts.CliConnection is { } connection &&
-                !string.IsNullOrWhiteSpace(connection.ExecutablePath) && File.Exists(connection.ExecutablePath) &&
-                (facts.ExecutionKind != AiConnections.EngineExecutionKind.OmpRpc || !string.IsNullOrWhiteSpace(connection.UpstreamProviderId));
-            notReady = ready ? string.Empty : "本机工具连接未配置完整或入口已失效";
-            return ready;
-        }
         if (string.IsNullOrWhiteSpace(profile.TextModel))
         {
             notReady = "缺少文字模型";
@@ -1744,8 +1649,7 @@ internal static class ProfileManager
                 config ??= Load();
                 var profile = config.Profiles.FirstOrDefault(p =>
                     string.Equals(p.Id, normalized.Id, StringComparison.Ordinal));
-                return profile is { IsEnabled: true, SupportsText: true } &&
-                    (!profile.ExecutionFacts.IsManagedExecution || profile.ExecutionFacts.TextCapable);
+                return profile is { IsEnabled: true, SupportsText: true };
 
             case ComparisonEngineKind.FreeProvider:
                 if (!Enum.TryParse<FreeEngineProvider>(normalized.Id, ignoreCase: true, out var provider) ||
@@ -1846,7 +1750,7 @@ internal static class ProfileManager
     /// <summary>Resolves the credential target for a specific profile.</summary>
     public static string ResolveCredentialTargetFor(ProviderProfile profile)
     {
-        if (profile.ExecutionFacts.IsManagedExecution || profile.CredentialCleared) return string.Empty;
+        if (profile.CredentialCleared) return string.Empty;
         if (!CredentialOriginBinding.CanReuseStoredCredential(profile, profile.ApiBaseUrl))
         {
             return string.Empty;
@@ -1859,24 +1763,17 @@ internal static class ProfileManager
     /// <summary>
     /// Sanitizes an imported <see cref="CoreProductConfig"/> against this installation's
     /// local state so cross-machine restores preserve portable service settings while
-    /// never trusting foreign credential targets/origins, CLI executable paths/enablement,
-    /// or ChatGPT Direct account bindings without local verification.
+    /// never trusting foreign credential targets/origins without local verification.
     /// </summary>
     internal static CoreProductConfig SanitizeImportedConfig(
         CoreProductConfig imported,
         CoreProductConfig? localCurrent,
-        Func<string, bool>? hasApiKey = null,
-        Func<string, bool>? hasDirectCredentials = null,
-        Func<string, bool>? fileExists = null,
-        Func<string, bool>? hasLocalDirectAccount = null)
+        Func<string, bool>? hasApiKey = null)
     {
         ArgumentNullException.ThrowIfNull(imported);
         var sanitized = imported.Clone();
+        sanitized.Profiles.RemoveAll(p => p.IsRetiredLegacyManagedProfile);
         var keyCheck = hasApiKey ?? CredentialStore.HasApiKey;
-        var directCredCheck = hasDirectCredentials ?? AiConnections.ChatGptAccountStore.HasCredentials;
-        var pathCheck = fileExists ?? File.Exists;
-        var directAccountCheck = hasLocalDirectAccount ??
-            (accountId => AiConnections.ChatGptAccountStore.List().Any(a => string.Equals(a.Id, accountId, StringComparison.Ordinal)));
 
         var localProfiles = localCurrent?.Profiles ?? [];
         var usedTargets = new HashSet<string>(
@@ -1885,113 +1782,65 @@ internal static class ProfileManager
 
         foreach (var profile in sanitized.Profiles)
         {
+            profile.ExecutionKind = null;
             profile.LastTestOutcome = null;
             profile.LastTestedAtUtc = null;
             profile.LastTestFingerprint = null;
 
-            var localById = localProfiles.FirstOrDefault(p =>
-                string.Equals(p.Id, profile.Id, StringComparison.Ordinal));
-            var execKind = profile.ResolvedExecutionKind;
+            var localMatch = localProfiles.FirstOrDefault(p =>
+                !p.CredentialCleared &&
+                ((!string.IsNullOrWhiteSpace(profile.CredentialTarget) &&
+                  string.Equals(p.CredentialTarget, profile.CredentialTarget, StringComparison.Ordinal)) ||
+                 (string.IsNullOrWhiteSpace(profile.CredentialTarget) &&
+                  string.Equals(p.Id, profile.Id, StringComparison.Ordinal))) &&
+                CredentialOriginBinding.CanReuseStoredCredential(p, profile.ApiBaseUrl));
 
-            if (execKind is AiConnections.EngineExecutionKind.CodexAppServer or AiConnections.EngineExecutionKind.OmpRpc)
+            bool hasLocalVerifiedKey = false;
+            if (localMatch is not null && !string.IsNullOrWhiteSpace(localMatch.CredentialTarget))
             {
-                if (profile.CliConnection is { } cli)
-                {
-                    var localCliMatch = localById is not null &&
-                        localById.ResolvedExecutionKind == execKind &&
-                        localById.CliConnection is { Enabled: true } lc &&
-                        !string.IsNullOrWhiteSpace(lc.ExecutablePath) &&
-                        pathCheck(lc.ExecutablePath)
-                        ? localById.CliConnection
-                        : null;
-
-                    if (localCliMatch is not null)
-                    {
-                        cli.ExecutablePath = localCliMatch.ExecutablePath;
-                        cli.ExpectedVersion = localCliMatch.ExpectedVersion;
-                        cli.Enabled = localCliMatch.Enabled;
-                    }
-                    else
-                    {
-                        cli.ExecutablePath = string.Empty;
-                        cli.ExpectedVersion = string.Empty;
-                        cli.Enabled = false;
-                        cli.ModelCapability = null;
-                        profile.IsEnabled = false;
-                    }
-                }
-                profile.CredentialOrigin = string.Empty;
-                profile.CredentialCleared = false;
-                continue;
+                try { hasLocalVerifiedKey = keyCheck(localMatch.CredentialTarget); }
+                catch { hasLocalVerifiedKey = false; }
             }
 
-            if (execKind == AiConnections.EngineExecutionKind.ChatGptDirect)
+            if (localMatch is not null && hasLocalVerifiedKey)
             {
-                if (profile.DirectConnection is { } direct)
-                {
-                    var accountValid = !string.IsNullOrWhiteSpace(direct.AccountId) &&
-                        directCredCheck(direct.AccountId) &&
-                        (localById?.DirectConnection?.AccountId == direct.AccountId || directAccountCheck(direct.AccountId));
-                    if (!accountValid)
-                    {
-                        direct.AccountId = string.Empty;
-                        direct.Enabled = false;
-                        profile.IsEnabled = false;
-                    }
-                }
-                profile.CredentialOrigin = string.Empty;
+                profile.CredentialTarget = localMatch.CredentialTarget;
+                profile.CredentialOrigin = CredentialOriginBinding.NormalizeOrEmpty(profile.ApiBaseUrl);
                 profile.CredentialCleared = false;
-                continue;
             }
-
-            if (execKind == AiConnections.EngineExecutionKind.NativeApi)
+            else
             {
-                var localMatch = localProfiles.FirstOrDefault(p =>
-                    !p.ExecutionFacts.IsManagedExecution &&
-                    !p.CredentialCleared &&
-                    ((!string.IsNullOrWhiteSpace(profile.CredentialTarget) &&
-                      string.Equals(p.CredentialTarget, profile.CredentialTarget, StringComparison.Ordinal)) ||
-                     (string.IsNullOrWhiteSpace(profile.CredentialTarget) &&
-                      string.Equals(p.Id, profile.Id, StringComparison.Ordinal))) &&
-                    CredentialOriginBinding.CanReuseStoredCredential(p, profile.ApiBaseUrl));
+                profile.CredentialOrigin = string.Empty;
+                profile.CredentialCleared = true;
+                profile.CredentialRevision++;
 
-                bool hasLocalVerifiedKey = false;
-                if (localMatch is not null && !string.IsNullOrWhiteSpace(localMatch.CredentialTarget))
+                var candidateTarget = profile.CredentialTarget;
+                var targetOccupiedByOther = !string.IsNullOrWhiteSpace(candidateTarget) && usedTargets.Contains(candidateTarget);
+                var targetHasUnverifiedKey = false;
+                if (!string.IsNullOrWhiteSpace(candidateTarget))
                 {
-                    try { hasLocalVerifiedKey = keyCheck(localMatch.CredentialTarget); }
-                    catch { hasLocalVerifiedKey = false; }
+                    try { targetHasUnverifiedKey = keyCheck(candidateTarget); }
+                    catch { targetHasUnverifiedKey = true; }
                 }
 
-                if (localMatch is not null && hasLocalVerifiedKey)
+                if (string.IsNullOrWhiteSpace(candidateTarget) || targetOccupiedByOther || targetHasUnverifiedKey)
                 {
-                    profile.CredentialTarget = localMatch.CredentialTarget;
-                    profile.CredentialOrigin = CredentialOriginBinding.NormalizeOrEmpty(profile.ApiBaseUrl);
-                    profile.CredentialCleared = false;
+                    profile.CredentialTarget = $"PopGlot/provider/{profile.Id}-{Guid.NewGuid().ToString("N")[..8]}";
                 }
-                else
-                {
-                    profile.CredentialOrigin = string.Empty;
-                    profile.CredentialCleared = true;
-                    profile.CredentialRevision++;
+            }
+            if (!string.IsNullOrWhiteSpace(profile.CredentialTarget))
+            {
+                usedTargets.Add(profile.CredentialTarget);
+            }
+        }
 
-                    var candidateTarget = profile.CredentialTarget;
-                    var targetOccupiedByOther = !string.IsNullOrWhiteSpace(candidateTarget) && usedTargets.Contains(candidateTarget);
-                    var targetHasUnverifiedKey = false;
-                    if (!string.IsNullOrWhiteSpace(candidateTarget))
-                    {
-                        try { targetHasUnverifiedKey = keyCheck(candidateTarget); }
-                        catch { targetHasUnverifiedKey = true; }
-                    }
-
-                    if (string.IsNullOrWhiteSpace(candidateTarget) || targetOccupiedByOther || targetHasUnverifiedKey)
-                    {
-                        profile.CredentialTarget = $"PopGlot/provider/{profile.Id}-{Guid.NewGuid().ToString("N")[..8]}";
-                    }
-                }
-                if (!string.IsNullOrWhiteSpace(profile.CredentialTarget))
-                {
-                    usedTargets.Add(profile.CredentialTarget);
-                }
+        if (!string.IsNullOrEmpty(sanitized.ActiveProfileId) &&
+            !sanitized.Profiles.Any(p => string.Equals(p.Id, sanitized.ActiveProfileId, StringComparison.Ordinal)))
+        {
+            sanitized.ActiveProfileId = sanitized.Profiles.FirstOrDefault(p => p.IsEnabled)?.Id ?? string.Empty;
+            if (string.IsNullOrEmpty(sanitized.ActiveProfileId))
+            {
+                sanitized.PreferFreeEngine = true;
             }
         }
 

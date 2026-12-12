@@ -3,7 +3,6 @@ using System.Net;
 using System.Net.Http;
 using PopGlot.Windows;
 using PopGlot.Windows.Services;
-using PopGlot.Windows.Services.AiConnections;
 
 namespace PopGlot.Windows.PureTests;
 
@@ -51,36 +50,6 @@ internal static partial class Program
             try { FreeTranslateService.ResolveMyMemorySource("auto", text); } catch (FreeTranslateException) { refused = true; }
             True(refused, "ambiguous or unclassified auto source still requires an explicit choice");
         }
-    }
-
-    private static void OmpBunDiscovery(string root)
-    {
-        var install = Path.Combine(root, "bun installation with spaces");
-        var bin = Path.Combine(install, "bin");
-        var package = Path.Combine(install, "install", "global", "node_modules", "@oh-my-pi", "pi-coding-agent");
-        Directory.CreateDirectory(bin);
-        Directory.CreateDirectory(Path.Combine(package, "src"));
-        File.WriteAllText(Path.Combine(bin, "omp.cmd"), "DO NOT EXECUTE THIS SHIM");
-        File.WriteAllText(Path.Combine(bin, "bun.exe"), "NOT AN EXECUTABLE; discovery must not launch it");
-        var manifest = Path.Combine(package, "package.json");
-        File.WriteAllText(manifest, """{"name":"@oh-my-pi/pi-coding-agent","bin":{"omp":"src/cli.ts"}}""");
-        var script = Path.Combine(package, "src", "cli.ts");
-        File.WriteAllText(script, "// offline discovery fixture");
-        var original = Environment.GetEnvironmentVariable("BUN_INSTALL");
-        try
-        {
-            Environment.SetEnvironmentVariable("BUN_INSTALL", install);
-            Equal(script, CliLauncher.Resolve("omp", Path.Combine(bin, "omp.cmd")), "Bun shim maps to official package, not shell");
-            var start = CliLauncher.CreateStartInfo("omp", script);
-            Equal(Path.Combine(bin, "bun.exe"), start.FileName, "launches the selected installation's Bun");
-            Equal(script, start.ArgumentList.Single(), "script path is one argument, including spaces");
-            True(CliDiscovery.Discover("omp", [bin]).Any(item => item.ExecutablePath == script), "discovery retains package-based installations");
-            File.WriteAllText(manifest, """{"name":"@oh-my-pi/pi-coding-agent","bin":{"omp":"../../evil.ts"}}""");
-            True(CliLauncher.ResolveOmpPackage(Path.Combine(bin, "omp.cmd")) is null, "bin traversal cannot choose arbitrary code");
-            File.WriteAllText(manifest, """{"name":"unrelated-package","bin":{"omp":"src/cli.ts"}}""");
-            True(CliLauncher.ResolveOmpPackage(Path.Combine(bin, "omp.cmd")) is null, "same-named unrelated package is not accepted");
-        }
-        finally { Environment.SetEnvironmentVariable("BUN_INSTALL", original); }
     }
 
     private sealed class SizedBody(long length) : Stream

@@ -10,7 +10,6 @@ using System.Windows.Threading;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
 using PopGlot.Windows.Services;
-using PopGlot.Windows.Services.AiConnections;
 using MediaColor = System.Windows.Media.Color;
 using WpfBrushes = System.Windows.Media.Brushes;
 using WpfImage = System.Windows.Controls.Image;
@@ -93,10 +92,10 @@ internal sealed partial class WebWorkbenchWindow : Window
         _navigate = navigate;
 
         Title = "PopGlot";
-        Width = 560;
-        Height = 600;
-        MinWidth = 390;
-        MinHeight = 460;
+        Width = 660;
+        Height = 640;
+        MinWidth = 440;
+        MinHeight = 480;
         WindowStartupLocation = WindowStartupLocation.Manual;
         UseLayoutRounding = true;
         SnapsToDevicePixels = true;
@@ -929,14 +928,6 @@ internal sealed partial class WebWorkbenchWindow : Window
                 {
                     _ = Dispatcher.BeginInvoke(DispatcherPriority.Render, UncloakNow);
                 }
-                break;
-
-            case "getGuideHotkeys":
-                Send(new
-                {
-                    type = "guideHotkeys",
-                    hotkeys = BuildGlobalHotkeyLabels(ShellSettingsStore.Load()),
-                }, _lifetime.Token);
                 break;
 
             case "syncState":
@@ -2220,6 +2211,12 @@ internal sealed partial class WebWorkbenchWindow : Window
         settings = new { modifiers = h.Settings.Modifiers, virtualKey = h.Settings.VirtualKey },
         workbench = new { modifiers = h.Workbench.Modifiers, virtualKey = h.Workbench.VirtualKey },
         library = new { modifiers = h.Library.Modifiers, virtualKey = h.Library.VirtualKey },
+        engines = new { modifiers = h.Engines.Modifiers, virtualKey = h.Engines.VirtualKey },
+        copyResult = new { modifiers = h.CopyResult.Modifiers, virtualKey = h.CopyResult.VirtualKey },
+        retry = new { modifiers = h.Retry.Modifiers, virtualKey = h.Retry.VirtualKey },
+        star = new { modifiers = h.Star.Modifiers, virtualKey = h.Star.VirtualKey },
+        clear = new { modifiers = h.Clear.Modifiers, virtualKey = h.Clear.VirtualKey },
+        theme = new { modifiers = h.Theme.Modifiers, virtualKey = h.Theme.VirtualKey },
     };
 
     private (int ProfileRev, int CustomRev, int GlossaryRev, int ShellRev, int StyleRev, bool Offline) CaptureStateSyncStamp()

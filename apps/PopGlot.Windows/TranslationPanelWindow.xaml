@@ -547,7 +547,7 @@
                                         AutomationProperties.Name="重试翻译"
                                         Style="{StaticResource CpIconBtnSm}"
                                         Margin="4,0,0,0" VerticalAlignment="Center"
-                                        ToolTip="重试 (Ctrl+R)" Click="Retry_Click">
+                                        ToolTip="重试 (Alt+Shift+R)" Click="Retry_Click">
                                     <Path Width="11" Height="11" Stretch="Uniform"
                                           Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                                           Data="{StaticResource IconRetry}" />
@@ -791,14 +791,14 @@
                                 </Button>
                                 <Button x:Name="ResultCopyBtn" AutomationProperties.Name="复制译文"
                                         Style="{StaticResource CpIconBtnSm}" Margin="0,0,2,0"
-                                        ToolTip="复制译文 (Ctrl+Shift+C)" Click="ResultCopy_Click">
+                                        ToolTip="复制译文 (Alt+Shift+C)" Click="ResultCopy_Click">
                                     <Path x:Name="ResultCopyIcon" Width="12" Height="12" Stretch="Uniform"
                                           Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                                           Data="{StaticResource IconCopy}" />
                                 </Button>
                                 <ToggleButton x:Name="StarToggle" Width="22" Height="22"
                                               AutomationProperties.Name="收藏到生词本"
-                                              ToolTip="收藏到生词本 (Ctrl+S)" Click="StarToggle_Click"
+                                              ToolTip="收藏到生词本 (Alt+Shift+B)" Click="StarToggle_Click"
                                               FocusVisualStyle="{StaticResource FocusRing}">
                                     <ToggleButton.Template>
                                         <ControlTemplate TargetType="ToggleButton">

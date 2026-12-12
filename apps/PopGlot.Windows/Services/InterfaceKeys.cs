@@ -5,7 +5,7 @@ namespace PopGlot.Windows.Services;
 
 internal enum InterfaceAction
 {
-    None, Model, Style, Swap, Workbench, Library, Settings, Translate, Speak,
+    None, Model, Style, Swap, Workbench, Library, Engines, Settings, Translate, Speak, CopyResult, Retry, Star, Clear, Theme,
 }
 
 /// <summary>Applied settings snapshot; keyboard dispatch never reads the settings file.</summary>
@@ -19,9 +19,15 @@ internal static class InterfaceKeys
     public static HotkeyBinding SwapHotkey => _settings.InterfaceSwapHotkey;
     public static HotkeyBinding WorkbenchHotkey => _settings.InterfaceWorkbenchHotkey;
     public static HotkeyBinding LibraryHotkey => _settings.InterfaceLibraryHotkey;
+    public static HotkeyBinding EnginesHotkey => _settings.InterfaceEnginesHotkey;
     public static HotkeyBinding SettingsHotkey => _settings.InterfaceSettingsHotkey;
     public static HotkeyBinding TranslateHotkey => _settings.InterfaceTranslateHotkey;
     public static HotkeyBinding SpeakHotkey => _settings.InterfaceSpeakHotkey;
+    public static HotkeyBinding CopyResultHotkey => _settings.InterfaceCopyResultHotkey;
+    public static HotkeyBinding RetryHotkey => _settings.InterfaceRetryHotkey;
+    public static HotkeyBinding StarHotkey => _settings.InterfaceStarHotkey;
+    public static HotkeyBinding ClearHotkey => _settings.InterfaceClearHotkey;
+    public static HotkeyBinding ThemeHotkey => _settings.InterfaceThemeHotkey;
 
     /// <summary>
     /// T9.22：翻译键文案统一从录制绑定生成；Ctrl+Enter 仅作未录制时的
@@ -60,27 +66,38 @@ internal static class InterfaceKeys
         if (Matches(SwapHotkey, key, modifiers)) return InterfaceAction.Swap;
         if (Matches(WorkbenchHotkey, key, modifiers)) return InterfaceAction.Workbench;
         if (Matches(LibraryHotkey, key, modifiers)) return InterfaceAction.Library;
+        if (Matches(EnginesHotkey, key, modifiers)) return InterfaceAction.Engines;
         if (Matches(SettingsHotkey, key, modifiers)) return InterfaceAction.Settings;
         if (Matches(TranslateHotkey, key, modifiers)) return InterfaceAction.Translate;
         if (Matches(SpeakHotkey, key, modifiers)) return InterfaceAction.Speak;
+        if (Matches(CopyResultHotkey, key, modifiers)) return InterfaceAction.CopyResult;
+        if (Matches(RetryHotkey, key, modifiers)) return InterfaceAction.Retry;
+        if (Matches(StarHotkey, key, modifiers)) return InterfaceAction.Star;
+        if (Matches(ClearHotkey, key, modifiers)) return InterfaceAction.Clear;
+        if (Matches(ThemeHotkey, key, modifiers)) return InterfaceAction.Theme;
         return InterfaceAction.None;
     }
 
-    internal static bool IsFixedAction(HotkeyBinding binding) =>
-        (binding.Modifiers == HotkeyBinding.ModControl && binding.VirtualKey is 0x52 or 0x53) ||
-        (binding.Modifiers == (HotkeyBinding.ModControl | HotkeyBinding.ModShift) && binding.VirtualKey == 0x43);
+    internal static bool IsFixedAction(HotkeyBinding binding)
+    {
+        var key = binding.VirtualKey;
+        var modifiers = binding.Modifiers;
+        if (key == 0x1B) return true; // Escape
+        if (modifiers == HotkeyBinding.ModControl)
+            return key is 0x41 or 0x43 or 0x56 or 0x58 or 0x5A; // Ctrl+A/C/V/X/Z
+        return modifiers == HotkeyBinding.ModAlt && key == 0x73; // Alt+F4
+    }
 
     public static bool IsReserved(HotkeyBinding binding)
     {
         var key = binding.VirtualKey;
         var modifiers = binding.Modifiers;
-        if (IsFixedAction(binding)) return true;
         if (key == 0x1B) return true; // Escape belongs to transient surfaces and IME.
         if (modifiers == HotkeyBinding.ModControl)
             return key is 0x41 or 0x42 or 0x43 or 0x49 or 0x55 or 0x56 or 0x58 or 0x59 or 0x5A
                 or 0x08 or 0x2E or 0x25 or 0x26 or 0x27 or 0x28 or 0x24 or 0x23 or 0x2D or 0x09 or 0x20;
         if (modifiers == (HotkeyBinding.ModControl | HotkeyBinding.ModShift))
-            return key is 0x41 or 0x43 or 0x56 or 0x58 or 0x59 or 0x5A or 0x08 or 0x2E
+            return key is 0x41 or 0x56 or 0x58 or 0x59 or 0x5A or 0x08 or 0x2E
                 or 0x25 or 0x26 or 0x27 or 0x28 or 0x24 or 0x23 or 0x09 or 0x20;
         if (modifiers == (HotkeyBinding.ModAlt | HotkeyBinding.ModShift) && key == 0x08) return true;
         return modifiers == HotkeyBinding.ModAlt && key is 0x08 or 0x73 or 0x20; // Undo / Alt+F4 / system menu.

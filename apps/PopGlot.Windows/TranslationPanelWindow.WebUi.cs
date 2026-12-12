@@ -4,7 +4,6 @@ using System.Windows.Controls;
 using System.Windows.Threading;
 using Microsoft.Web.WebView2.Wpf;
 using PopGlot.Windows.Services;
-using PopGlot.Windows.Services.AiConnections;
 
 namespace PopGlot.Windows;
 
@@ -25,6 +24,7 @@ public partial class TranslationPanelWindow
     private long _copyFeedbackGeneration;
     private System.Windows.Controls.ContextMenu? _webUiLangMenu;
     private bool _webUiPopoverOpen;
+    private bool _webUiSnapshotQueued;
     private readonly Dictionary<int, string> _webUiEditedTranslations = new();
     private string? _lastSnapshotSourceSignature;
     private static readonly JsonElement EmptyWebUiObjectJson = JsonDocument.Parse("{}").RootElement.Clone();
@@ -111,7 +111,29 @@ public partial class TranslationPanelWindow
         {
             return;
         }
-        if (!isVisible)
+        if (isVisible)
+        {
+            EnsureFloatingWidthHealthy();
+            if (_webUiPageReady && _webView is not null)
+            {
+                WebUiHostContainer?.UpdateLayout();
+                CompactWebUiHost.PostSnapshot(_webView, new { type = "syncLayout" });
+            }
+            // Post-Show Render pass ensures the nested WebView2 HwndHost viewport
+            // snaps to the live DIP width after hidden reuse or cross-DPI moves.
+            _ = Dispatcher.BeginInvoke(DispatcherPriority.Render, new Action(() =>
+            {
+                if (_closing || !IsVisible) return;
+                EnsureFloatingWidthHealthy();
+                _webView?.InvalidateMeasure();
+                WebUiHostContainer?.UpdateLayout();
+                if (_webUiPageReady && _webView is not null)
+                {
+                    CompactWebUiHost.PostSnapshot(_webView, new { type = "syncLayout" });
+                }
+            }));
+        }
+        else
         {
             SetWebUiPopoverOpen(false);
             if (_webUiPageReady && _webView is not null)
@@ -262,11 +284,62 @@ public partial class TranslationPanelWindow
         }
     }
 
+    internal const double DefaultFloatingWidthDip = 440.0;
+    internal const double MinFloatingWidthDip = 380.0;
+    private const double ReuseInitialHeightDip = 188.0;
+
+    private void EnsureFloatingWidthHealthy()
+    {
+        if (_closing) return;
+        if (IsWebUiActive)
+        {
+            if (MinWidth > MinFloatingWidthDip || MinWidth < MinFloatingWidthDip)
+            {
+                MinWidth = MinFloatingWidthDip;
+            }
+            if (!_userMoved && (double.IsNaN(Width) || Width < MinFloatingWidthDip || Math.Abs(Width - 460.0) < 1.0))
+            {
+                Width = DefaultFloatingWidthDip;
+            }
+            else if (double.IsNaN(Width) || Width < MinFloatingWidthDip)
+            {
+                Width = MinFloatingWidthDip;
+            }
+        }
+        else if (double.IsNaN(Width) || Width < MinWidth)
+        {
+            Width = Math.Max(460.0, MinWidth);
+        }
+    }
+
+    private void ResetWebUiFloatingGeometryForReuse()
+    {
+        if (IsWebUiActive)
+        {
+            MinWidth = MinFloatingWidthDip;
+            Width = DefaultFloatingWidthDip;
+            if (MinHeight > 112) MinHeight = 112;
+            Height = Math.Max(MinHeight, ReuseInitialHeightDip);
+            if (_webView is not null && _webUiPageReady)
+            {
+                CompactWebUiHost.PostSnapshot(_webView, new { type = "syncLayout" });
+            }
+        }
+        else
+        {
+            Width = Math.Max(460.0, MinWidth);
+            Height = MinHeight;
+        }
+    }
+
     private void ApplyWebUiFloatingDimensions()
     {
         if (_closing || !IsWebUiActive) return;
-        if (MinWidth > 360) MinWidth = 360;
-        if (Math.Abs(Width - 460) < 1.0) Width = 420;
+        MinWidth = MinFloatingWidthDip;
+        if (!_userMoved && (double.IsNaN(Width) || Width < MinFloatingWidthDip || Math.Abs(Width - 460.0) < 1.0))
+        {
+            Width = DefaultFloatingWidthDip;
+        }
         if (MinHeight > 112) MinHeight = 112;
     }
 
@@ -296,6 +369,25 @@ public partial class TranslationPanelWindow
         {
             return;
         }
+        if (_webUiSnapshotQueued)
+        {
+            return;
+        }
+        _webUiSnapshotQueued = true;
+        _ = Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Render, new Action(FlushQueuedWebUiSnapshot));
+    }
+
+    private void FlushQueuedWebUiSnapshot()
+    {
+        if (!_webUiSnapshotQueued)
+        {
+            return;
+        }
+        _webUiSnapshotQueued = false;
+        if (_closing || !_webUiEnabled || !_webUiPageReady || _webView is null)
+        {
+            return;
+        }
         CompactWebUiHost.PostSnapshot(_webView, BuildWebUiSnapshot());
     }
 
@@ -304,6 +396,10 @@ public partial class TranslationPanelWindow
         if (_closing || !_webUiEnabled || !_webUiPageReady || _webView is null)
         {
             return;
+        }
+        if (_webUiSnapshotQueued)
+        {
+            FlushQueuedWebUiSnapshot();
         }
         CompactWebUiHost.PostSnapshot(_webView, new
         {

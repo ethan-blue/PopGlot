@@ -1,7 +1,6 @@
 using System.Windows;
 using System.Windows.Media;
 using PopGlot.Windows.Services;
-using PopGlot.Windows.Services.AiConnections;
 
 namespace PopGlot.Windows;
 

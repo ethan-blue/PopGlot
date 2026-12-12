@@ -5,7 +5,6 @@ using System.Net.Http;
 using System.Text;
 using PopGlot.Windows;
 using PopGlot.Windows.Services;
-using PopGlot.Windows.Services.AiConnections;
 
 namespace PopGlot.Windows.PureTests;
 
@@ -36,7 +35,7 @@ internal static partial class Program
         await WarmupFreeRoutesRespectsPrivacyGatesAndSendsZeroPayloadAsync();
         ProxyHttpClientFactoryAndDomesticBypassRules();
         TranslationElapsedTextAndConnectionTestRunnerFormatting();
-        await ModelCatalogDiscoveryDetectsMockLocalRuntimesAndEnvWithoutLeakingSecretsAsync();
+        FreeErrorClassificationAndCuratedPresets();
     }
 
     private static void ShellSettingsBackwardsCompatibleDefaultsAndNormalization(string root)
@@ -631,21 +630,10 @@ internal static partial class Program
         Equal("DeepSeek · 连接正常（240 ms）", okStatus);
     }
 
-    private static async Task ModelCatalogDiscoveryDetectsMockLocalRuntimesAndEnvWithoutLeakingSecretsAsync()
+    private static void FreeErrorClassificationAndCuratedPresets()
     {
-        const string baitSecret = "sk-bait-env-secret-998877";
-        using var handler = new MockLocalDiscoveryHandler();
-        var discovery = await ModelCatalogService.DiscoverLocalAndFreeSourcesAsync(
-            testHandler: handler,
-            envReader: name => name is "SILICONFLOW_API_KEY" or "GEMINI_API_KEY" ? baitSecret : null,
-            ompDbPath: Path.Combine(Path.GetTempPath(), $"missing-omp-{Guid.NewGuid():N}.db"));
+        True(ModelCatalogService.CuratedFreePresets.Count >= 6, "curated presets cover SiliconFlow/Groq/OpenRouter/Zhipu/Ollama/LM Studio");
 
-        True(discovery.CuratedPresets.Count >= 6, "curated presets cover SiliconFlow/Groq/OpenRouter/Zhipu/Ollama/LM Studio");
-        var geminiEnv = discovery.EnvConfiguredSources.FirstOrDefault(s => s.Id == "gemini");
-        True(geminiEnv is not null && geminiEnv.TextEndpoint == "/v1beta/models/{model}:generateContent",
-            "auto-discovered Gemini source must write generation endpoint instead of catalog listing path");
-
-        // FreeTranslateFailureKind.NetworkOrTimeout must map to Timeout/Transport and never falsely report network disabled.
         var freeTimeoutEx = new FreeTranslateException(FreeTranslateFailureKind.NetworkOrTimeout,
             "公共翻译请求超过 30 秒预算，已取消；请检查网络、代理或切换线路。");
         var classifiedFreeTimeout = TranslationCoordinator.ClassifyException(freeTimeoutEx);
@@ -658,35 +646,5 @@ internal static partial class Program
         Equal(TranslationErrorKind.Transport, classifiedFreeNet.Kind);
         Equal("这次没有翻译成功", TranslationPanelWindow.FriendlyError(classifiedFreeNet.Message, classifiedFreeNet.Kind));
         Equal("模型响应超时", TranslationPanelWindow.FriendlyError("请求超时，请检查本机网络"));
-        var ollama = discovery.LocalRuntimes.First(r => r.Id == "ollama");
-        Equal(true, ollama.IsReachable, "mock Ollama detected");
-        Equal(2, ollama.DiscoveredModels.Count, "Ollama models parsed");
-        var lmStudio = discovery.LocalRuntimes.First(r => r.Id == "lm-studio");
-        Equal(false, lmStudio.IsReachable, "refused LM Studio marked unreachable");
-
-        var sfEnv = discovery.EnvConfiguredSources.FirstOrDefault(s => s.Id == "siliconflow");
-        True(sfEnv is not null && sfEnv.HasEnvKey, "env var presence detected");
-        True(!sfEnv!.StatusSummary.Contains(baitSecret, StringComparison.Ordinal),
-            "discovery metadata must NEVER leak raw secret value");
-        Equal(baitSecret, ModelCatalogService.TryReadEnvApiKeyForImport("siliconflow",
-            name => name == "SILICONFLOW_API_KEY" ? baitSecret : null),
-            "explicit import helper reads key on demand");
-    }
-
-    private sealed class MockLocalDiscoveryHandler : HttpMessageHandler
-    {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-        {
-            if (request.RequestUri?.Port == 11434)
-            {
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-                {
-                    Content = new StringContent(
-                        """{"data":[{"id":"qwen2.5:7b"},{"id":"llama3.2:3b"}]}""",
-                        Encoding.UTF8, "application/json"),
-                });
-            }
-            throw new HttpRequestException("Connection refused");
-        }
     }
 }

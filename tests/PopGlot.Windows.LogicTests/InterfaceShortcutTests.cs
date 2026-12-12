@@ -42,7 +42,7 @@ internal static partial class Program
             };
             foreach (var combination in new[]
             {
-                "Ctrl+R", "Ctrl+S", "Ctrl+Shift+C", "Ctrl+A", "Ctrl+C", "Ctrl+V", "Ctrl+X",
+                "Ctrl+A", "Ctrl+C", "Ctrl+V", "Ctrl+X",
                 "Ctrl+Z", "Ctrl+Y", "Ctrl+Shift+Z", "Ctrl+Left", "Ctrl+Shift+Right", "Ctrl+Back",
                 "Ctrl+Delete", "Ctrl+Home", "Ctrl+End", "Ctrl+Insert", "Ctrl+Esc", "Ctrl+Space",
                 "Ctrl+B", "Ctrl+I", "Ctrl+U", "Alt+Back", "Alt+Shift+Back",
@@ -66,9 +66,15 @@ internal static partial class Program
             var upgraded = ShellSettingsStore.Load(path);
             Equal(HotkeyBinding.InterfaceWorkbenchDefault, upgraded.InterfaceWorkbenchHotkey);
             Equal(HotkeyBinding.InterfaceLibraryDefault, upgraded.InterfaceLibraryHotkey);
+            Equal(HotkeyBinding.InterfaceEnginesDefault, upgraded.InterfaceEnginesHotkey);
             Equal(HotkeyBinding.InterfaceSettingsDefault, upgraded.InterfaceSettingsHotkey);
             Equal(HotkeyBinding.InterfaceTranslateDefault, upgraded.InterfaceTranslateHotkey);
             Equal(HotkeyBinding.InterfaceSpeakDefault, upgraded.InterfaceSpeakHotkey);
+            Equal(HotkeyBinding.InterfaceCopyResultDefault, upgraded.InterfaceCopyResultHotkey);
+            Equal(HotkeyBinding.InterfaceRetryDefault, upgraded.InterfaceRetryHotkey);
+            Equal(HotkeyBinding.InterfaceStarDefault, upgraded.InterfaceStarHotkey);
+            Equal(HotkeyBinding.InterfaceClearDefault, upgraded.InterfaceClearHotkey);
+            Equal(HotkeyBinding.InterfaceThemeDefault, upgraded.InterfaceThemeHotkey);
         }
         finally
         {

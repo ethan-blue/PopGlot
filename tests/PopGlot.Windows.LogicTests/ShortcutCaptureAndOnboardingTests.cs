@@ -297,33 +297,6 @@ internal static class ShortcutCaptureAndOnboardingTests
         }
     }
 
-    public static void HotkeyRecorderLiveModifiersAndUnbind()
-    {
-        Equal("Ctrl + …", HotkeyRecorder.FormatLiveModifiers(ModifierKeys.Control, addedKey: Key.LeftCtrl),
-            "holding Ctrl alone should show Ctrl + …");
-        Equal("Ctrl + Alt + …", HotkeyRecorder.FormatLiveModifiers(ModifierKeys.Control | ModifierKeys.Alt),
-            "holding Ctrl+Alt should show Ctrl + Alt + …");
-        Equal("Win + Shift + …", HotkeyRecorder.FormatLiveModifiers(ModifierKeys.Windows | ModifierKeys.Shift),
-            "holding Win+Shift should show Win + Shift + …");
-        Equal("请按快捷键…", HotkeyRecorder.FormatLiveModifiers(ModifierKeys.None),
-            "no active modifiers should show prompt text");
-        Equal("请按快捷键…", HotkeyRecorder.FormatLiveModifiers(ModifierKeys.Control, removedKey: Key.LeftCtrl),
-            "releasing the last modifier should return prompt text");
-
-        var recorder = new HotkeyRecorder
-        {
-            BindingValue = HotkeyBinding.SelectionDefault,
-        };
-        var recordedFired = 0;
-        recorder.Recorded += (_, _) => recordedFired++;
-        recorder.Unbind();
-
-        True(recorder.BindingValue.IsUnset, "Unbind must set HotkeyBinding.UnsetBinding");
-        Equal("未设置", recorder.Content?.ToString(), "Unbind must display 未设置");
-        True(!recorder.IsRecording, "Unbind must exit recording mode");
-        Equal(1, recordedFired, "Unbind must raise Recorded event so diagnostics and clear buttons sync");
-    }
-
     public static void HotkeyServiceDiagnoseDraftAndOneClickFix()
     {
         // Self-owned hotkey check reports available without invoking system conflict.
@@ -346,12 +319,12 @@ internal static class ShortcutCaptureAndOnboardingTests
              !string.Equals(suggested.DisplayName, occupiedDraft.SelectionHotkey.DisplayName, StringComparison.OrdinalIgnoreCase),
             "diagnostic should suggest a non-conflicting alternative");
 
-        // 2. Duplicate inside app + reserved key detection (both global fixed and interface reserved).
+        // 2. Duplicate inside app + reserved key detection (both global OS-reserved and interface reserved).
         var duplicateAndReserved = ShellSettings.Default with
         {
             ScreenshotHotkey = ShellSettings.Default.SelectionHotkey,
-            QuickSearchHotkey = new HotkeyBinding(HotkeyBinding.ModControl, 0x53), // Ctrl+S (fixed action)
-            InterfaceModelHotkey = new HotkeyBinding(HotkeyBinding.ModControl, 0x43), // Ctrl+C (interface reserved)
+            QuickSearchHotkey = new HotkeyBinding(HotkeyBinding.ModControl, 0x43), // Ctrl+C (OS-reserved)
+            InterfaceModelHotkey = new HotkeyBinding(HotkeyBinding.ModControl, 0x56), // Ctrl+V (interface reserved)
         };
         var dupIssues = HotkeyService.DiagnoseDraft(
             duplicateAndReserved,
@@ -359,9 +332,9 @@ internal static class ShortcutCaptureAndOnboardingTests
         True(dupIssues.Any(i => i.Kind == ShortcutIssueKind.Duplicate && i.SlotKey == "Screenshot"),
             "duplicate binding in Screenshot must be flagged as Duplicate");
         True(dupIssues.Any(i => i.Kind == ShortcutIssueKind.Reserved && i.SlotKey == "QuickSearch"),
-            "fixed Ctrl+S binding on global action must be flagged as Reserved");
+            "reserved Ctrl+C binding on global action must be flagged as Reserved");
         True(dupIssues.Any(i => i.Kind == ShortcutIssueKind.Reserved && i.SlotKey == "InterfaceModel"),
-            "reserved Ctrl+C binding on interface action must be flagged as Reserved");
+            "reserved Ctrl+V binding on interface action must be flagged as Reserved");
 
         // 3. Exhausted candidates gracefully return null.
         True(HotkeyService.FindFirstFreeAlternative(HotkeyAction.TranslateSelection, occupiedDraft, probeAvailable: _ => false) is null,
@@ -444,26 +417,6 @@ internal static class ShortcutCaptureAndOnboardingTests
         };
         True(settingsWithStandalone.ValidateHotkeys() is null,
             "standalone PrintScreen/F8 hotkeys must pass ShellSettings.ValidateHotkeys");
-
-        // PrintScreen is delivered on KeyUp on Windows: verify HotkeyRecorder captures Key.Snapshot on PreviewKeyUp.
-        using var source = new System.Windows.Interop.HwndSource(
-            new System.Windows.Interop.HwndSourceParameters("hotkey_test") { Width = 1, Height = 1 });
-        var recorder = new HotkeyRecorder { BindingValue = HotkeyBinding.ScreenshotDefault };
-        var recordedFired = 0;
-        recorder.Recorded += (_, _) => recordedFired++;
-        typeof(HotkeyRecorder).GetMethod("OnClick", NonPublicInstance)!.Invoke(recorder, null);
-        True(recorder.IsRecording, "OnClick must enter recording state");
-
-        var keyUp = new KeyEventArgs(Keyboard.PrimaryDevice, source, 0, Key.Snapshot)
-        {
-            RoutedEvent = UIElement.PreviewKeyUpEvent,
-        };
-        recorder.RaiseEvent(keyUp);
-
-        True(!recorder.IsRecording, "PrintScreen KeyUp must exit recording state");
-        Equal(0x2Cu, recorder.BindingValue.VirtualKey, "PrintScreen KeyUp must commit VK_SNAPSHOT");
-        Equal("PrintScreen", recorder.Content?.ToString(), "recorder must display PrintScreen");
-        Equal(1, recordedFired, "PrintScreen KeyUp must raise Recorded event");
     }
 
     public static void DiagnosticsPrioritizesEditedSlotExpandsHiddenAndUsesFallbackPool()
@@ -566,40 +519,8 @@ internal static class ShortcutCaptureAndOnboardingTests
         }
     }
 
-    public static void HotkeyRecorderInvalidPromptFitsAndDwmFlushFallbacksCleanly()
+    public static void DwmFlushFallbacksCleanly()
     {
-        using var source = new System.Windows.Interop.HwndSource(
-            new System.Windows.Interop.HwndSourceParameters("recorder_width_test") { Width = 1, Height = 1 });
-        var recorder = new HotkeyRecorder
-        {
-            Width = 170,
-            FontSize = 12,
-            Padding = new Thickness(8, 0, 8, 0),
-            BindingValue = HotkeyBinding.SelectionDefault,
-        };
-        typeof(HotkeyRecorder).GetMethod("OnClick", NonPublicInstance)!.Invoke(recorder, null);
-        var keyDown = new KeyEventArgs(Keyboard.PrimaryDevice, source, 0, Key.A)
-        {
-            RoutedEvent = UIElement.PreviewKeyDownEvent,
-        };
-        recorder.RaiseEvent(keyDown);
-
-        True(recorder.IsRecording, "bare letter key must keep recorder in recording mode");
-        var promptText = recorder.Content?.ToString() ?? string.Empty;
-        Equal("需 Ctrl/Alt/Win 或 F1–F12", promptText, "invalid key prompt must use concise non-truncating wording");
-
-        var formatted = new FormattedText(
-            promptText,
-            System.Globalization.CultureInfo.CurrentUICulture,
-            FlowDirection.LeftToRight,
-            new Typeface(recorder.FontFamily, recorder.FontStyle, recorder.FontWeight, recorder.FontStretch),
-            recorder.FontSize,
-            Brushes.Black,
-            VisualTreeHelper.GetDpi(recorder).PixelsPerDip);
-        // 170 total button width - 16 horizontal padding - 2 border thickness = 152 DIP content slot.
-        True(formatted.Width <= 152.0,
-            $"invalid key prompt '{promptText}' width ({formatted.Width:F1} DIP) must fit inside 152 DIP inner width without ellipsis");
-
         Equal(true, App.FlushCompositionFrameForCapture(() => 0),
             "DwmFlush returning S_OK (0) must report flush succeeded");
         Equal(false, App.FlushCompositionFrameForCapture(() => unchecked((int)0x80263001)),

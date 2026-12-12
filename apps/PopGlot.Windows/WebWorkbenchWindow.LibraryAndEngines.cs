@@ -282,17 +282,6 @@ internal sealed partial class WebWorkbenchWindow : Window
                     break;
                 }
 
-                case "engines:updateManagedModel":
-                    await RunSerializedGateAsync(_enginesWriteGate, async () =>
-                    {
-                        PostEngineMutation(await adapter.UpdateManagedProfileModelAsync(
-                            ReadOptionalString(request, "id"),
-                            ReadOptionalString(request, "modelId"),
-                            requestId,
-                            ReadOptionalString(request, "reasoningLevel")), token);
-                    }, token);
-                    break;
-
                 case "engines:setProfileEnabled":
                     await RunSerializedGateAsync(_enginesWriteGate, () =>
                     {
@@ -344,6 +333,20 @@ internal sealed partial class WebWorkbenchWindow : Window
                     var (result, state) = await adapter.TestProfileAsync(testCmd, requestId, token);
                     PostLibraryEnginesMessage(result, token);
                     PostLibraryEnginesMessage(state, token);
+                    break;
+                }
+
+                case "engines:fetchModels":
+                {
+                    var fetchCmd = new FetchModelsCommand(
+                        ViewKey: ReadOptionalString(request, "viewKey"),
+                        Id: ReadOptionalString(request, "id"),
+                        ProviderType: ReadOptionalString(request, "providerType"),
+                        ApiBaseUrl: ReadOptionalString(request, "apiBaseUrl"),
+                        ApiKey: ReadOptionalString(request, "apiKey"),
+                        ClearKey: ReadOptionalBool(request, "clearKey") ?? false,
+                        AllowLanEndpoints: ReadOptionalBool(request, "allowLanEndpoints"));
+                    PostLibraryEnginesMessage(await adapter.FetchModelsAsync(fetchCmd, requestId, token), token);
                     break;
                 }
 

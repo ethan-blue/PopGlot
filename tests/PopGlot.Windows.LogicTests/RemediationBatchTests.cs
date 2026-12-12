@@ -5,7 +5,6 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using PopGlot.Windows.Services;
-using PopGlot.Windows.Services.AiConnections;
 
 namespace PopGlot.Windows.LogicTests;
 
@@ -319,6 +318,11 @@ internal static class RemediationBatchTests
     public static void PanelCtrlSStarsCompletedButNotPartial()
     {
         EnsureApp();
+        var previousKeys = InterfaceKeys.Snapshot;
+        InterfaceKeys.Apply(ShellSettings.Default with
+        {
+            InterfaceStarHotkey = new HotkeyBinding(HotkeyBinding.ModControl, 0x53),
+        });
         var vocab = IsolatedVocabulary;
         var panel = new TranslationPanelWindow(new Rect(100, 100, 20, 20),
             IsolatedHistory, () => ShellSettings.Default, null, null, vocab)
@@ -369,6 +373,7 @@ internal static class RemediationBatchTests
         }
         finally
         {
+            InterfaceKeys.Apply(previousKeys);
             panel.ForceClose = true;
             try { panel.Close(); } catch { }
         }
@@ -483,22 +488,22 @@ internal static class RemediationBatchTests
             quick.Show();
             PumpOnce();
 
-            // Copy buttons all advertise the fixed Ctrl+Shift+C.
-            Equal("复制译文 (Ctrl+Shift+C)", panel.ResultCopyBtn.ToolTip,
-                "the panel copy tooltip must name Ctrl+Shift+C");
-            Equal("复制译文 (Ctrl+Shift+C)", quick.CopyButton.ToolTip,
-                "the quick-search copy tooltip must name Ctrl+Shift+C");
+            // Copy buttons all advertise the default Alt+Shift+C.
+            Equal("复制译文 (Alt+Shift+C)", panel.ResultCopyBtn.ToolTip,
+                "the panel copy tooltip must name Alt+Shift+C");
+            Equal("复制译文 (Alt+Shift+C)", quick.CopyButton.ToolTip,
+                "the quick-search copy tooltip must name Alt+Shift+C");
 
-            // Star controls all advertise the fixed Ctrl+S on the unstarred frame.
-            Equal("收藏到生词本 (Ctrl+S)", panel.StarToggle.ToolTip,
-                "the panel star tooltip must name Ctrl+S");
-            Equal("收藏到生词本 (Ctrl+S)", quick.StarButton.ToolTip,
-                "the quick-search star tooltip must name Ctrl+S");
+            // Star controls all advertise the default Alt+Shift+B on the unstarred frame.
+            Equal("收藏到生词本 (Alt+Shift+B)", panel.StarToggle.ToolTip,
+                "the panel star tooltip must name Alt+Shift+B");
+            Equal("收藏到生词本 (Alt+Shift+B)", quick.StarButton.ToolTip,
+                "the quick-search star tooltip must name Alt+Shift+B");
 
             // The starred (remove) state keeps the same key on every surface.
             InvokePrivate(panel, "UpdateStarIcon", true);
-            Equal("从生词本移除 (Ctrl+S)", panel.StarToggle.ToolTip,
-                "the panel remove tooltip must keep Ctrl+S");
+            Equal("从生词本移除 (Alt+Shift+B)", panel.StarToggle.ToolTip,
+                "the panel remove tooltip must keep Alt+Shift+B");
         }
         finally
         {

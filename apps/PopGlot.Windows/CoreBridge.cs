@@ -1705,23 +1705,12 @@ internal sealed record CliBackendDiagnostics(
 internal sealed record TranslationResponse(
     TranslationResult Result,
     ProviderDiagnostics? Diagnostics,
-    string? OverrideEngineLabel = null,
-    CliBackendDiagnostics? CliDiagnostics = null,
-    DirectBackendDiagnostics? DirectDiagnostics = null)
+    string? OverrideEngineLabel = null)
 {
     public bool IsFreeEngine =>
         string.Equals(Diagnostics?.RequestId, FreeTranslateService.RequestId, StringComparison.Ordinal);
 
-    public string EngineLabel => OverrideEngineLabel ?? (IsFreeEngine ? "免费引擎" : Diagnostics?.ProviderType.ToString() ?? CliDiagnostics?.Backend ?? "模型引擎");
-    public ulong ElapsedMs => CliDiagnostics?.TurnElapsedMs ?? Diagnostics?.ElapsedMs ?? 0;
+    public string EngineLabel => OverrideEngineLabel ?? (IsFreeEngine ? "免费引擎" : Diagnostics?.ProviderType.ToString() ?? "模型引擎");
+    public ulong ElapsedMs => Diagnostics?.ElapsedMs ?? 0;
 }
-internal sealed record DirectBackendDiagnostics(
-    string Backend,
-    string? ModelId,
-    ulong? PreparationMs,
-    ulong? FirstProtocolDeltaMs,
-    string? FinishReason = null,
-    string? EffectiveReasoning = null,
-    bool UpstreamConfirmed = false,
-    bool HasResponseBody = false);
 

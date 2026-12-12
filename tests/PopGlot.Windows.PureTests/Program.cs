@@ -6,7 +6,6 @@ using System.Text.Json;
 using System.Windows;
 using PopGlot.Windows;
 using PopGlot.Windows.Services;
-using PopGlot.Windows.Services.AiConnections;
 
 namespace PopGlot.Windows.PureTests;
 
@@ -72,7 +71,7 @@ internal static partial class Program
         Run("store revisions bump on real mutations only", () => StoreRevisionSemantics(root));
         Run("summary request identity segregates cache by target lang, engine, and version", SummaryRequestIdentitySegregation);
         Run("R03 route capability evaluates all five states accurately", RouteCapabilityEvaluatesAllFiveStates);
-        Run("P05 execution kinds stay typed: CLI unsupported, never free fallback", ExecutionKindsStayTypedNeverFreeFallback);
+        Run("retired legacy managed profiles filter cleanly and all 20 shortcuts use conflict-free defaults", RetiredManagedProfilesAndConflictFreeShortcuts);
         Run("screenshot vision leg survives the free-engine text preference", ScreenshotVisionLegSurvivesFreeEnginePreference);
         Run("unavailable screenshot route headline is honest about the gap", UnavailableScreenshotRouteHeadlineIsHonest);
         Run("unavailable screenshot route copy names the mode and the missing piece", UnavailableRouteCopyNamesModeAndGap);
@@ -95,7 +94,6 @@ internal static partial class Program
         Run("OCR dual-pass score prefers solid text over fragments", OcrScoreFunction);
         Run("OCR score prefers the complete upscaled read over a lossy 1x read", OcrScorePrefersCompleteReadOverLossyShorterOne);
         Run("MyMemory shares script detection and refuses ambiguous text", MyMemoryScriptBoundaries);
-        Run("OMP resolves official Bun package without executing shims", () => OmpBunDiscovery(root));
         Run("session store enforces max 5 sessions and LRU eviction", SessionStoreCapacityAndLru);
         Run("session store enforces 2MiB byte budget", SessionStoreByteBudget);
         Run("session store evicts sessions after 30 minute TTL", SessionStoreTtlEviction);
@@ -162,7 +160,6 @@ internal static partial class Program
         Run("library adapter: glossary CSV import handles empty, malformed, formula cells, and skip/overwrite duplicates", () => LibraryAndEnginesAdapterTests.ImportGlossaryCsvTextHandlesDuplicatesMalformedAndFormulas(root));
         Run("compact UI: 27-brand icon mapping and custom API engines view routing", LibraryAndEnginesAdapterTests.BrandKeyMappingAndCustomApiEnginesViewRouting);
         await RunAsync("engines adapter: origin-bound credential reuse prevents cross-origin leaks, handles masks, ClearKey, and keyless local", () => LibraryAndEnginesAdapterTests.CredentialOriginBindingPreventsCrossOriginReuseAndSupportsKeylessLocalAsync(root));
-        await RunAsync("engines cap: unified Codex/OMP capability metadata across discovery, display, save, scope, and model switch", () => LibraryAndEnginesAdapterTests.ManagedCapabilityMetadataUnifiesDiscoveryDisplaySaveAndModelSwitchAsync(root));
         Run("perf: glossary store caches loads, bumps revisions, and invalidates on external change", () => PerformanceOptimizationTests.GlossaryStoreCacheAndRevision(root));
         Run("perf: custom translation API store caches loads, bumps revisions, and invalidates on external change", () => PerformanceOptimizationTests.CustomTranslationApiCacheAndRevision(root));
         await RunAsync("perf: OCR bitmap pool decodes once and caches scaled SoftwareBitmaps", PerformanceOptimizationTests.OcrBitmapPoolSingleDecodeAndScaleCacheAsync);
@@ -391,117 +388,41 @@ internal static partial class Program
             "tilde info strings are allowed");
     }
 
-    /// <summary>
-    /// P05: the execution dimension is typed end to end. A CLI profile is a
-    /// CONFIGURED engine — configured-but-unsupported when the adapter is
-    /// disabled, never a free-engine fallback — and never claims vision. An
-    /// unknown backend string loads as unsupported. Legacy profiles (no
-    /// execution kind) keep the native-api contract.
-    /// </summary>
-    private static void ExecutionKindsStayTypedNeverFreeFallback()
+    private static void RetiredManagedProfilesAndConflictFreeShortcuts()
     {
-        var settings = DemoSettings();
+        var native = new ProviderProfile { Id = "api-1", Name = "OpenAI", TextModel = "gpt-5-mini", SupportsText = true };
+        var retiredCodex = new ProviderProfile { Id = "codex-1", Name = "Codex", ExecutionKind = "codex-app-server" };
+        var retiredOmp = new ProviderProfile { Id = "omp-1", Name = "OMP", ExecutionKind = "omp-rpc" };
+        var retiredDirect = new ProviderProfile { Id = "cg-1", Name = "ChatGPT", ExecutionKind = "chatgpt-direct" };
+        True(!native.IsRetiredLegacyManagedProfile, "native profile stays active");
+        True(retiredCodex.IsRetiredLegacyManagedProfile && retiredOmp.IsRetiredLegacyManagedProfile && retiredDirect.IsRetiredLegacyManagedProfile,
+            "retired managed profiles are detected");
 
-        // Legacy profile: no execution kind in the JSON round-trips as native-api.
-        var legacy = new ProviderProfile
+        var sanitized = ProfileManager.SanitizeImportedConfig(
+            new CoreProductConfig { ActiveProfileId = "omp-1", Profiles = [native, retiredCodex, retiredOmp, retiredDirect] },
+            localCurrent: null);
+        Equal(1, sanitized.Profiles.Count, "sanitizing removes retired managed profiles");
+        Equal("api-1", sanitized.ActiveProfileId, "active profile falls back to remaining enabled API profile");
+
+        var def = ShellSettings.Default;
+        True(def.ValidateHotkeys() is null, $"default shortcuts must validate cleanly: {def.ValidateHotkeys()}");
+        var forbiddenCommon = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            Id = "legacy",
-            TextModel = "m1",
-            VisionModel = "v1",
-            SupportsText = true,
+            "Ctrl+S", "Ctrl+R", "Ctrl+T", "Ctrl+P", "Ctrl+L", "Ctrl+M", "Ctrl+K",
+            "Ctrl+1", "Ctrl+2", "Ctrl+Shift+C", "Ctrl+Shift+G", "Ctrl+Alt+W", "Ctrl+Alt+Q", "Ctrl+Alt+A",
         };
-        Equal(PopGlot.Windows.Services.AiConnections.EngineExecutionKind.NativeApi, legacy.ResolvedExecutionKind,
-            "a profile without an execution kind is the native API path");
-        True(legacy.ExecutionFacts.TextCapable, "legacy native profiles keep their text capability");
-        True(legacy.ExecutionFacts.VisionCapable && legacy.ExecutionFacts.NetworkRoute,
-            "legacy native profiles are network routes with vision");
-
-        // CLI profile (Codex): configured, but the adapters ship disabled —
-        // text must be unsupported and the capability must NOT read as the
-        // free engine, so no silent fallback can ever fire.
-        var codex = new ProviderProfile
+        var allDefaults = def.Hotkeys.Values.Concat([
+            def.InterfaceTranslateHotkey, def.InterfaceCopyResultHotkey, def.InterfaceRetryHotkey,
+            def.InterfaceStarHotkey, def.InterfaceSpeakHotkey, def.InterfaceModelHotkey,
+            def.InterfaceStyleHotkey, def.InterfaceSwapHotkey, def.InterfaceClearHotkey,
+            def.InterfaceWorkbenchHotkey, def.InterfaceLibraryHotkey, def.InterfaceEnginesHotkey,
+            def.InterfaceSettingsHotkey, def.InterfaceThemeHotkey,
+        ]);
+        foreach (var hk in allDefaults)
         {
-            Id = "codex",
-            TextModel = "irrelevant",
-            SupportsText = true,
-            SupportsVision = true,
-            ExecutionKind = PopGlot.Windows.Services.AiConnections.EngineExecutionKindNames.CodexAppServer,
-            CliConnection = new PopGlot.Windows.Services.AiConnections.CliConnectionSettings
-            {
-                ExecutablePath = "C:/tools/codex.exe",
-                ExpectedVersion = "1.0.0",
-                ModelId = "some-model",
-                Enabled = true,
-            },
-        };
-        var capability = TranslationCoordinator.ResolveTextRouteCapability(
-            null, null, settings, codex);
-        True(capability.HasConfiguredProvider, "a CLI profile is a configured engine");
-        True(capability.ConfiguredButUnsupported,
-            "an unverified CLI version is honestly unsupported");
-        True(capability.UnsupportedReasonZh?.Contains("版本") == true,
-            "the reason names the actual gap");
-        True(capability.Execution?.IsCliExecution == true, "the typed facts expose CLI execution");
-
-        var verifiedCodex = codex.Clone();
-        verifiedCodex.CliConnection!.ExpectedVersion = "0.150.1";
-        var connected = TranslationCoordinator.ResolveTextRouteCapability(null, null, settings, verifiedCodex);
-        True(connected.HasConfiguredProvider && !connected.ConfiguredButUnsupported, "version-pinned CLI routes execute");
-        True(!connected.IsLocal, "CLI authentication does not imply local inference");
-        True(!verifiedCodex.ToProviderSettings(settings).TextIsConfigured, "CLI is never mirrored as an HTTP model");
-        verifiedCodex.CliConnection.Enabled = false;
-        True(!verifiedCodex.ExecutionFacts.TextCapable, "disconnected routes cannot execute");
-
-        // Vision: a CLI profile never claims vision, so screenshots cannot
-        // route images into a CLI channel.
-        True(!codex.ExecutionFacts.VisionCapable, "CLI profiles never claim vision");
-
-        // The explicit vision profile selection refuses CLI profiles.
-        var config = new CoreProductConfig
-        {
-            ActiveProfileId = codex.Id,
-            VisionProfileId = codex.Id,
-            Profiles = [codex],
-        };
-        True(config.TryGetVisionProfile() is null,
-            "a CLI profile set as the vision service resolves no vision route");
-
-        // Unknown backend string: loadable but never executable, never native.
-        var future = new ProviderProfile
-        {
-            Id = "future",
-            TextModel = "m",
-            SupportsText = true,
-            ExecutionKind = "some-future-backend",
-        };
-        Equal(PopGlot.Windows.Services.AiConnections.EngineExecutionKind.Unknown, future.ResolvedExecutionKind,
-            "an unknown backend string stays unknown");
-        True(!future.ExecutionFacts.TextCapable, "unknown backends are not executable");
-        True(!future.ExecutionFacts.VisionCapable, "unknown backends never claim vision");
-        var unknownCapability = TranslationCoordinator.ResolveTextRouteCapability(null, null, settings, future);
-        True(unknownCapability.HasConfiguredProvider && unknownCapability.ConfiguredButUnsupported,
-            "unknown backends are configured-but-unsupported, never a fallback");
-
-        // Summary: CLI and unknown backends surface unsupported with the
-        // honest reason (the task protocol is not verified in this build).
-        var cliSummary = RouteCapabilityService.Evaluate(codex, false, FreeEngineConsent.Allowed, null, settings);
-        Equal(RouteCapabilityState.Unsupported, cliSummary.State, "CLI summary is unsupported");
-        var unknownSummary = RouteCapabilityService.Evaluate(future, false, FreeEngineConsent.Allowed, null, settings);
-        Equal(RouteCapabilityState.Unsupported, unknownSummary.State, "unknown-backend summary is unsupported");
-
-        // Serialization strings are stable and round-trip through the profile
-        // clone (the copy must carry the execution dimension).
-        Equal(PopGlot.Windows.Services.AiConnections.EngineExecutionKindNames.CodexAppServer, codex.Clone().ExecutionKind,
-            "clones carry the execution kind");
-        True(codex.Clone().CliConnection?.Enabled == true, "clones carry the CLI connection");
-
-        // The fingerprint changes with the execution dimension: evidence for
-        // one backend never covers another.
-        var asNative = codex.Clone();
-        asNative.ExecutionKind = PopGlot.Windows.Services.AiConnections.EngineExecutionKindNames.NativeApi;
-        True(
-            ProfileVerification.ConnectionVersion(codex) != ProfileVerification.ConnectionVersion(asNative),
-            "switching the execution kind invalidates connection evidence");
+            True(hk.IsValid, $"default shortcut {hk.DisplayName} must be valid");
+            True(!forbiddenCommon.Contains(hk.DisplayName), $"default shortcut {hk.DisplayName} must not collide with common app shortcuts");
+        }
     }
 
     private static void RouteCapabilityEvaluatesAllFiveStates()
@@ -937,7 +858,7 @@ internal static partial class Program
         var previous = InterfaceKeys.Snapshot;
         try
         {
-            // Default speak binding is Ctrl+P: the completed hint names it.
+            // Default speak binding is Alt+Shift+P: the completed hint names it.
             InterfaceKeys.Apply(ShellSettings.Default);
             var state = new QuickSearchState();
             state.StartNewSearch("hello");
@@ -946,13 +867,15 @@ internal static partial class Program
                 Stage = TranslationSessionStage.Completed,
                 TranslatedText = "你好",
             }, state.CurrentEpoch, "hello");
-            True(state.HintsText.Contains("Ctrl+P 朗读"),
-                $"the default completed hint must name Ctrl+P, got '{state.HintsText}'");
+            True(state.HintsText.Contains("Alt+Shift+P 朗读"),
+                $"the default completed hint must name Alt+Shift+P, got '{state.HintsText}'");
 
-            // Rebind speak to Alt+P: the hint must follow, fixed keys stay literal.
+            // Rebind speak/copy/star: the hint must follow every recorded binding.
             InterfaceKeys.Apply(ShellSettings.Default with
             {
                 InterfaceSpeakHotkey = new HotkeyBinding(HotkeyBinding.ModAlt, 0x50),
+                InterfaceCopyResultHotkey = new HotkeyBinding(HotkeyBinding.ModControl | HotkeyBinding.ModShift, 0x43),
+                InterfaceStarHotkey = new HotkeyBinding(HotkeyBinding.ModAlt | HotkeyBinding.ModShift, 0x53),
             });
             var rebound = new QuickSearchState();
             rebound.StartNewSearch("hello");
@@ -963,10 +886,10 @@ internal static partial class Program
             }, rebound.CurrentEpoch, "hello");
             True(rebound.HintsText.Contains("Alt+P 朗读"),
                 $"the completed hint must follow the recorded speak key, got '{rebound.HintsText}'");
-            True(!rebound.HintsText.Contains("Ctrl+P"),
-                "the stale Ctrl+P literal must be gone after rebinding");
-            True(rebound.HintsText.Contains("Ctrl+Shift+C 复制") && rebound.HintsText.Contains("Ctrl+S 收藏"),
-                "the fixed copy/star keys must stay literal in the hint");
+            True(!rebound.HintsText.Contains("Alt+Shift+P"),
+                "the stale Alt+Shift+P literal must be gone after rebinding");
+            True(rebound.HintsText.Contains("Ctrl+Shift+C 复制") && rebound.HintsText.Contains("Alt+Shift+S 收藏"),
+                $"the rebound copy/star keys must appear in the hint, got '{rebound.HintsText}'");
         }
         finally
         {

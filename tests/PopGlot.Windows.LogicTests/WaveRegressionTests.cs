@@ -843,7 +843,7 @@ internal static class WaveRegressionTests
             {
                 quickSearch.SearchBox.Text = "wave_star_word";
                 InvokePrivate(quickSearch, "UpdateStarButton");
-                Equal("收藏到生词本 (Ctrl+S)", AutomationProperties.GetName(quickSearch.StarButton),
+                Equal("收藏到生词本 (Alt+Shift+B)", AutomationProperties.GetName(quickSearch.StarButton),
                     "an unstarred word must announce the star action");
                 Equal(quickSearch.StarButton.ToolTip as string, AutomationProperties.GetName(quickSearch.StarButton),
                     "tooltip and accessibility name must agree");
@@ -851,7 +851,7 @@ internal static class WaveRegressionTests
                 var result = vocab.ToggleStar("wave_star_word", "wave translation", "", "", "en", "zh-CN");
                 True(result.Persisted && result.Starred, "setup: the word is starred");
                 InvokePrivate(quickSearch, "UpdateStarButton");
-                Equal("从生词本移除 (Ctrl+S)", AutomationProperties.GetName(quickSearch.StarButton),
+                Equal("从生词本移除 (Alt+Shift+B)", AutomationProperties.GetName(quickSearch.StarButton),
                     "a starred word must announce the remove action");
                 Equal(quickSearch.StarButton.ToolTip as string, AutomationProperties.GetName(quickSearch.StarButton),
                     "tooltip and accessibility name must agree after starring");
@@ -1506,43 +1506,6 @@ internal static class WaveRegressionTests
     }
 
 
-    /// <summary>U08: in the help TOC the LAST template trigger setting the row
-    /// background must be IsSelected — hovering a selected article may not
-    /// paint it back to the plain hover colour and erase the selected identity.</summary>
-    public static void HelpTocSelectionWinsOverHover()
-    {
-        EnsureApp();
-        var help = new HelpWindow { ShowActivated = false };
-        try
-        {
-            var list = (ListBox)help.FindName("ArticleList")!;
-            help.Show();
-            help.UpdateLayout();
-            var container = list.ItemContainerGenerator.ContainerFromIndex(0) as ListBoxItem
-                ?? throw new InvalidOperationException("the first TOC row must generate its container");
-            container.ApplyTemplate();
-            var rowTemplate = container.Template
-                ?? throw new InvalidOperationException("the styled TOC row must carry the custom template");
-
-            var backgroundSetters = rowTemplate.Triggers
-                .SelectMany(trigger => ((System.Windows.Trigger)trigger).Setters
-                    .OfType<Setter>()
-                    .Where(setter => setter.Property.Name == "Background"))
-                .ToList();
-            True(backgroundSetters.Count >= 2, "the TOC row must style both hover and selected backgrounds");
-
-            var last = backgroundSetters[^1];
-            var ownerTrigger = (System.Windows.Trigger)rowTemplate.Triggers
-                .Single(t => ((System.Windows.Trigger)t).Setters.Contains(last));
-            Equal(nameof(ListBoxItem.IsSelected), ownerTrigger.Property.Name,
-                "selected must win over hover when both are active");
-        }
-        finally
-        {
-            help.Close();
-        }
-    }
-
     /// <summary>
     /// The Enabled toggle is a real persistence channel (the old bug wrote
     /// an unconditional true, so a disable could never be saved), and a
@@ -1846,12 +1809,12 @@ internal static class WaveRegressionTests
         try
         {
             InvokePrivate(panel, "UpdateStarIcon", true);
-            Equal("从生词本移除 (Ctrl+S)", AutomationProperties.GetName(panel.StarToggle),
+            Equal("从生词本移除 (Alt+Shift+B)", AutomationProperties.GetName(panel.StarToggle),
                 "a starred panel result must announce the remove action");
             Equal(panel.StarToggle.ToolTip as string, AutomationProperties.GetName(panel.StarToggle),
                 "the panel tooltip and accessibility name must agree");
             InvokePrivate(panel, "UpdateStarIcon", false);
-            Equal("收藏到生词本 (Ctrl+S)", AutomationProperties.GetName(panel.StarToggle),
+            Equal("收藏到生词本 (Alt+Shift+B)", AutomationProperties.GetName(panel.StarToggle),
                 "an unstarred panel result must announce the star action");
             Equal(panel.StarToggle.ToolTip as string, AutomationProperties.GetName(panel.StarToggle),
                 "the panel tooltip and accessibility name must agree after unstarring");
@@ -1919,66 +1882,6 @@ internal static class WaveRegressionTests
             panel.ForceClose = true;
             try { panel.Close(); } catch { }
         }
-    }
-
-    public static void HotkeyRecordingEscapePreservesBinding()
-    {
-        EnsureApp();
-        var recorder = new HotkeyRecorder();
-        var saved = new HotkeyBinding(HotkeyBinding.ModControl | HotkeyBinding.ModAlt, 0x57);
-        recorder.BindingValue = saved;
-        var host = new Window
-        {
-            Content = recorder, Width = 320, Height = 120,
-            ShowActivated = false, ShowInTaskbar = false, WindowStyle = WindowStyle.None,
-        };
-        try
-        {
-            host.Show();
-            PumpOnce();
-            typeof(HotkeyRecorder).GetMethod("OnClick", NonPublicInstance)!.Invoke(recorder, null);
-            True(recorder.IsRecording, "click starts recording");
-            var source = PresentationSource.FromDependencyObject(recorder)
-                ?? throw new InvalidOperationException("shown recorder requires a presentation source");
-            var escape = new KeyEventArgs(Keyboard.PrimaryDevice!, source, 0, Key.Escape)
-            {
-                RoutedEvent = Keyboard.PreviewKeyDownEvent,
-            };
-            recorder.RaiseEvent(escape);
-            True(escape.Handled && !recorder.IsRecording, "Escape cancels recording");
-            Equal(saved, recorder.BindingValue, "cancelling must not change the binding");
-            Equal(saved.DisplayName, (string)recorder.Content!, "cancelling restores the saved combination");
-        }
-        finally { host.Close(); }
-    }
-
-    public static void HotkeyBackspaceUnbindsShortcut()
-    {
-        EnsureApp();
-        var recorder = new HotkeyRecorder();
-        recorder.BindingValue = new HotkeyBinding(HotkeyBinding.ModControl | HotkeyBinding.ModAlt, 0x57);
-        var host = new Window
-        {
-            Content = recorder, Width = 320, Height = 120,
-            ShowActivated = false, ShowInTaskbar = false, WindowStyle = WindowStyle.None,
-        };
-        try
-        {
-            host.Show();
-            PumpOnce();
-            typeof(HotkeyRecorder).GetMethod("OnClick", NonPublicInstance)!.Invoke(recorder, null);
-            True(recorder.IsRecording, "click starts recording");
-            recorder.RecordKeyDown(Key.Back, ModifierKeys.None);
-            True(!recorder.IsRecording, "Backspace stops recording");
-            Equal(HotkeyBinding.UnsetBinding, recorder.BindingValue, "Backspace must unbind the action");
-            Equal("未设置", (string)recorder.Content!, "the recorder must say the shortcut is unset");
-
-            typeof(HotkeyRecorder).GetMethod("OnClick", NonPublicInstance)!.Invoke(recorder, null);
-            recorder.RecordKeyDown(Key.Back, ModifierKeys.Alt);
-            Equal(new HotkeyBinding(HotkeyBinding.ModAlt, 0x08), recorder.BindingValue,
-                "Backspace with a main modifier records a combination");
-        }
-        finally { host.Close(); }
     }
 
     public static void StyleClickCyclesToNextEnabledTemplate()
@@ -2375,70 +2278,25 @@ internal static class WaveRegressionTests
 
 
     /// <summary>
-    /// C25: the offline help viewer must render the packaged help/ articles
-    /// locally, guard the catalog against doc drift, and land on the index.
-    /// Never network: content comes from BaseDirectory/help only.
+    /// C25: the embedded Settings → 帮助 catalog must resolve all packaged offline
+    /// help/ articles locally without network access.
     /// </summary>
-    public static void HelpWindowRendersPackagedArticles()
+    public static void EmbeddedHelpCatalogResolvesPackagedArticles()
     {
-        EnsureApp();
-        var root = HelpWindow.ResolveHelpRoot();
+        var root = WebWorkbenchWindow.ResolveHelpRoot();
         True(root is not null, "the help root must resolve in the test host (packaged help/ or repo docs/help)");
         True(Path.GetFullPath(root!).EndsWith("help", StringComparison.Ordinal),
             $"the resolved help root must be the help directory itself; got '{root}'");
 
-        foreach (var (_, file) in HelpWindow.Articles)
+        Equal(6, WebWorkbenchWindow.HelpArticles.Length, "the help catalog stays at its six documented articles");
+        Equal("帮助首页", WebWorkbenchWindow.HelpArticles[0].Title, "the first help article must be the index");
+        foreach (var (_, file) in WebWorkbenchWindow.HelpArticles)
         {
-            var path = HelpWindow.ResolveArticlePath(file);
+            var path = WebWorkbenchWindow.ResolveHelpArticlePath(file);
             True(path is not null && File.Exists(path),
                 $"help article must ship on disk next to the binary: {file}");
-        }
-
-        var help = new HelpWindow();
-        try
-        {
-            var title = (TextBlock)help.FindName("ArticleTitle")!;
-            var viewer = (RichTextBox)help.FindName("ArticleViewer")!;
-            var list = (ListBox)help.FindName("ArticleList")!;
-            var meta = (TextBlock)help.FindName("ArticleMeta")!;
-
-            Equal(6, HelpWindow.Articles.Length, "the help catalog stays at its six documented articles");
-            True(ArticleListAllEnabled(list.Items), "every packaged article must be enabled when its file ships");
-            Equal("帮助首页", title.Text, "the window must open on the index article");
-            True(viewer.Document.Blocks.Count > 0, "the index article must render non-empty content blocks");
-            True(meta.Text!.Contains("不需要联网"), "the meta line must keep the offline promise");
-            True(help.FindName("MinimizeBtn") is Button && help.FindName("MaximizeBtn") is Button,
-                "help must use the same complete caption controls as the other desktop windows");
-            True(viewer.Parent is Grid,
-                "the help reader must sit directly in the content grid without a second overlapping card frame");
-
-            list.SelectedIndex = HelpWindow.Articles.Length - 1;
-            help.UpdateLayout();
-            Equal("故障排查", title.Text, "nav selection must load the matching article");
-            True(viewer.Document.Blocks.Count > 0, "the troubleshooting article must render non-empty content blocks");
-
-            // 仓库内 .md 链接语法必须在渲染层剥壳：正文里不允许再出现
-            // 「](xxx.md)」这种 GitHub 语法残留。
-            True(!HelpWindow.StripLocalMarkdownLinks(
-                    File.ReadAllText(HelpWindow.ResolveArticlePath("index.md")!))
-                .Contains("]("),
-                "index article display text must not leak raw markdown link syntax");
-        }
-        finally
-        {
-            help.Close();
-        }
-
-        static bool ArticleListAllEnabled(System.Collections.IEnumerable items)
-        {
-            foreach (var item in items)
-            {
-                if (item is ListBoxItem { IsEnabled: false })
-                {
-                    return false;
-                }
-            }
-            return true;
+            var text = File.ReadAllText(path!);
+            True(!string.IsNullOrWhiteSpace(text), $"help article must be non-empty: {file}");
         }
     }
 }

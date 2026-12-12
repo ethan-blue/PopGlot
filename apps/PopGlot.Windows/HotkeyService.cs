@@ -39,11 +39,13 @@ internal sealed partial class HotkeyService : IDisposable
 {
     private const int FirstHotkeyId = 0x5047;
     private const int WmHotkey = 0x0312;
+    private static readonly nint HwndMessage = new(-3);
 
     /// <summary>Win32 ERROR_HOTKEY_ALREADY_REGISTERED: another window owns the combination.</summary>
     internal const int ErrorHotkeyAlreadyRegistered = 1409;
 
     private readonly HwndSource _source;
+    private readonly bool _ownsSource;
     private readonly Dictionary<int, HotkeyAction> _registered = [];
     private IReadOnlyDictionary<HotkeyAction, HotkeyBinding> _current =
         new Dictionary<HotkeyAction, HotkeyBinding>();
@@ -59,6 +61,24 @@ internal sealed partial class HotkeyService : IDisposable
     /// </summary>
     private bool _degraded;
 
+    /// <summary>
+    /// Creates a lightweight Win32 message-only window (HWND_MESSAGE) to receive
+    /// WM_HOTKEY and WM_CLIPBOARDUPDATE without spinning up a WPF Window on startup.
+    /// </summary>
+    public HotkeyService()
+    {
+        var parameters = new HwndSourceParameters("PopGlotHotkeys")
+        {
+            Width = 0,
+            Height = 0,
+            WindowStyle = 0,
+            ParentWindow = HwndMessage,
+        };
+        _source = new HwndSource(parameters);
+        _ownsSource = true;
+        _source.AddHook(WindowMessageHook);
+    }
+
     public HotkeyService(Window owner)
     {
         ArgumentNullException.ThrowIfNull(owner);
@@ -67,6 +87,8 @@ internal sealed partial class HotkeyService : IDisposable
             ?? throw new InvalidOperationException("Unable to attach the PopGlot hotkey window hook.");
         _source.AddHook(WindowMessageHook);
     }
+
+    internal HwndSource MessageSource => _source;
 
     public event EventHandler<HotkeyAction>? Pressed;
     public event EventHandler<string>? RegistrationFailed;
@@ -615,7 +637,13 @@ internal sealed partial class HotkeyService : IDisposable
             ("InterfaceSpeak", "朗读译文", null, draft.InterfaceSpeakHotkey),
             ("InterfaceWorkbench", "打开工作台", null, draft.InterfaceWorkbenchHotkey),
             ("InterfaceLibrary", "打开资料库", null, draft.InterfaceLibraryHotkey),
+            ("InterfaceEngines", "打开引擎页", null, draft.InterfaceEnginesHotkey),
             ("InterfaceSettings", "打开设置", null, draft.InterfaceSettingsHotkey),
+            ("InterfaceCopyResult", "复制译文", null, draft.InterfaceCopyResultHotkey),
+            ("InterfaceRetry", "重新翻译", null, draft.InterfaceRetryHotkey),
+            ("InterfaceStar", "收藏生词", null, draft.InterfaceStarHotkey),
+            ("InterfaceClear", "清空输入", null, draft.InterfaceClearHotkey),
+            ("InterfaceTheme", "切换深浅主题", null, draft.InterfaceThemeHotkey),
         };
 
         var activeSlots = slots.Where(s => !s.Binding.IsUnset).ToList();
@@ -727,7 +755,13 @@ internal sealed partial class HotkeyService : IDisposable
         Add(draft.InterfaceSpeakHotkey);
         Add(draft.InterfaceWorkbenchHotkey);
         Add(draft.InterfaceLibraryHotkey);
+        Add(draft.InterfaceEnginesHotkey);
         Add(draft.InterfaceSettingsHotkey);
+        Add(draft.InterfaceCopyResultHotkey);
+        Add(draft.InterfaceRetryHotkey);
+        Add(draft.InterfaceStarHotkey);
+        Add(draft.InterfaceClearHotkey);
+        Add(draft.InterfaceThemeHotkey);
         return names;
     }
 
@@ -779,6 +813,10 @@ internal sealed partial class HotkeyService : IDisposable
         }
         UnregisterAll();
         _source.RemoveHook(WindowMessageHook);
+        if (_ownsSource)
+        {
+            _source.Dispose();
+        }
         _disposed = true;
     }
 

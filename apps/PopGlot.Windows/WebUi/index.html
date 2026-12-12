@@ -69,8 +69,6 @@
     <g id="br-openrouter"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M4 12h6m4-5 5-2m-5 7h6m-5 5 5 2M10 12l4-5m-4 5 4 5"/></g>
     <g id="br-lm-studio"><rect x="4" y="5" width="16" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M8 9v6h3m3-6v6m0-6 2.5 3L19 9v6"/></g>
     <g id="br-litellm"><path fill="currentColor" d="M13 2 5 13h6l-1 9 8-11h-6z"/></g>
-    <g id="br-codex"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="m8 8-4 4 4 4m8-8 4 4-4 4M13.5 6l-3 12"/></g>
-    <g id="br-omp"><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="12" cy="12" r="2.8" fill="currentColor"/></g>
     <g id="br-youdao"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M5 7h14M12 7v11m-4-6h8"/></g>
     <g id="br-mymemory"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M5 6h14v12H5zm3 4h8m-8 4h5"/></g>
     <g id="br-yandex"><path fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" d="m7 4 5 8v8m5-16-5 8"/></g>
@@ -86,23 +84,18 @@
     <!-- Full-Height 44px Pure Icon Rail -->
     <aside class="wb-rail" id="wbRail" aria-label="主窗功能轨">
       <div class="rail-group">
-        <button class="rail-btn active" type="button" title="翻译 (1)" aria-label="翻译" aria-current="page" data-jump="workbench">
+        <button class="rail-btn active" type="button" title="翻译" aria-label="翻译" aria-current="page" data-jump="workbench">
           <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-translate"/></svg>
         </button>
-        <button class="rail-btn" type="button" title="词库 (4)" aria-label="词库" data-jump="library">
+        <button class="rail-btn" type="button" title="词库" aria-label="词库" data-jump="library">
           <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-book"/></svg>
+        </button>
+        <button class="rail-btn" type="button" title="引擎" aria-label="引擎" data-jump="engines">
+          <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-bolt"/></svg>
         </button>
       </div>
       <div class="rail-group">
-        <button class="rail-btn" type="button" title="引擎 (5)" aria-label="引擎" data-jump="engines">
-          <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-bolt"/></svg>
-        </button>
-        <button class="rail-btn" type="button" title="怎么用 (F1)" aria-label="怎么用" data-jump="help">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
-            <circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 4 2c-.9.7-1.5 1-1.5 2.2m0 2.8h.01"/>
-          </svg>
-        </button>
-        <button class="rail-btn" id="themeToggleBtn" type="button" title="深色 / 浅色 (T)" aria-label="切换浅色/深色">
+        <button class="rail-btn" id="themeToggleBtn" type="button" title="切换浅色 / 深色" aria-label="切换浅色/深色">
           <svg width="16" height="16" viewBox="0 0 24 24" id="themeIcon" aria-hidden="true"><use href="#ic-sun"/></svg>
         </button>
         <button class="rail-btn" type="button" title="设置" aria-label="设置" data-jump="settings">
@@ -280,6 +273,7 @@
             <button class="seg-btn" type="button" data-set-tab="shortcuts">快捷键</button>
             <button class="seg-btn" type="button" data-set-tab="prompts">风格</button>
             <button class="seg-btn" type="button" data-set-tab="privacy">隐私</button>
+            <button class="seg-btn" type="button" data-set-tab="help">帮助</button>
           </div>
           <div class="row" style="height:100%">
             <div class="win-caption-group">
@@ -291,91 +285,6 @@
         </div>
 
         <div class="eh-body" id="setBody"></div>
-      </section>
-      <section class="surface-pane" id="pane-help" aria-label="怎么用">
-        <div class="uni-topbar" data-drag-bar="true">
-          <span class="help-topbar-title">使用指南</span>
-          <div class="row" style="height:100%">
-            <div class="win-caption-group">
-              <button class="win-cap-btn" type="button" data-win-act="min" title="最小化" aria-label="最小化"><svg width="12" height="12" viewBox="0 0 24 24"><use href="#ic-min"/></svg></button>
-              <button class="win-cap-btn" type="button" data-win-act="max" title="最大化" aria-label="最大化"><svg width="12" height="12" viewBox="0 0 24 24"><use class="win-max-use" href="#ic-max"/></svg></button>
-              <button class="win-cap-btn close" type="button" data-win-act="close" title="关闭" aria-label="关闭"><svg width="13" height="13" viewBox="0 0 24 24"><use href="#ic-close"/></svg></button>
-            </div>
-          </div>
-        </div>
-
-        <div class="eh-body guide-body" id="helpBody">
-          <section class="set-card help-card">
-            <div class="help-card-head">
-              <h2>快速上手</h2>
-            </div>
-            <div class="help-flow-list">
-              <div class="help-flow-row">
-                <span class="help-flow-icon"><svg width="14" height="14" viewBox="0 0 24 24"><use href="#ic-translate"/></svg></span>
-                <div class="help-flow-text">
-                  <strong>多路对照</strong>
-                  <span class="dim">点引擎图标启停对比，拖拽译文卡片左侧可直排顺序</span>
-                </div>
-                <button class="btn btn-xs" type="button" data-guide-go="workbench">工作台</button>
-              </div>
-              <div class="help-flow-row">
-                <span class="help-flow-icon"><svg width="14" height="14" viewBox="0 0 24 24"><use href="#ic-float"/></svg></span>
-                <div class="help-flow-text">
-                  <strong>划词浮窗</strong>
-                  <span class="dim">选中文字按划词键即译，支持合并断行、编辑与写回</span>
-                </div>
-                <button class="btn btn-xs" type="button" data-guide-go="floating">浮窗</button>
-              </div>
-              <div class="help-flow-row">
-                <span class="help-flow-icon"><svg width="14" height="14" viewBox="0 0 24 24"><use href="#ic-compare"/></svg></span>
-                <div class="help-flow-text">
-                  <strong>截图翻译</strong>
-                  <span class="dim">拖框识图翻译，Shift 仅提字，Ctrl / F 锁固定区</span>
-                </div>
-                <button class="btn btn-xs" type="button" data-guide-go="screenshot">截图</button>
-              </div>
-              <div class="help-flow-row">
-                <span class="help-flow-icon"><svg width="14" height="14" viewBox="0 0 24 24"><use href="#ic-search"/></svg></span>
-                <div class="help-flow-text">
-                  <strong>查词与词库</strong>
-                  <span class="dim">极速查词 Ctrl+S 收藏生词，术语表自动高亮替换</span>
-                </div>
-                <button class="btn btn-xs" type="button" data-guide-go="quicksearch">查词</button>
-              </div>
-              <div class="help-flow-row">
-                <span class="help-flow-icon"><svg width="14" height="14" viewBox="0 0 24 24"><use href="#ic-bolt"/></svg></span>
-                <div class="help-flow-text">
-                  <strong>引擎与模型</strong>
-                  <span class="dim">内置免 Key 公共线路，可接入 API 或 Ollama 本地模型</span>
-                </div>
-                <button class="btn btn-xs" type="button" data-guide-go="engines" data-guide-view="gallery">添加</button>
-              </div>
-            </div>
-          </section>
-
-          <section class="set-card help-card">
-            <div class="help-card-head">
-              <h2>快捷键</h2>
-              <button class="le-footer-link" type="button" data-guide-go="settings" data-guide-view="shortcuts">自定义 ↗</button>
-            </div>
-            <div class="help-kbd-grid">
-              <div class="help-kbd-item"><span>唤起工作台</span><kbd id="guideShowKey" data-guide-key="showWindow">读取中…</kbd></div>
-              <div class="help-kbd-item"><span>划词翻译</span><kbd id="guideSelKey" data-guide-key="selection">读取中…</kbd></div>
-              <div class="help-kbd-item"><span>截图翻译</span><kbd id="guideShotKey" data-guide-key="screenshot">读取中…</kbd></div>
-              <div class="help-kbd-item"><span>固定区域</span><kbd id="guideFixedKey" data-guide-key="fixedRegion">读取中…</kbd></div>
-              <div class="help-kbd-item"><span>极速查词</span><kbd id="guideSearchKey" data-guide-key="quickSearch">读取中…</kbd></div>
-              <div class="help-kbd-item"><span>关闭浮窗</span><kbd id="guideCloseKey" data-guide-key="closePanel">读取中…</kbd></div>
-              <div class="help-kbd-item"><span>执行翻译</span><kbd id="guideTransKey" data-guide-key="translate">Ctrl+Enter</kbd></div>
-              <div class="help-kbd-item"><span>切换路数</span><kbd data-guide-max-routes>Alt+1–6</kbd></div>
-              <div class="help-kbd-item"><span>切换页面</span><kbd>1–5</kbd></div>
-              <div class="help-kbd-item"><span>主题 / 搜索</span><kbd>T / /</kbd></div>
-            </div>
-          </section>
-
-          <div class="guide-actions">
-            <button class="btn btn-xs" id="helpOfflineManualBtn" type="button" data-guide-go="openOfflineHelp">离线完整手册 ↗</button>
-          </div>
-        </div>
       </section>
     </main>
   </div>

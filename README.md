@@ -4,26 +4,26 @@
 ![version](docs/badges/version.svg)
 ![license](docs/badges/license.svg)
 
-Windows 划词翻译工具。选中文字，按 `Ctrl+Alt+W`，译文显示在光标旁边。主要给读英文技术内容的程序员用：报错信息、代码注释、命令行帮助、文档。
+Windows 划词翻译工具。选中文字，连按两次 `Ctrl+C`（`Ctrl+C+C`），译文显示在光标旁边。主要给读英文技术内容的程序员用：报错信息、代码注释、命令行帮助、文档。
 
-Select text, press `Ctrl+Alt+W`, and the translation appears next to the cursor. Built for programmers who read English technical content on Windows.
+Select text, double-press `Ctrl+C` (`Ctrl+C+C`), and the translation appears next to the cursor. Built for programmers who read English technical content on Windows.
 
 ## 下载
 
 两个包都自带 .NET 10 运行时，Windows 10 / 11 x64 可直接运行。
 
-[![下载安装包](docs/badges/download-setup.svg)](https://github.com/ethan-blue/PopGlot/releases/download/v0.2.1/PopGlot-v0.2.1-win-x64-setup.exe)
-[![下载便携包](docs/badges/download-portable.svg)](https://github.com/ethan-blue/PopGlot/releases/download/v0.2.1/PopGlot-v0.2.1-win-x64.zip)
+[![下载安装包](docs/badges/download-setup.svg)](https://github.com/ethan-blue/PopGlot/releases/download/v0.2.2/PopGlot-v0.2.2-win-x64-setup.exe)
+[![下载便携包](docs/badges/download-portable.svg)](https://github.com/ethan-blue/PopGlot/releases/download/v0.2.2/PopGlot-v0.2.2-win-x64.zip)
 
 | 形态 | 文件 | 说明 |
 | --- | --- | --- |
-| 安装包 | `PopGlot-v0.2.1-win-x64-setup.exe` | 安装向导、开始菜单和卸载入口。升级时直接运行新安装包，会原地覆盖旧版本。 |
-| 便携 zip | `PopGlot-v0.2.1-win-x64.zip` | 解压后运行 `PopGlot.exe`，不写注册表。 |
+| 安装包 | `PopGlot-v0.2.2-win-x64-setup.exe` | 安装向导、开始菜单和卸载入口。升级时直接运行新安装包，会原地覆盖旧版本。 |
+| 便携 zip | `PopGlot-v0.2.2-win-x64.zip` | 解压后运行 `PopGlot.exe`，不写注册表。 |
 
 安装包没有数字签名，首次运行会出现 SmartScreen 提示，点「更多信息」→「仍要运行」。文件大小和 SHA256 以发布页为准，可以用下面的命令核对：
 
 ```powershell
-(Get-FileHash .\PopGlot-v0.2.1-win-x64-setup.exe -Algorithm SHA256).Hash.ToLower()
+(Get-FileHash .\PopGlot-v0.2.2-win-x64-setup.exe -Algorithm SHA256).Hash.ToLower()
 ```
 
 结果和发布页同名的 `.sha256` 文件比对。历史版本见 [Releases](https://github.com/ethan-blue/PopGlot/releases)。
@@ -32,11 +32,11 @@ Select text, press `Ctrl+Alt+W`, and the translation appears next to the cursor.
 
 | | |
 | --- | --- |
-| 划词翻译 | 任意程序里选中文字后按 `Ctrl+Alt+W`。通过模拟复制读取选区，读完会恢复原剪贴板内容。 |
-| 截图翻译 | `Ctrl+Alt+Space` 框选屏幕。默认用 Windows 自带 OCR 在本机识别，图片不出本机。 |
-| 固定区域截图 | `Ctrl+Shift+G` 直接截取之前框好的固定区域（最多 8 个预设），适合字幕、固定提示框。 |
-| 工作台 | `Ctrl+Alt+O`。上方输入原文，下方看译文，可以同时对照最多 6 个引擎。 |
-| 极速查词 | `Ctrl+Alt+Q`。边输边译，紧凑小窗和完整窗口之间切换。 |
+| 划词翻译 | 任意程序里选中文字后双击 `Ctrl+C`（`Ctrl+C+C`，默认开启；备用快捷键 `Ctrl+Alt+Shift+D`）。 |
+| 截图翻译 | `Ctrl+Alt+Shift+S` 框选屏幕。默认用 Windows 自带 OCR 在本机识别，图片不出本机。 |
+| 固定区域截图 | `Ctrl+Alt+Shift+F` 直接截取之前框好的固定区域（最多 8 个预设），适合字幕、固定提示框。 |
+| 工作台 | `Ctrl+Alt+Shift+O`。上方输入原文，下方看译文，可以同时对照最多 6 个引擎。 |
+| 极速查词 | `Ctrl+Alt+Shift+Q`。边输边译，紧凑小窗和完整窗口之间切换。 |
 | 引擎 | OpenAI 兼容、OpenAI Responses、Anthropic、Gemini 协议；Ollama、LM Studio 等本机模型；支持自定义地址、模型、请求头。 |
 | 公共翻译 | Google、MyMemory、Bing（需先测速）、Yandex，以及实验性的腾讯翻译、火山翻译。免 Key，默认开启，可以「自动优选」。 |
 | 自定义翻译 API | 自建 JSON POST 接口。提供 LibreTranslate / DeepLX 模板，以及需要自己凭据的 DeepL 官方、彩云模板。 |
@@ -96,20 +96,15 @@ Select text, press `Ctrl+Alt+W`, and the translation appears next to the cursor.
 4. 想要更好的质量：到「引擎 → + 添加」选服务商预设，填地址和 Key，测试通过后保存。
 5. 想彻底断网：打开「安全离线模式」，本机的 Ollama / LM Studio 照常可用。
 
-## 0.2.1 的变化
+## 0.2.2 的变化
 
-- 主窗口全部换成 WebView2 界面：工作台、词库、引擎、设置在同一个窗口里，用左侧栏切换。旧的 WPF 工作台代码已经删除。
-- 划词浮窗和极速查词的「换模型」「换风格」改成和主窗口一致的弹出面板，带品牌图标和线路说明。
-- 词库清空、删除历史、删除生词之后，20 秒内可以撤销。
-- 引擎连接测试的失败原因分得更细：离线模式、局域网未授权、密钥无效、限流、超时、协议不兼容各有各的提示，不再一律说「检查网络」。
-- API Key 和服务地址绑定：改了地址之后，旧 Key 不会跟着发到新地址。
-- 思考档位下拉框只列出模型真正支持的档位；不支持的旧值会标红提示，不会悄悄改掉。
-- 新增腾讯翻译、火山翻译两条实验性免费线路，只有手动选中才会发送文字。
-- 流式长文的增量渲染重写，减少大段输出时的整段重排。
+- **AI 傻瓜一键配置**：内置「3 秒接入 AI 精译」快捷入口，官方服务商只需粘贴 API Key 点「测试并启用」一步完成；支持密钥前缀自动识别、明文/密文切换、本机 Ollama 自动拉取已装模型，以及自定义主题化可搜索模型下拉框。
+- **更快的默认思考策略**：新增 Qwen3、豆包 Seed、Kimi K2.5、Grok 3 Mini 与中转站跨协议思考识别；混合思考模型默认自动选「极速(关)」或最低思考档位，翻译响应明显提速。
+- **默认 `Ctrl+C+C` 划词与极简快捷键页**：默认开启双击 `Ctrl+C` 划词翻译；快捷键采用防冲突默认值，首屏只铺核心入口，其余全部 16 项键位收进折叠区。
+- **简洁状态报错与无遮挡截图**：翻译/API 失败提示收口为简洁状态 + `重试 / 换引擎` + 可折叠 `详情 ▾`；截图提示条顶边变暗半透明并在光标靠近时自动淡出；帮助整合进「设置 → 帮助」。
+- **轻量化与热唤醒提速**：彻底移除废弃的 Codex CLI / OMP / ChatGPT 直连与原生 SQLite 依赖，净删 6,500+ 行代码、裁剪 13 组无用语言包（文件数减少 42%）；改用 Win32 消息窗口热键与同帧 WebView2 快照合并，并修复 `Ctrl+C+C` 划词浮窗偶发极窄的问题。
 
 详细条目见 [CHANGELOG.md](CHANGELOG.md)。
-
-**本版本有一个已知缺口**：通过本机 Codex CLI、OMP 或 ChatGPT 账号直连的引擎，目前只能在引擎页修改模型、思考档位、测试和删除；添加、登录、刷新账号、导入 Key 的入口在这一版暂时没有，随旧工作台一起移除了，新界面还没补上。已经配置好的连接不受影响。
 
 ## 版本与构建
 

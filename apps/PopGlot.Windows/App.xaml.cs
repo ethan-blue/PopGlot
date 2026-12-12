@@ -31,7 +31,6 @@ public partial class App : Application
     private Forms.ContextMenuStrip? _trayMenu;
     private Drawing.Icon? _trayIconImage;
     private HotkeyService? _hotkeys;
-    private Window? _hotkeyOwner;
     /// <summary>
     /// Dedup state for hotkey-failure surfacing: one failure cycle (first
     /// failure until recovery) balloons at most once, a changed detail only
@@ -101,7 +100,7 @@ public partial class App : Application
                 return false;
             }
             var (textRoute, _) = ProfileManager.ResolveRoutes();
-            var textApiKey = textRoute is null || textRoute.Profile.ExecutionFacts.IsManagedExecution
+            var textApiKey = textRoute is null
                 ? null
                 : (CredentialStore.HasApiKey(textRoute.CredentialTarget) ? TextRouteMenu.KeyPresent : null);
             var textRuntimeSettings = textRoute?.Profile.ToProviderSettings(coreSettings);
@@ -197,8 +196,7 @@ public partial class App : Application
             CoreBridge.Initialize();
             SyncNetworkProxyToCore(_shellSettings);
             TtsService.CleanupStaleTempFiles();
-            _hotkeyOwner = CreateHotkeyOwnerWindow();
-            _hotkeys = new HotkeyService(_hotkeyOwner);
+            _hotkeys = new HotkeyService();
             _hotkeys.Pressed += (_, action) => HandleHotkey(action);
             // C09: production readiness includes the hotkeys ACTUALLY being
             // registered — creating the service object is not enough. The
@@ -384,8 +382,7 @@ public partial class App : Application
             OutboundPolicy.LiveSettingsLoader = CoreBridge.GetSettings;
             TtsService.CleanupStaleTempFiles();
             MarkStartupStage("ttsCleanup");
-            _hotkeyOwner = CreateHotkeyOwnerWindow();
-            _hotkeys = new HotkeyService(_hotkeyOwner);
+            _hotkeys = new HotkeyService();
             _hotkeys.Pressed += (_, action) => HandleHotkey(action);
             hotkeysRegistered = _hotkeys.TryRegisterSafeDefaults(_shellSettings, out _shellSettings, out _, out _);
             MarkStartupStage("hotkeys");
@@ -1323,8 +1320,7 @@ public partial class App : Application
 
             // Initialize hotkeys BEFORE FirstRunWindow so any shortcut conflicts
             // are truthfully detected and surfaced during first-run onboarding.
-            _hotkeyOwner = CreateHotkeyOwnerWindow();
-            _hotkeys = new HotkeyService(_hotkeyOwner);
+            _hotkeys = new HotkeyService();
             _hotkeys.Pressed += (_, action) => HandleHotkey(action);
             _hotkeys.RegistrationFailed += (_, conflict) =>
             {
@@ -1416,7 +1412,7 @@ public partial class App : Application
                     !e.Args.Contains("--settings", StringComparer.OrdinalIgnoreCase) &&
                     !e.Args.Contains("--v3-ui", StringComparer.OrdinalIgnoreCase))
                 {
-                    _ = Task.Delay(600).ContinueWith(_delayTask =>
+                    _ = Task.Delay(120).ContinueWith(_delayTask =>
                     {
                         _ = Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, () =>
                         {
@@ -1727,8 +1723,6 @@ public partial class App : Application
             UninstallSelectionTriggers();
             _hotkeys?.Dispose();
             _hotkeys = null;
-            _hotkeyOwner?.Close();
-            _hotkeyOwner = null;
         }
         catch
         {
@@ -1879,21 +1873,6 @@ public partial class App : Application
         }
     }
 
-    /// <summary>
-    /// An invisible window that only receives WM_HOTKEY. Registering global
-    /// hotkeys must not require constructing the full settings window.
-    /// </summary>
-    private static Window CreateHotkeyOwnerWindow() => new()
-    {
-        ShowInTaskbar = false,
-        ShowActivated = false,
-        WindowStyle = WindowStyle.None,
-        Focusable = false,
-        Width = 0,
-        Height = 0,
-        Title = "PopGlot Hotkeys",
-    };
-
     internal static string ResolveCustomApiEnginesView(
         CustomTranslationApiOptions customApi,
         IReadOnlyList<CustomTranslationApiOptions>? savedApis = null)
@@ -1975,21 +1954,6 @@ public partial class App : Application
         if (wizard.OpenServicesRequested) ShowSettings(startAddEngineFlow: true);
     }
 
-    private void OpenOfflineHelp(Window? owner)
-    {
-        if (Windows.OfType<HelpWindow>().FirstOrDefault() is { } openHelp)
-        {
-            if (openHelp.WindowState == WindowState.Minimized) openHelp.WindowState = WindowState.Normal;
-            openHelp.Activate();
-            return;
-        }
-
-        var help = new HelpWindow();
-        if (owner is { IsVisible: true }) help.Owner = owner;
-        help.Show();
-        help.Activate();
-    }
-
     internal void ShowSettings(bool startAddEngineFlow = false, string? page = null, CustomTranslationApiOptions? customApi = null)
     {
         // Dismiss transient surfaces before navigating to settings.
@@ -2012,6 +1976,7 @@ public partial class App : Application
             "shortcuts" or "hotkey" or "hotkeys" => "shortcuts",
             "prompt" or "prompts" => "prompts",
             "privacy" or "data" => "privacy",
+            "help" or "guide" => "help",
             _ => "general",
         };
         ShowWebWorkbench("settings", enginesView: tab);
@@ -2024,9 +1989,14 @@ public partial class App : Application
             ShowSettings();
             return;
         }
-        if (action is InterfaceAction.Workbench or InterfaceAction.Library)
+        if (action is InterfaceAction.Workbench or InterfaceAction.Library or InterfaceAction.Engines)
         {
-            ShowWebWorkbench(action == InterfaceAction.Library ? "library" : "workbench");
+            ShowWebWorkbench(action switch
+            {
+                InterfaceAction.Library => "library",
+                InterfaceAction.Engines => "engines",
+                _ => "workbench",
+            });
         }
     }
 
@@ -3094,11 +3064,6 @@ public partial class App : Application
         try
         {
             _ = ProfileManager.Load();
-            var legacyNotice = ProfileManager.TakeLegacyCredentialNotice();
-            if (!string.IsNullOrWhiteSpace(legacyNotice))
-            {
-                Notify("旧 API 密钥需要重新绑定", legacyNotice, Forms.ToolTipIcon.Warning);
-            }
         }
         catch
         {
@@ -3292,7 +3257,7 @@ public partial class App : Application
                 case "engines": ShowWebWorkbench("engines"); break;
                 case "settings": ShowWebWorkbench("settings"); break;
                 case "reopenOnboarding": OpenOnboarding(_webWorkbench); break;
-                case "openOfflineHelp": OpenOfflineHelp(_webWorkbench); break;
+                case "openOfflineHelp": ShowSettings(page: "help"); break;
                 case "exit": ExitApplication(); break;
             }
         })
@@ -3660,8 +3625,6 @@ public partial class App : Application
         }
         _hotkeys?.Dispose();
         _hotkeys = null;
-        _hotkeyOwner?.Close();
-        _hotkeyOwner = null;
         if (_trayIcon is not null)
         {
             _trayIcon.Visible = false;
@@ -3741,7 +3704,7 @@ public partial class App : Application
     private const long WsCaption = 0x00C00000;
     private const int DragSelectionThresholdPx = 14;
     private const int DoubleCopyMinIntervalMs = 60;
-    private const int DoubleCopyMaxIntervalMs = 450;
+    private const int DoubleCopyMaxIntervalMs = 550;
 
     private static readonly HashSet<string> ExcludedTriggerProcesses = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -3780,12 +3743,13 @@ public partial class App : Application
     {
         UpdateMouseTriggerHook(_shellSettings.FloatingTriggerEnabled);
 
-        if (_hotkeyOwner is not null && _clipboardListenerSource is null)
+        if (_hotkeys is not null && _clipboardListenerSource is null)
         {
             try
             {
-                var hwnd = new WindowInteropHelper(_hotkeyOwner).EnsureHandle();
-                if (hwnd != 0 && HwndSource.FromHwnd(hwnd) is { } source)
+                var source = _hotkeys.MessageSource;
+                var hwnd = source.Handle;
+                if (hwnd != 0)
                 {
                     if (NativeMethods.AddClipboardFormatListener(hwnd))
                     {

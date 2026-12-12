@@ -435,18 +435,18 @@ internal static class QuickSearchLiveAndCompactTests
             Equal(Visibility.Collapsed, dictPanel.Visibility, "plain sentence hides DictionaryEntryPanel");
             Equal(Visibility.Visible, richBox.Visibility, "plain sentence falls back to ResultRichBox");
 
-            // Ctrl+K clears query cleanly without hiding window
-            window.ModifiersOverrideForTest = ModifierKeys.Control;
-            var ctrlK = new KeyEventArgs(Keyboard.PrimaryDevice, source, 0, Key.K)
+            // Alt+Shift+K (default InterfaceClearHotkey) clears query cleanly without hiding window
+            window.ModifiersOverrideForTest = ModifierKeys.Alt | ModifierKeys.Shift;
+            var clearKey = new KeyEventArgs(Keyboard.PrimaryDevice, source, 0, Key.K)
             {
-                RoutedEvent = Keyboard.KeyDownEvent,
+                RoutedEvent = Keyboard.PreviewKeyDownEvent,
             };
-            window.RaiseEvent(ctrlK);
+            window.RaiseEvent(clearKey);
             window.ModifiersOverrideForTest = null;
-            True(ctrlK.Handled, "Ctrl+K clears QuickSearch input cleanly");
-            Equal(string.Empty, window.SearchBox.Text, "Ctrl+K empties SearchBox");
-            True(window.IsVisible, "Ctrl+K must NOT close or hide QuickSearchWindow");
-            Equal(QuickSearchUiStage.Idle, window.State.Stage, "Ctrl+K resets QuickSearch state to Idle");
+            True(clearKey.Handled, "Alt+Shift+K clears QuickSearch input cleanly");
+            Equal(string.Empty, window.SearchBox.Text, "Alt+Shift+K empties SearchBox");
+            True(window.IsVisible, "Alt+Shift+K must NOT close or hide QuickSearchWindow");
+            Equal(QuickSearchUiStage.Idle, window.State.Stage, "Alt+Shift+K resets QuickSearch state to Idle");
 
             VerifyQuickSearchKeyboardAndUiContracts();
         }
@@ -677,23 +677,23 @@ internal static class QuickSearchLiveAndCompactTests
                 "failed query must enter Failed stage");
 
             executor.NextFreeResponseTask = null;
-            window.ModifiersOverrideForTest = ModifierKeys.Control;
+            window.ModifiersOverrideForTest = ModifierKeys.Alt | ModifierKeys.Shift;
             var retryKey = new KeyEventArgs(Keyboard.PrimaryDevice, source, 0, Key.R)
             {
-                RoutedEvent = Keyboard.KeyDownEvent,
+                RoutedEvent = Keyboard.PreviewKeyDownEvent,
             };
             window.SearchBox.RaiseEvent(retryKey);
-            True(retryKey.Handled, "Ctrl+R must be handled in QuickSearchWindow");
+            True(retryKey.Handled, "Alt+Shift+R must be handled in QuickSearchWindow");
             PumpUntilCondition(() => executor.FreeCalls.Count == 4 && window.State.Stage == QuickSearchUiStage.Completed,
-                "Ctrl+R must trigger retry translation");
+                "Alt+Shift+R must trigger retry translation");
 
-            // 6. Compact mode Ctrl+T does not fire hidden StyleSelectorButton
-            var previewStyle = new KeyEventArgs(Keyboard.PrimaryDevice, source, 0, Key.T)
+            // 6. Compact mode Alt+Shift+Y does not fire hidden StyleSelectorButton
+            var previewStyle = new KeyEventArgs(Keyboard.PrimaryDevice, source, 0, Key.Y)
             {
                 RoutedEvent = Keyboard.PreviewKeyDownEvent,
             };
             window.RaiseEvent(previewStyle);
-            True(!previewStyle.Handled, "Ctrl+T in Compact mode must not trigger collapsed StyleSelectorButton");
+            True(!previewStyle.Handled, "Alt+Shift+Y in Compact mode must not trigger collapsed StyleSelectorButton");
 
             // 7. Expanded mode uses filled IconCollapse (not stroked IconCaptionRestore) and shows idle guide
             window.SearchBox.Text = string.Empty;

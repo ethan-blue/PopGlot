@@ -136,6 +136,13 @@ internal sealed partial class WebWorkbenchWindow
                     await HandleBackupImportAsync(request, requestId, token);
                     break;
 
+                case "settings:loadHelpArticle":
+                {
+                    var file = ReadOptionalString(request, "file") ?? HelpArticles[0].File;
+                    PostLibraryEnginesMessage(BuildHelpArticlePayload(file, requestId), token);
+                    break;
+                }
+
                 default:
                     PostLibraryEnginesMessage(BuildSettingsStatePayload(requestId, ok: false, message: "不支持的设置操作。"), token);
                     break;
@@ -455,7 +462,11 @@ internal sealed partial class WebWorkbenchWindow
         var bindingText = ReadOptionalString(request, "binding");
         var explicitUnbind = ReadOptionalBool(request, "unbind") == true;
         if (string.IsNullOrWhiteSpace(slot) ||
-            slot is not ("selection" or "screenshot" or "fixedRegion" or "quickSearch" or "showWindow" or "closePanel"))
+            slot is not (
+                "selection" or "screenshot" or "fixedRegion" or "quickSearch" or "showWindow" or "closePanel" or
+                "ifTranslate" or "ifCopyResult" or "ifRetry" or "ifStar" or "ifSpeak" or "ifModel" or
+                "ifStyle" or "ifSwap" or "ifClear" or "ifWorkbench" or "ifLibrary" or "ifEngines" or
+                "ifSettings" or "ifTheme"))
         {
             PostLibraryEnginesMessage(BuildSettingsStatePayload(requestId, ok: false, message: "未知快捷键槽位。"), token);
             return;
@@ -496,6 +507,20 @@ internal sealed partial class WebWorkbenchWindow
             "quickSearch" => s with { QuickSearchHotkey = parsed },
             "showWindow" => s with { ShowWindowHotkey = parsed },
             "closePanel" => s with { CloseHotkey = parsed },
+            "ifTranslate" => s with { InterfaceTranslateHotkey = parsed },
+            "ifCopyResult" => s with { InterfaceCopyResultHotkey = parsed },
+            "ifRetry" => s with { InterfaceRetryHotkey = parsed },
+            "ifStar" => s with { InterfaceStarHotkey = parsed },
+            "ifSpeak" => s with { InterfaceSpeakHotkey = parsed },
+            "ifModel" => s with { InterfaceModelHotkey = parsed },
+            "ifStyle" => s with { InterfaceStyleHotkey = parsed },
+            "ifSwap" => s with { InterfaceSwapHotkey = parsed },
+            "ifClear" => s with { InterfaceClearHotkey = parsed },
+            "ifWorkbench" => s with { InterfaceWorkbenchHotkey = parsed },
+            "ifLibrary" => s with { InterfaceLibraryHotkey = parsed },
+            "ifEngines" => s with { InterfaceEnginesHotkey = parsed },
+            "ifSettings" => s with { InterfaceSettingsHotkey = parsed },
+            "ifTheme" => s with { InterfaceThemeHotkey = parsed },
             _ => s,
         });
 
@@ -516,6 +541,20 @@ internal sealed partial class WebWorkbenchWindow
             QuickSearchHotkey = HotkeyBinding.QuickSearchDefault,
             ShowWindowHotkey = HotkeyBinding.ShowWindowDefault,
             CloseHotkey = HotkeyBinding.CloseDefault,
+            InterfaceTranslateHotkey = HotkeyBinding.InterfaceTranslateDefault,
+            InterfaceCopyResultHotkey = HotkeyBinding.InterfaceCopyResultDefault,
+            InterfaceRetryHotkey = HotkeyBinding.InterfaceRetryDefault,
+            InterfaceStarHotkey = HotkeyBinding.InterfaceStarDefault,
+            InterfaceSpeakHotkey = HotkeyBinding.InterfaceSpeakDefault,
+            InterfaceModelHotkey = HotkeyBinding.InterfaceModelDefault,
+            InterfaceStyleHotkey = HotkeyBinding.InterfaceStyleDefault,
+            InterfaceSwapHotkey = HotkeyBinding.InterfaceSwapDefault,
+            InterfaceClearHotkey = HotkeyBinding.InterfaceClearDefault,
+            InterfaceWorkbenchHotkey = HotkeyBinding.InterfaceWorkbenchDefault,
+            InterfaceLibraryHotkey = HotkeyBinding.InterfaceLibraryDefault,
+            InterfaceEnginesHotkey = HotkeyBinding.InterfaceEnginesDefault,
+            InterfaceSettingsHotkey = HotkeyBinding.InterfaceSettingsDefault,
+            InterfaceThemeHotkey = HotkeyBinding.InterfaceThemeDefault,
         });
         PostLibraryEnginesMessage(BuildSettingsStatePayload(requestId, ok, message: ok ? "已恢复默认快捷键" : err), token);
     }
@@ -925,6 +964,24 @@ internal sealed partial class WebWorkbenchWindow
         new { slot = "closePanel", label = "关闭浮窗", value = shell.CloseHotkey.DisplayName, isUnset = shell.CloseHotkey.IsUnset },
     ];
 
+    private static object[] BuildInterfaceHotkeyLabels(ShellSettings shell) =>
+    [
+        new { slot = "ifTranslate", label = "执行翻译", value = shell.InterfaceTranslateHotkey.DisplayName, isUnset = shell.InterfaceTranslateHotkey.IsUnset },
+        new { slot = "ifCopyResult", label = "复制译文", value = shell.InterfaceCopyResultHotkey.DisplayName, isUnset = shell.InterfaceCopyResultHotkey.IsUnset },
+        new { slot = "ifRetry", label = "重新翻译 / 重试", value = shell.InterfaceRetryHotkey.DisplayName, isUnset = shell.InterfaceRetryHotkey.IsUnset },
+        new { slot = "ifStar", label = "收藏 / 取消收藏生词", value = shell.InterfaceStarHotkey.DisplayName, isUnset = shell.InterfaceStarHotkey.IsUnset },
+        new { slot = "ifSpeak", label = "朗读译文", value = shell.InterfaceSpeakHotkey.DisplayName, isUnset = shell.InterfaceSpeakHotkey.IsUnset },
+        new { slot = "ifModel", label = "切换引擎 / 模型", value = shell.InterfaceModelHotkey.DisplayName, isUnset = shell.InterfaceModelHotkey.IsUnset },
+        new { slot = "ifStyle", label = "切换译文风格", value = shell.InterfaceStyleHotkey.DisplayName, isUnset = shell.InterfaceStyleHotkey.IsUnset },
+        new { slot = "ifSwap", label = "互换源/目标语言", value = shell.InterfaceSwapHotkey.DisplayName, isUnset = shell.InterfaceSwapHotkey.IsUnset },
+        new { slot = "ifClear", label = "清空输入", value = shell.InterfaceClearHotkey.DisplayName, isUnset = shell.InterfaceClearHotkey.IsUnset },
+        new { slot = "ifWorkbench", label = "切换到「翻译」", value = shell.InterfaceWorkbenchHotkey.DisplayName, isUnset = shell.InterfaceWorkbenchHotkey.IsUnset },
+        new { slot = "ifLibrary", label = "切换到「词库」", value = shell.InterfaceLibraryHotkey.DisplayName, isUnset = shell.InterfaceLibraryHotkey.IsUnset },
+        new { slot = "ifEngines", label = "切换到「引擎」", value = shell.InterfaceEnginesHotkey.DisplayName, isUnset = shell.InterfaceEnginesHotkey.IsUnset },
+        new { slot = "ifSettings", label = "打开「设置」", value = shell.InterfaceSettingsHotkey.DisplayName, isUnset = shell.InterfaceSettingsHotkey.IsUnset },
+        new { slot = "ifTheme", label = "切换浅色 / 深色主题", value = shell.InterfaceThemeHotkey.DisplayName, isUnset = shell.InterfaceThemeHotkey.IsUnset },
+    ];
+
     private object BuildSettingsStatePayload(string? requestId, bool ok, string? message = null)
     {
         var shell = ShellSettingsStore.Load();
@@ -993,6 +1050,7 @@ internal sealed partial class WebWorkbenchWindow
                 customProxyUrl = ShellSettings.DisplayProxyUrl(shell.CustomProxyUrl),
             },
             hotkeys = BuildGlobalHotkeyLabels(shell),
+            interfaceHotkeys = BuildInterfaceHotkeyLabels(shell),
             fixedRegion = new
             {
                 hasActive = activeRegion is not null,
@@ -1009,6 +1067,91 @@ internal sealed partial class WebWorkbenchWindow
             },
             prompts,
             activePromptId,
+            helpArticles = HelpArticles.Select(a => new
+            {
+                title = a.Title,
+                file = a.File,
+                available = ResolveHelpArticlePath(a.File) is not null,
+            }).ToArray(),
         };
+    }
+
+    internal static readonly (string Title, string File)[] HelpArticles =
+    [
+        ("帮助首页", "index.md"),
+        ("快速上手", "getting-started.md"),
+        ("快捷键全景", "keyboard-shortcuts.md"),
+        ("翻译引擎配置", "provider-setup/index.md"),
+        ("隐私与数据安全", "privacy-and-security.md"),
+        ("故障排查", "troubleshooting.md"),
+    ];
+
+    internal static string? ResolveHelpRoot()
+    {
+        var packaged = Path.Combine(AppContext.BaseDirectory, "help");
+        if (Directory.Exists(packaged)) return packaged;
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        for (var depth = 0; depth < 8 && dir is not null; depth++, dir = dir.Parent)
+        {
+            var candidate = Path.Combine(dir.FullName, "docs", "help");
+            if (Directory.Exists(candidate)) return candidate;
+        }
+        return null;
+    }
+
+    internal static string? ResolveHelpArticlePath(string file)
+    {
+        var root = ResolveHelpRoot();
+        if (root is null) return null;
+        var full = Path.Combine(root, file.Replace('/', Path.DirectorySeparatorChar));
+        return File.Exists(full) ? full : null;
+    }
+
+    private static object BuildHelpArticlePayload(string requestedFile, string? requestId)
+    {
+        var entry = HelpArticles.FirstOrDefault(a =>
+            string.Equals(a.File, requestedFile, StringComparison.OrdinalIgnoreCase));
+        if (string.IsNullOrEmpty(entry.File))
+        {
+            entry = HelpArticles[0];
+        }
+        var path = ResolveHelpArticlePath(entry.File);
+        if (path is null)
+        {
+            return new
+            {
+                type = "settings:helpArticle",
+                requestId,
+                ok = false,
+                file = entry.File,
+                title = entry.Title,
+                markdown = $"# {entry.Title}\n\n本机离线文档（{entry.File}）未找到，请确认已解压完整安装包。",
+            };
+        }
+        try
+        {
+            var md = File.ReadAllText(path);
+            return new
+            {
+                type = "settings:helpArticle",
+                requestId,
+                ok = true,
+                file = entry.File,
+                title = entry.Title,
+                markdown = md,
+            };
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return new
+            {
+                type = "settings:helpArticle",
+                requestId,
+                ok = false,
+                file = entry.File,
+                title = entry.Title,
+                markdown = $"# {entry.Title}\n\n无法读取本机文档：{ex.Message}",
+            };
+        }
     }
 }

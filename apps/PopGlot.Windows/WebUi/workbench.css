@@ -24,7 +24,7 @@ body {
   min-height: 0;
   height: 100%;
   width: 100%;
-  grid-template-columns: 44px minmax(0, 1fr);
+  grid-template-columns: 48px minmax(0, 1fr);
 }
 
 .wb-main-stage {
@@ -504,38 +504,14 @@ html[data-maximized] .win-resize-grip {
   box-shadow: inset 0 -2px 0 var(--accent);
 }
 
-/* Concise visual Help / Guide pane */
-.help-topbar-title {
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--fg);
-}
-
-.guide-body {
-  gap: 10px;
-}
-
+/* Help quick-start cards inside Settings -> Help */
 .help-card {
-  padding: 10px 12px;
+  padding: 12px 14px;
   margin-bottom: 0;
   display: flex;
   flex-direction: column;
   gap: 8px;
   flex-shrink: 0;
-}
-
-.help-card-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.help-card-head h2 {
-  margin: 0;
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--fg);
 }
 
 .help-flow-list {
@@ -547,16 +523,16 @@ html[data-maximized] .win-resize-grip {
 .help-flow-row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 8px;
+  gap: 10px;
+  padding: 7px 10px;
   border-radius: var(--r-sm);
   background: var(--bg-subtle);
   border: 1px solid var(--border);
 }
 
 .help-flow-icon {
-  width: 24px;
-  height: 24px;
+  width: 26px;
+  height: 26px;
   border-radius: var(--r-xs);
   background: var(--bg-card);
   border: 1px solid var(--border);
@@ -572,61 +548,77 @@ html[data-maximized] .win-resize-grip {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 1px;
-  font-size: 12px;
-  line-height: 1.35;
+  gap: 2px;
+  font-size: 12.5px;
+  line-height: 1.4;
 }
 
 .help-flow-text strong {
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 600;
   color: var(--fg);
 }
 
 .help-flow-text .dim {
-  font-size: 11px;
-  line-height: 1.4;
+  font-size: 11.5px;
+  line-height: 1.45;
 }
 
-.help-kbd-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+.err-compact {
+  display: flex;
+  flex-direction: column;
   gap: 6px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  border: 1px solid rgba(223, 112, 122, 0.28);
+  background: rgba(223, 112, 122, 0.06);
 }
-
-.help-kbd-item {
+.err-compact-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
+}
+.err-compact-badge {
+  display: inline-flex;
+  align-items: center;
   gap: 6px;
-  padding: 5px 8px;
-  border-radius: var(--r-xs);
-  background: var(--bg-subtle);
-  border: 1px solid var(--border);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--danger);
+}
+.err-compact-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.err-compact-details {
   font-size: 11.5px;
   color: var(--fg-muted);
-  min-width: 0;
 }
-
-.help-kbd-item span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.err-compact-details > summary {
+  cursor: pointer;
+  user-select: none;
+  color: var(--fg-dim);
+  font-size: 11px;
+  list-style: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
-
-.help-kbd-item kbd {
-  flex-shrink: 0;
-  white-space: nowrap;
+.err-compact-details > summary::-webkit-details-marker { display: none; }
+.err-compact-details > summary::after {
+  content: '▾';
+  font-size: 10px;
 }
-
-.guide-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+.err-compact-details[open] > summary::after {
+  content: '▴';
 }
-
-@media (max-width: 440px) {
-  .help-kbd-grid {
-    grid-template-columns: 1fr;
-  }
+.err-compact-body {
+  margin-top: 5px;
+  padding-top: 5px;
+  border-top: 1px solid var(--border);
+  line-height: 1.5;
+  word-break: break-word;
+  color: var(--fg-muted);
 }

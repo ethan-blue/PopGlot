@@ -80,20 +80,29 @@ internal sealed record HotkeyBinding(uint Modifiers, uint VirtualKey)
     public const uint ModShift = 0x0004;
     public const uint ModWin = 0x0008;
 
-    public static HotkeyBinding SelectionDefault => new(ModControl | ModAlt, 0x57); // Ctrl+Alt+W
-    public static HotkeyBinding ScreenshotDefault => new(ModControl | ModAlt, 0x20); // Ctrl+Alt+Space
-    public static HotkeyBinding CloseDefault => new(ModControl | ModAlt, 0x58); // Ctrl+Alt+X
-    public static HotkeyBinding ShowWindowDefault => new(ModControl | ModAlt, 0x4F); // Ctrl+Alt+O
-    public static HotkeyBinding InterfaceWorkbenchDefault => new(ModControl, 0x31);
-    public static HotkeyBinding InterfaceLibraryDefault => new(ModControl, 0x32);
-    public static HotkeyBinding InterfaceSettingsDefault => new(ModControl, 0xBC);
-    public static HotkeyBinding InterfaceTranslateDefault => new(ModControl, 0x0D);
-    public static HotkeyBinding InterfaceSpeakDefault => new(ModControl, 0x50);
-    public static HotkeyBinding InterfaceModelDefault => new(ModControl, 0x4D); // Ctrl+M
-    public static HotkeyBinding InterfaceStyleDefault => new(ModControl, 0x54); // Ctrl+T
-    public static HotkeyBinding InterfaceSwapDefault => new(ModControl, 0x4C);  // Ctrl+L
-    public static HotkeyBinding QuickSearchDefault => new(ModControl | ModAlt, 0x51); // Ctrl+Alt+Q
-    public static HotkeyBinding FixedRegionDefault => new(ModControl | ModShift, 0x47); // Ctrl+Shift+G
+    // Conflict-free global hotkey defaults (Ctrl+Alt+Shift+... avoids WeChat/QQ/VS Code/Chrome/IDE/IME defaults).
+    public static HotkeyBinding SelectionDefault => new(ModControl | ModAlt | ModShift, 0x44); // Ctrl+Alt+Shift+D
+    public static HotkeyBinding ScreenshotDefault => new(ModControl | ModAlt | ModShift, 0x53); // Ctrl+Alt+Shift+S
+    public static HotkeyBinding FixedRegionDefault => new(ModControl | ModAlt | ModShift, 0x46); // Ctrl+Alt+Shift+F
+    public static HotkeyBinding QuickSearchDefault => new(ModControl | ModAlt | ModShift, 0x51); // Ctrl+Alt+Shift+Q
+    public static HotkeyBinding ShowWindowDefault => new(ModControl | ModAlt | ModShift, 0x4F); // Ctrl+Alt+Shift+O
+    public static HotkeyBinding CloseDefault => new(ModControl | ModAlt | ModShift, 0x58); // Ctrl+Alt+Shift+X
+
+    // Conflict-free in-app task shortcut defaults (Alt+Shift+... avoids Ctrl+S/R/T/P/L/M/K/1/2 browser & editor conflicts).
+    public static HotkeyBinding InterfaceTranslateDefault => new(ModControl, 0x0D); // Ctrl+Enter
+    public static HotkeyBinding InterfaceCopyResultDefault => new(ModAlt | ModShift, 0x43); // Alt+Shift+C
+    public static HotkeyBinding InterfaceRetryDefault => new(ModAlt | ModShift, 0x52); // Alt+Shift+R
+    public static HotkeyBinding InterfaceStarDefault => new(ModAlt | ModShift, 0x42); // Alt+Shift+B
+    public static HotkeyBinding InterfaceSpeakDefault => new(ModAlt | ModShift, 0x50); // Alt+Shift+P
+    public static HotkeyBinding InterfaceModelDefault => new(ModAlt | ModShift, 0x4D); // Alt+Shift+M
+    public static HotkeyBinding InterfaceStyleDefault => new(ModAlt | ModShift, 0x59); // Alt+Shift+Y
+    public static HotkeyBinding InterfaceSwapDefault => new(ModAlt | ModShift, 0x4C); // Alt+Shift+L
+    public static HotkeyBinding InterfaceClearDefault => new(ModAlt | ModShift, 0x4B); // Alt+Shift+K
+    public static HotkeyBinding InterfaceWorkbenchDefault => new(ModAlt | ModShift, 0x31); // Alt+Shift+1
+    public static HotkeyBinding InterfaceLibraryDefault => new(ModAlt | ModShift, 0x32); // Alt+Shift+2
+    public static HotkeyBinding InterfaceEnginesDefault => new(ModAlt | ModShift, 0x33); // Alt+Shift+3
+    public static HotkeyBinding InterfaceSettingsDefault => new(ModAlt | ModShift, 0x34); // Alt+Shift+4
+    public static HotkeyBinding InterfaceThemeDefault => new(ModAlt | ModShift, 0x54); // Alt+Shift+T
 
     /// <summary>
     /// Explicitly unbound: the action keeps working from its UI entry, just
@@ -353,7 +362,13 @@ internal sealed record ShellSettings(
     string? ActiveCustomTranslationApiId = null,
     ComparisonSettings? TranslationComparison = null,
     bool FloatingTriggerEnabled = false,
-    bool DoubleCopyTranslateEnabled = false)
+    bool DoubleCopyTranslateEnabled = true,
+    HotkeyBinding? InterfaceCopyResultHotkey = null,
+    HotkeyBinding? InterfaceRetryHotkey = null,
+    HotkeyBinding? InterfaceStarHotkey = null,
+    HotkeyBinding? InterfaceClearHotkey = null,
+    HotkeyBinding? InterfaceEnginesHotkey = null,
+    HotkeyBinding? InterfaceThemeHotkey = null)
 {
     public const int DefaultLiveTranslateDelayMs = 500;
     public const double DefaultQuickSearchExpandedWidth = 660;
@@ -492,6 +507,18 @@ internal sealed record ShellSettings(
         InterfaceTranslateHotkey ?? HotkeyBinding.InterfaceTranslateDefault;
     public HotkeyBinding InterfaceSpeakHotkey { get; init; } =
         InterfaceSpeakHotkey ?? HotkeyBinding.InterfaceSpeakDefault;
+    public HotkeyBinding InterfaceCopyResultHotkey { get; init; } =
+        InterfaceCopyResultHotkey ?? HotkeyBinding.InterfaceCopyResultDefault;
+    public HotkeyBinding InterfaceRetryHotkey { get; init; } =
+        InterfaceRetryHotkey ?? HotkeyBinding.InterfaceRetryDefault;
+    public HotkeyBinding InterfaceStarHotkey { get; init; } =
+        InterfaceStarHotkey ?? HotkeyBinding.InterfaceStarDefault;
+    public HotkeyBinding InterfaceClearHotkey { get; init; } =
+        InterfaceClearHotkey ?? HotkeyBinding.InterfaceClearDefault;
+    public HotkeyBinding InterfaceEnginesHotkey { get; init; } =
+        InterfaceEnginesHotkey ?? HotkeyBinding.InterfaceEnginesDefault;
+    public HotkeyBinding InterfaceThemeHotkey { get; init; } =
+        InterfaceThemeHotkey ?? HotkeyBinding.InterfaceThemeDefault;
 
     public const int CurrentSchemaVersion = 3;
 
@@ -569,14 +596,20 @@ internal sealed record ShellSettings(
 
         var interfaceKeys = new (string Name, HotkeyBinding Binding)[]
         {
-            ("切换当前模型", current.InterfaceModelHotkey),
-            ("切换风格", current.InterfaceStyleHotkey),
+            ("切换当前引擎", current.InterfaceModelHotkey),
+            ("切换译文风格", current.InterfaceStyleHotkey),
             ("互换源/目标语言", current.InterfaceSwapHotkey),
-            ("打开工作台", current.InterfaceWorkbenchHotkey),
-            ("打开资料库", current.InterfaceLibraryHotkey),
+            ("切换到翻译页", current.InterfaceWorkbenchHotkey),
+            ("切换到词库页", current.InterfaceLibraryHotkey),
+            ("切换到引擎页", current.InterfaceEnginesHotkey),
             ("打开设置", current.InterfaceSettingsHotkey),
-            ("发起翻译", current.InterfaceTranslateHotkey),
-            ("朗读", current.InterfaceSpeakHotkey),
+            ("执行翻译", current.InterfaceTranslateHotkey),
+            ("朗读译文", current.InterfaceSpeakHotkey),
+            ("复制译文", current.InterfaceCopyResultHotkey),
+            ("重新翻译", current.InterfaceRetryHotkey),
+            ("收藏生词", current.InterfaceStarHotkey),
+            ("清空输入", current.InterfaceClearHotkey),
+            ("切换深浅主题", current.InterfaceThemeHotkey),
         };
 
         var allActions = new[]
@@ -693,7 +726,7 @@ internal sealed record ShellSettings(
             }
             if (InterfaceKeys.IsFixedAction(binding))
             {
-                return $"{ActionName(action)}的快捷键“{binding.DisplayName}”与保留的复制、收藏或重试快捷键冲突。";
+                return $"{ActionName(action)}的快捷键“{binding.DisplayName}”与系统保留快捷键冲突。";
             }
         }
 
@@ -708,14 +741,20 @@ internal sealed record ShellSettings(
         // All interface actions share one collision domain with global hotkeys.
         var interfaceKeys = new (string Name, HotkeyBinding Binding)[]
         {
-            ("切换当前模型", InterfaceModelHotkey),
-            ("切换风格", InterfaceStyleHotkey),
+            ("切换当前引擎", InterfaceModelHotkey),
+            ("切换译文风格", InterfaceStyleHotkey),
             ("互换源/目标语言", InterfaceSwapHotkey),
-            ("打开工作台", InterfaceWorkbenchHotkey),
-            ("打开资料库", InterfaceLibraryHotkey),
+            ("切换到翻译页", InterfaceWorkbenchHotkey),
+            ("切换到词库页", InterfaceLibraryHotkey),
+            ("切换到引擎页", InterfaceEnginesHotkey),
             ("打开设置", InterfaceSettingsHotkey),
-            ("发起翻译", InterfaceTranslateHotkey),
-            ("朗读", InterfaceSpeakHotkey),
+            ("执行翻译", InterfaceTranslateHotkey),
+            ("朗读译文", InterfaceSpeakHotkey),
+            ("复制译文", InterfaceCopyResultHotkey),
+            ("重新翻译", InterfaceRetryHotkey),
+            ("收藏生词", InterfaceStarHotkey),
+            ("清空输入", InterfaceClearHotkey),
+            ("切换深浅主题", InterfaceThemeHotkey),
         };
         foreach (var (name, binding) in interfaceKeys)
         {
@@ -1006,7 +1045,13 @@ internal static class ShellSettingsStore
             string.IsNullOrWhiteSpace(persisted.ActiveCustomTranslationApiId) ? null : persisted.ActiveCustomTranslationApiId.Trim(),
             persistedComparison,
             persisted.FloatingTriggerEnabled ?? defaults.FloatingTriggerEnabled,
-            persisted.DoubleCopyTranslateEnabled ?? defaults.DoubleCopyTranslateEnabled);
+            persisted.DoubleCopyTranslateEnabled ?? defaults.DoubleCopyTranslateEnabled,
+            HotkeyBinding.Parse(persisted.InterfaceCopyResultHotkey, defaults.InterfaceCopyResultHotkey),
+            HotkeyBinding.Parse(persisted.InterfaceRetryHotkey, defaults.InterfaceRetryHotkey),
+            HotkeyBinding.Parse(persisted.InterfaceStarHotkey, defaults.InterfaceStarHotkey),
+            HotkeyBinding.Parse(persisted.InterfaceClearHotkey, defaults.InterfaceClearHotkey),
+            HotkeyBinding.Parse(persisted.InterfaceEnginesHotkey, defaults.InterfaceEnginesHotkey),
+            HotkeyBinding.Parse(persisted.InterfaceThemeHotkey, defaults.InterfaceThemeHotkey));
 
             lock (CacheLock)
             {
@@ -1170,7 +1215,13 @@ internal static class ShellSettingsStore
             string.IsNullOrWhiteSpace(settings.ActiveCustomTranslationApiId) ? null : settings.ActiveCustomTranslationApiId.Trim(),
             storedComparison,
             settings.FloatingTriggerEnabled,
-            settings.DoubleCopyTranslateEnabled);
+            settings.DoubleCopyTranslateEnabled,
+            settings.InterfaceCopyResultHotkey.Serialize(),
+            settings.InterfaceRetryHotkey.Serialize(),
+            settings.InterfaceStarHotkey.Serialize(),
+            settings.InterfaceClearHotkey.Serialize(),
+            settings.InterfaceEnginesHotkey.Serialize(),
+            settings.InterfaceThemeHotkey.Serialize());
 
         // Write through a temporary file so a crash mid-write cannot leave the
         // user without settings on the next launch: exclusive-access write,
@@ -1347,7 +1398,13 @@ internal static class ShellSettingsStore
         string? ActiveCustomTranslationApiId = null,
         ComparisonSettings? TranslationComparison = null,
         bool? FloatingTriggerEnabled = null,
-        bool? DoubleCopyTranslateEnabled = null);
+        bool? DoubleCopyTranslateEnabled = null,
+        string? InterfaceCopyResultHotkey = null,
+        string? InterfaceRetryHotkey = null,
+        string? InterfaceStarHotkey = null,
+        string? InterfaceClearHotkey = null,
+        string? InterfaceEnginesHotkey = null,
+        string? InterfaceThemeHotkey = null);
 }
 
 internal readonly record struct ProxyConfig(

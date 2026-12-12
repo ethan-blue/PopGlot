@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using PopGlot.Windows.Services.AiConnections;
 
 namespace PopGlot.Windows.Services;
 
@@ -126,8 +125,6 @@ internal sealed record EngineProfileDto(
     string Name,
     string ShortName,
     string BrandKey,
-    string ExecutionKind,
-    bool IsManagedExecution,
     string ProviderType,
     string ApiBaseUrl,
     string TextEndpoint,
@@ -338,6 +335,23 @@ internal sealed record TestEngineProfileCommand(
     string? CompatibleModelId = null,
     bool? AllowInsecureTls = null);
 
+internal sealed record EngineModelsPayload(
+    string Type,
+    string? RequestId,
+    string? ViewKey,
+    bool Ok,
+    string? Message,
+    IReadOnlyList<string> Models);
+
+internal sealed record FetchModelsCommand(
+    string? ViewKey,
+    string? Id,
+    string? ProviderType,
+    string? ApiBaseUrl,
+    string? ApiKey,
+    bool ClearKey = false,
+    bool? AllowLanEndpoints = null);
+
 internal sealed record AssessEngineDraftCommand(
     string? ViewKey,
     string? Id,
@@ -372,8 +386,6 @@ internal sealed class LibraryAndEnginesDependencies
         CoreBridge.UpdateSettingsAsync;
     public Func<ProviderSettings, string, Task<TranslationResponse>> TestConnectionDraftAsync { get; init; } =
         (draft, key) => CoreBridge.TestConnectionDraftAsync(draft, key);
-    public Func<ProviderProfile, CancellationToken, Task<TranslationResponse>> TestManagedProfileAsync { get; init; } =
-        (profile, ct) => CliTranslationExecutor.Stream(profile, "Hello world", "en", "zh", null, ct).Completion;
     public Func<FreeEngineProvider, bool, FreeEngineAuthorization?, Task<FreeTranslateService.FreeEngineHealth>> ProbeFreeRouteAsync { get; init; } =
         (provider, force, auth) => FreeTranslateService.GetHealthAsync(provider, force, auth);
     public Func<string, bool> HasApiKey { get; init; } = target => CredentialStore.HasApiKey(target);
@@ -1413,8 +1425,7 @@ internal sealed class LibraryAndEnginesAdapter
         CoreProductConfig config,
         IReadOnlyList<ComparisonEngineRef> comparisonEngines)
     {
-        var isManaged = profile.ExecutionFacts.IsManagedExecution;
-        var hasKey = !isManaged && SafeHasProfileKey(profile, config);
+        var hasKey = SafeHasProfileKey(profile, config);
         var isActive = !config.PreferFreeEngine &&
             string.Equals(config.ActiveProfileId, profile.Id, StringComparison.Ordinal) &&
             profile.IsEnabled;
@@ -1433,7 +1444,7 @@ internal sealed class LibraryAndEnginesAdapter
 
         var currentFingerprint = ProfileVerification.EvidenceFingerprint(
             profile,
-            isManaged ? false : (profile.IsLocal || ProviderSettings.IsLocalBaseUrl(profile.ApiBaseUrl) || hasKey));
+            profile.IsLocal || ProviderSettings.IsLocalBaseUrl(profile.ApiBaseUrl) || hasKey);
         var validEvidence = !string.IsNullOrWhiteSpace(profile.LastTestFingerprint) &&
             string.Equals(profile.LastTestFingerprint, currentFingerprint, StringComparison.Ordinal);
         var outcome = validEvidence ? profile.LastTestOutcome : null;
@@ -1481,8 +1492,6 @@ internal sealed class LibraryAndEnginesAdapter
             Name: profile.Name,
             ShortName: TextRouteMenu.ShortName(profile),
             BrandKey: ResolveBrandKeyForProfile(profile),
-            ExecutionKind: profile.ExecutionKind,
-            IsManagedExecution: isManaged,
             ProviderType: profile.ProviderType.ToString(),
             ApiBaseUrl: profile.ApiBaseUrl,
             TextEndpoint: profile.TextEndpoint,
@@ -1543,20 +1552,7 @@ internal sealed class LibraryAndEnginesAdapter
         }
         if (cmd.TextModel is not null)
         {
-            var trimmedModel = cmd.TextModel.Trim();
-            probe.TextModel = trimmedModel;
-            if (probe.ResolvedExecutionKind == AiConnections.EngineExecutionKind.ChatGptDirect && probe.DirectConnection is not null)
-            {
-                probe.DirectConnection.ModelId = trimmedModel;
-            }
-            else if (probe.CliConnection is not null)
-            {
-                probe.CliConnection.ModelId = trimmedModel;
-                probe.CliConnection.ModelCapability = ManagedModelCapabilityCatalog.ResolveForModelChange(
-                    probe.ResolvedExecutionKind,
-                    probe.CliConnection,
-                    trimmedModel);
-            }
+            probe.TextModel = cmd.TextModel.Trim();
         }
         if (cmd.ReasoningLevel is not null)
         {
@@ -1582,6 +1578,73 @@ internal sealed class LibraryAndEnginesAdapter
             requestId,
             cmd.ViewKey,
             GenerationCapabilityCoordinator.ToCapabilitySummary(assessment));
+    }
+
+    public async Task<EngineModelsPayload> FetchModelsAsync(
+        FetchModelsCommand cmd,
+        string? requestId = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(cmd);
+        try
+        {
+            var config = _deps.LoadConfig();
+            var existing = !string.IsNullOrWhiteSpace(cmd.Id)
+                ? config.Profiles.FirstOrDefault(p => string.Equals(p.Id, cmd.Id.Trim(), StringComparison.Ordinal))
+                : null;
+            var baseUrl = (cmd.ApiBaseUrl ?? existing?.ApiBaseUrl ?? string.Empty).Trim();
+            if (string.IsNullOrWhiteSpace(baseUrl))
+            {
+                return new EngineModelsPayload("engines:models", requestId, cmd.ViewKey, false, "请先填写服务地址（Base URL）。", []);
+            }
+            if (!Enum.TryParse<ProviderType>(cmd.ProviderType, ignoreCase: true, out var providerType))
+            {
+                providerType = existing?.ProviderType ?? ProviderType.OpenAiCompatible;
+            }
+            var apiKey = CredentialOriginBinding.ResolveDraftApiKey(
+                cmd.ApiKey,
+                cmd.ClearKey,
+                existing,
+                baseUrl,
+                profile =>
+                {
+                    var target = ProfileManager.ResolveCredentialTargetFor(profile);
+                    return string.IsNullOrWhiteSpace(target) ? null : _deps.LoadApiKey(target);
+                }) ?? string.Empty;
+
+            var core = _deps.GetCoreSettings();
+            var probeSettings = core with
+            {
+                ProviderType = providerType,
+                ApiBaseUrl = baseUrl,
+                AllowLanEndpoints = cmd.AllowLanEndpoints ?? existing?.AllowLanEndpoints ?? core.AllowLanEndpoints,
+                ExtraHeaders = existing?.ExtraHeaders ?? new Dictionary<string, string>(),
+                AnthropicVersion = existing?.AnthropicVersion ?? core.AnthropicVersion,
+            };
+
+            var catalog = await ModelCatalogService.FetchAsync(probeSettings, apiKey, cancellationToken).ConfigureAwait(false);
+            var ids = catalog.Models
+                .Select(m => m.Id)
+                .Where(id => !string.IsNullOrWhiteSpace(id))
+                .Distinct(StringComparer.Ordinal)
+                .Take(200)
+                .ToArray();
+            return new EngineModelsPayload(
+                "engines:models",
+                requestId,
+                cmd.ViewKey,
+                true,
+                ModelCatalogMessages.DescribeLoad(ids.Length),
+                ids);
+        }
+        catch (OperationCanceledException)
+        {
+            return new EngineModelsPayload("engines:models", requestId, cmd.ViewKey, false, "已取消拉取模型列表。", []);
+        }
+        catch (Exception ex)
+        {
+            return new EngineModelsPayload("engines:models", requestId, cmd.ViewKey, false, SecretRedactor.Redact(ex.Message), []);
+        }
     }
 
     private TrayPreviewDto BuildTrayPreview(
@@ -1730,10 +1793,6 @@ internal sealed class LibraryAndEnginesAdapter
         if (editingId is not null && existing is null)
         {
             return GetEnginesState(requestId, ok: false, message: "该引擎已被删除，请刷新列表。");
-        }
-        if (existing is not null && existing.ExecutionFacts.IsManagedExecution)
-        {
-            return GetEnginesState(requestId, ok: false, message: "托管连接（Codex/OMP/ChatGPT）请在上方直接更新执行模型。");
         }
 
         var (profileId, credentialTarget) = ProfileManager.ResolveSaveTarget(config, editingId);
@@ -2098,104 +2157,6 @@ internal sealed class LibraryAndEnginesAdapter
             var existing = profileId is not null
                 ? config.Profiles.FirstOrDefault(p => string.Equals(p.Id, profileId, StringComparison.Ordinal))
                 : null;
-
-            if (existing is not null && existing.ExecutionFacts.IsManagedExecution)
-            {
-                var managedDraft = existing.Clone();
-                if (!string.IsNullOrWhiteSpace(cmd.TextModel))
-                {
-                    var draftModel = cmd.TextModel.Trim();
-                    managedDraft.TextModel = draftModel;
-                    if (managedDraft.ResolvedExecutionKind == AiConnections.EngineExecutionKind.ChatGptDirect && managedDraft.DirectConnection is not null)
-                    {
-                        managedDraft.DirectConnection.ModelId = draftModel;
-                    }
-                    else if (managedDraft.CliConnection is not null)
-                    {
-                        managedDraft.CliConnection.ModelId = draftModel;
-                        managedDraft.CliConnection.ModelCapability = ManagedModelCapabilityCatalog.ResolveForModelChange(
-                            managedDraft.ResolvedExecutionKind,
-                            managedDraft.CliConnection,
-                            draftModel);
-                    }
-                }
-                if (cmd.ReasoningLevel is not null)
-                {
-                    managedDraft.ReasoningLevel = ServiceDraftCoordinator.NormalizeReasoningLevel(cmd.ReasoningLevel);
-                }
-                var managedAssessment = GenerationCapabilityCoordinator.AssessManaged(managedDraft);
-                if (!managedAssessment.IsValid)
-                {
-                    var conflict = managedAssessment.ConflictReason ?? "思考配置不受支持。";
-                    return (new EngineTestResultPayload("engines:test-result", requestId, existing.Id, false, "policy", null, conflict,
-                        ProtocolLabel: GenerationCapabilityCoordinator.DescribeProtocolName(ProviderType.OpenAiResponses, managedDraft.ResolvedExecutionKind),
-                        ModelId: TextRouteMenu.ModelName(managedDraft),
-                        EffectiveReasoning: managedAssessment.WireControlPreview,
-                        HasResponseBody: false,
-                        UpstreamConfirmed: false,
-                        Detail: conflict),
-                        GetEnginesState(requestId, ok: false, message: conflict));
-                }
-
-                var draftMatchesSaved = string.Equals(
-                    ProfileVerification.EvidenceFingerprint(managedDraft, false),
-                    ProfileVerification.EvidenceFingerprint(existing, false),
-                    StringComparison.Ordinal);
-                var sw = Stopwatch.StartNew();
-                try
-                {
-                    var response = await _deps.TestManagedProfileAsync(managedDraft, cancellationToken).ConfigureAwait(false);
-                    sw.Stop();
-                    var summary = GenerationCapabilityCoordinator.SummarizeTestOutcome(managedDraft, null, response);
-                    if (response.Result.IsPartial || string.IsNullOrWhiteSpace(response.Result.TranslatedText))
-                    {
-                        var failMsg = TranslationStatusText.FailureReason(response.Result.Warnings) ?? "连接测试未完整返回";
-                        // A saved configuration that now answers incompletely must not keep its old success mark.
-                        if (draftMatchesSaved)
-                        {
-                            var lease = ProfileVerification.Capture(existing, false);
-                            ProfileManager.TryPatchVerification(lease, "fail", DateTime.UtcNow);
-                        }
-                        var failRes = new EngineTestResultPayload("engines:test-result", requestId, existing.Id, false, "fail", sw.ElapsedMilliseconds, failMsg,
-                            summary.ProtocolLabel, summary.ModelId, summary.EffectiveReasoning, summary.HasBody, summary.UpstreamConfirmed, summary.FinishReason, summary.StatusCode, summary.Detail);
-                        return (failRes, GetEnginesState(requestId, ok: false, message: failMsg));
-                    }
-                    if (draftMatchesSaved)
-                    {
-                        lock (_latencyGate) { _sessionProfileLatencies[existing.Id] = sw.ElapsedMilliseconds; }
-                        var lease = ProfileVerification.Capture(existing, false);
-                        ProfileManager.TryPatchVerification(lease, "ok", DateTime.UtcNow);
-                    }
-                    var okMsg = draftMatchesSaved
-                        ? $"{managedDraft.Name} 连接正常（{TranslationElapsedText.ForMilliseconds(sw.ElapsedMilliseconds)}）"
-                        : $"{managedDraft.Name}（未保存草稿）测试通过（{TranslationElapsedText.ForMilliseconds(sw.ElapsedMilliseconds)}）";
-                    return (new EngineTestResultPayload("engines:test-result", requestId, existing.Id, true, "ok", sw.ElapsedMilliseconds, okMsg,
-                        summary.ProtocolLabel, summary.ModelId, summary.EffectiveReasoning, summary.HasBody, summary.UpstreamConfirmed, summary.FinishReason, summary.StatusCode, summary.Detail),
-                        GetEnginesState(requestId, ok: true, message: okMsg));
-                }
-                catch (Exception ex)
-                {
-                    sw.Stop();
-                    var outcome = ConnectionTestDiagnostics.Classify(ex);
-                    // Same contract as the HTTP path: a failed re-test of the saved configuration
-                    // replaces the recorded evidence, except for a cancel, which proves nothing.
-                    if (draftMatchesSaved && ConnectionTestDiagnostics.ShouldRecordEvidence(outcome))
-                    {
-                        var lease = ProfileVerification.Capture(existing, false);
-                        ProfileManager.TryPatchVerification(lease, outcome, DateTime.UtcNow);
-                    }
-                    var detail = ConnectionTestDiagnostics.DescribeBackendDetail(ex, outcome);
-                    var msg = $"{managedDraft.Name} · {ConnectionTestDiagnostics.DescribeBackendSummary(ex, outcome)}";
-                    return (new EngineTestResultPayload("engines:test-result", requestId, existing.Id, false, outcome, sw.ElapsedMilliseconds, msg,
-                        ProtocolLabel: GenerationCapabilityCoordinator.DescribeProtocolName(ProviderType.OpenAiResponses, managedDraft.ResolvedExecutionKind),
-                        ModelId: TextRouteMenu.ModelName(managedDraft),
-                        EffectiveReasoning: managedAssessment.WireControlPreview,
-                        HasResponseBody: false,
-                        UpstreamConfirmed: false,
-                        Detail: detail),
-                        GetEnginesState(requestId, ok: false, message: msg));
-                }
-            }
 
             var baseUrl = (cmd.ApiBaseUrl ?? existing?.ApiBaseUrl ?? string.Empty).Trim();
             var textModel = (cmd.TextModel ?? existing?.TextModel ?? string.Empty).Trim();
@@ -2622,82 +2583,6 @@ internal sealed class LibraryAndEnginesAdapter
         return GetEnginesState(requestId, ok: true, message: msg);
     }
 
-    public async Task<EnginesStatePayload> UpdateManagedProfileModelAsync(
-        string? id,
-        string? modelId,
-        string? requestId = null,
-        string? reasoningLevel = null)
-    {
-        if (string.IsNullOrWhiteSpace(id))
-        {
-            return GetEnginesState(requestId, ok: false, message: "引擎 ID 不能为空。");
-        }
-
-        var trimmedId = id.Trim();
-        var trimmedModel = (modelId ?? string.Empty).Trim();
-        if (string.IsNullOrWhiteSpace(trimmedModel))
-        {
-            return GetEnginesState(requestId, ok: false, message: "模型名不能为空。");
-        }
-
-        var config = _deps.LoadConfig();
-        var existing = config.Profiles.FirstOrDefault(p => string.Equals(p.Id, trimmedId, StringComparison.Ordinal));
-        if (existing is null)
-        {
-            return GetEnginesState(requestId, ok: false, message: "该引擎已不存在，请刷新列表。");
-        }
-
-        var preview = existing.Clone();
-        if (preview.ResolvedExecutionKind == EngineExecutionKind.ChatGptDirect && preview.DirectConnection is not null)
-        {
-            preview.DirectConnection.ModelId = trimmedModel;
-            preview.TextModel = trimmedModel;
-        }
-        else if (preview.CliConnection is not null)
-        {
-            preview.CliConnection.ModelId = trimmedModel;
-            preview.CliConnection.ModelCapability = ManagedModelCapabilityCatalog.ResolveForModelChange(
-                preview.ResolvedExecutionKind,
-                preview.CliConnection,
-                trimmedModel);
-            preview.TextModel = trimmedModel;
-        }
-        else
-        {
-            return GetEnginesState(requestId, ok: false, message: "此托管连接不支持修改模型。");
-        }
-        if (reasoningLevel is not null)
-        {
-            preview.ReasoningLevel = ServiceDraftCoordinator.NormalizeReasoningLevel(reasoningLevel);
-        }
-        var assessed = GenerationCapabilityCoordinator.AssessManaged(preview);
-        if (!assessed.IsValid)
-        {
-            return GetEnginesState(requestId, ok: false, message: assessed.ConflictReason ?? "思考配置不受支持。");
-        }
-
-        if (existing.ResolvedExecutionKind == EngineExecutionKind.ChatGptDirect && existing.DirectConnection is not null)
-        {
-            existing.DirectConnection.ModelId = trimmedModel;
-        }
-        else if (existing.CliConnection is not null)
-        {
-            existing.CliConnection.ModelId = trimmedModel;
-            existing.CliConnection.ModelCapability = ManagedModelCapabilityCatalog.ResolveForModelChange(
-                existing.ResolvedExecutionKind,
-                existing.CliConnection,
-                trimmedModel);
-        }
-        existing.TextModel = trimmedModel;
-        if (reasoningLevel is not null)
-        {
-            existing.ReasoningLevel = ServiceDraftCoordinator.NormalizeReasoningLevel(reasoningLevel);
-        }
-
-        await _deps.SaveConfigAsync(config).ConfigureAwait(false);
-        return GetEnginesState(requestId, ok: true, message: $"已更新「{existing.Name}」配置（模型 {trimmedModel} · 思考 {existing.ReasoningLevel}）。");
-    }
-
     private GenerationPolicyAssessmentDto? SafeAssessHttp(ProviderSettings settings)
     {
         try
@@ -2961,22 +2846,6 @@ internal sealed class LibraryAndEnginesAdapter
 
     private bool IsProfileExecutableWithDeps(ProviderProfile profile, CoreProductConfig config, out string notReady)
     {
-        if (profile.ResolvedExecutionKind == EngineExecutionKind.ChatGptDirect)
-        {
-            var ready = profile.ExecutionFacts.TextCapable;
-            notReady = ready ? string.Empty : "请登录 ChatGPT 并选择模型";
-            return ready;
-        }
-        if (profile.ResolvedExecutionKind != EngineExecutionKind.NativeApi)
-        {
-            var facts = profile.ExecutionFacts;
-            var ready = facts.TextCapable && facts.CliConnection is { } connection &&
-                        !string.IsNullOrWhiteSpace(connection.ExecutablePath) &&
-                        System.IO.File.Exists(connection.ExecutablePath) &&
-                        (facts.ExecutionKind != EngineExecutionKind.OmpRpc || !string.IsNullOrWhiteSpace(connection.UpstreamProviderId));
-            notReady = ready ? string.Empty : "本机工具连接未配置完整或入口已失效";
-            return ready;
-        }
         if (string.IsNullOrWhiteSpace(profile.TextModel))
         {
             notReady = "缺少文字模型";

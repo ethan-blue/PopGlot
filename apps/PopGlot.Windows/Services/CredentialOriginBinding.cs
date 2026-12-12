@@ -105,7 +105,7 @@ internal static class CredentialOriginBinding
 
     public static bool CanReuseStoredCredential(ProviderProfile? profile, string? targetBaseUrl)
     {
-        if (profile is null || profile.ExecutionFacts.IsManagedExecution || profile.CredentialCleared)
+        if (profile is null || profile.CredentialCleared)
         {
             return false;
         }

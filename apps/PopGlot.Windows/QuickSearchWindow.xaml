@@ -485,7 +485,7 @@
                                             Width="22" Height="22"
                                             Margin="0,0,6,0" VerticalAlignment="Center"
                                             AutomationProperties.Name="朗读译文"
-                                            ToolTip="朗读译文 (Ctrl+P)" Click="Speak_Click">
+                                            ToolTip="朗读译文 (Alt+Shift+P)" Click="Speak_Click">
                                         <Path x:Name="SpeakIcon" Width="14" Height="14" Stretch="Uniform"
                                               Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                                               Data="{StaticResource IconSpeaker}" />
@@ -513,7 +513,7 @@
                                             Width="26" Height="26"
                                             Margin="0,0,2,0"
                                             AutomationProperties.Name="收藏到生词本"
-                                            ToolTip="收藏到生词本 (Ctrl+S)" Click="Star_Click">
+                                            ToolTip="收藏到生词本 (Alt+Shift+B)" Click="Star_Click">
                                         <Path x:Name="StarIcon" Width="15" Height="15" Stretch="Uniform"
                                               Fill="{DynamicResource CpFgMutedBrush}"
                                               Data="{StaticResource IconStar}" />
@@ -521,7 +521,7 @@
                                     <Button x:Name="CopyButton" Style="{StaticResource CpIconBtn}"
                                             Width="26" Height="26"
                                             AutomationProperties.Name="复制译文"
-                                            ToolTip="复制译文 (Ctrl+Shift+C)" Click="Copy_Click">
+                                            ToolTip="复制译文 (Alt+Shift+C)" Click="Copy_Click">
                                         <Path x:Name="CopyIcon" Width="14" Height="14" Stretch="Uniform"
                                               Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                                               Data="{StaticResource IconCopy}" />
@@ -602,7 +602,7 @@
                                     <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
                                         <Button x:Name="ErrorRetryBtn" Style="{StaticResource CpBtnXs}"
                                                 Content="重试" VerticalAlignment="Center"
-                                                ToolTip="重新翻译 (Ctrl+R)"
+                                                ToolTip="重新翻译 (Alt+Shift+R)"
                                                 AutomationProperties.Name="重试翻译" Click="Retry_Click" />
                                         <Button x:Name="ErrorSettingsBtn" Style="{StaticResource CpBtnXs}"
                                                 Content="打开设置" VerticalAlignment="Center" Margin="4,0,0,0"

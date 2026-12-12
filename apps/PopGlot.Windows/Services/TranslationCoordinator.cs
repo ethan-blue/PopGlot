@@ -412,36 +412,6 @@ internal sealed partial class TranslationCoordinator
         ProviderSettings legacySettings,
         ProviderProfile? textProfile = null)
     {
-        if (textProfile is not null &&
-            textProfile.ResolvedExecutionKind is not AiConnections.EngineExecutionKind.NativeApi)
-        {
-            var facts = textProfile.ExecutionFacts;
-            if (!facts.TextCapable)
-            {
-                var reason = textProfile.ResolvedExecutionKind == AiConnections.EngineExecutionKind.Unknown
-                    ? "该引擎使用当前版本不认识的后端类型；请更新 PopGlot 或改用 API 引擎。"
-                    : textProfile.ResolvedExecutionKind == AiConnections.EngineExecutionKind.ChatGptDirect
-                        ? "ChatGPT 直连尚未登录或没有选择模型；请在设置中重新授权并选择模型。"
-                        : textProfile.ResolvedExecutionKind == AiConnections.EngineExecutionKind.OmpRpc
-                            ? "OMP 连接未配置完整或已断开；请连接并选择提供方和模型。"
-                            : "本机工具连接未配置完整、已断开或版本不兼容；请重新连接并选择模型。";
-                return new TextRouteCapability(
-                    HasConfiguredProvider: true,
-                    IsLocal: false,
-                    Execution: facts,
-                    ConfiguredButUnsupported: true,
-                    UnsupportedReasonZh: reason);
-            }
-            // CLI execution is NOT local inference: the model may be remote,
-            // so the privacy route treats it as outbound-capable.
-            return new TextRouteCapability(
-                HasConfiguredProvider: true,
-                IsLocal: false,
-                Execution: facts,
-                ConfiguredButUnsupported: false,
-                UnsupportedReasonZh: null);
-        }
-
         var isLocal = textRuntimeSettings?.TargetsLocalRuntime ?? legacySettings.TargetsLocalRuntime;
         var hasConfiguredProvider = (textRuntimeSettings is not null &&
             (textRuntimeSettings.TextIsConfigured || textRuntimeSettings.TargetsLocalRuntime))
@@ -450,7 +420,6 @@ internal sealed partial class TranslationCoordinator
         return new TextRouteCapability(
             hasConfiguredProvider,
             isLocal,
-            Execution: null,
             ConfiguredButUnsupported: false,
             UnsupportedReasonZh: null);
     }
@@ -867,11 +836,7 @@ internal sealed partial class TranslationCoordinator
 
             var settings = _executor.GetSettings();
             var (textRoute, _) = _executor.ResolveRoutes();
-            // 没有生效的引擎档案（未配置，或快速切换器选了免费引擎）时，
-            // 绝不从旧版默认凭据槽取 key：残留 key 会把空模型名的请求
-            // 打到 Provider 上然后报「尚未配置文本模型」。旧版单服务安装
-            // 由 ProfileManager 合成档案，不依赖这个回退。
-            var textApiKey = textRoute is null || textRoute.Profile.ExecutionFacts.IsManagedExecution
+            var textApiKey = textRoute is null
                 ? null
                 : _executor.LoadApiKey(textRoute.CredentialTarget);
             var textRuntimeSettings = textRoute?.Profile.ToProviderSettings(settings);
@@ -937,13 +902,9 @@ internal sealed partial class TranslationCoordinator
                 session.PipelineKind = isLocal
                     ? TranslationPipelineKind.LocalModel
                     : TranslationPipelineKind.UserProvider;
-                session.TextExecutor = textRoute?.Profile.ResolvedExecutionKind switch
-                {
-                    AiConnections.EngineExecutionKind.CodexAppServer => TranslationTextExecutor.CodexAppServer,
-                    AiConnections.EngineExecutionKind.OmpRpc => TranslationTextExecutor.OmpRpc,
-                    AiConnections.EngineExecutionKind.ChatGptDirect => TranslationTextExecutor.ChatGptDirect,
-                    _ => isLocal ? TranslationTextExecutor.LocalModel : TranslationTextExecutor.UserProvider,
-                };
+                session.TextExecutor = isLocal
+                    ? TranslationTextExecutor.LocalModel
+                    : TranslationTextExecutor.UserProvider;
                 // snapshot 非 null 即已冻结身份并编译锚点；null 且首次快照失败
                 // 视为 Unknown，诚实不承诺。
                 session.PromptSupport = promptSnapshot is not null || session.PromptTemplateId is not null
@@ -1157,20 +1118,13 @@ internal sealed partial class TranslationCoordinator
     }
 
     private static string GetSummaryModel(ProviderProfile? profile, ProviderSettings settings) =>
-        profile?.ResolvedExecutionKind switch
-        {
-            AiConnections.EngineExecutionKind.CodexAppServer or AiConnections.EngineExecutionKind.OmpRpc =>
-                profile.CliConnection?.ModelId ?? string.Empty,
-            AiConnections.EngineExecutionKind.ChatGptDirect =>
-                profile.DirectConnection?.ModelId ?? string.Empty,
-            _ => profile?.TextModel ?? settings.TextModel,
-        };
+        profile?.TextModel ?? settings.TextModel;
 
     internal SummaryCapability EvaluateSummaryCapability(string? explicitProfileId = null)
     {
         var settings = _executor.GetSettings();
         var textRoute = ResolveSummaryRoute(explicitProfileId);
-        var apiKey = textRoute is null || textRoute.Profile.ExecutionFacts.IsManagedExecution ? null : _executor.LoadApiKey(textRoute.CredentialTarget);
+        var apiKey = textRoute is null ? null : _executor.LoadApiKey(textRoute.CredentialTarget);
         var shell = ShellSettingsStore.Load();
         var preferFree = false;
         if (string.IsNullOrWhiteSpace(explicitProfileId))
@@ -1219,7 +1173,7 @@ internal sealed partial class TranslationCoordinator
         trace.Mark(TracePoint.RoutingEnded);
         var expectedEngineId = textRoute?.Profile.Id ??
             (!string.IsNullOrWhiteSpace(explicitProfileId) ? explicitProfileId.Trim() : (settings.TargetsLocalRuntime ? "local" : "none"));
-        trace.RecordMetadata("route", textRoute?.Profile.ExecutionKind ?? (settings.TargetsLocalRuntime ? "local-http" : "unconfigured"));
+        trace.RecordMetadata("route", textRoute is not null ? "native-api" : (settings.TargetsLocalRuntime ? "local-http" : "unconfigured"));
         // The identity and cache key were captured before this method was
         // scheduled. If the user switched engines meanwhile, do not send the
         // old task through the new route or label/cache it under the old one.
@@ -1231,7 +1185,7 @@ internal sealed partial class TranslationCoordinator
             InteractionTraceCollector.Publish(trace);
             throw new OperationCanceledException("引擎已切换，请重新打开要点。", cancellationToken);
         }
-        var apiKey = textRoute is null || textRoute.Profile.ExecutionFacts.IsManagedExecution ? null : _executor.LoadApiKey(textRoute.CredentialTarget);
+        var apiKey = textRoute is null ? null : _executor.LoadApiKey(textRoute.CredentialTarget);
         var routeSettings = textRoute?.Profile.ToProviderSettings(settings) ?? settings;
         var isLocal = routeSettings?.TargetsLocalRuntime ?? settings.TargetsLocalRuntime;
         if (textRoute is null && (!string.IsNullOrWhiteSpace(explicitProfileId) || !isLocal))
@@ -1244,16 +1198,6 @@ internal sealed partial class TranslationCoordinator
         try
         {
             TranslationResponse finalResponse;
-            if (textRoute?.Profile.ExecutionFacts.IsManagedExecution == true)
-            {
-                trace.Mark(TracePoint.PromptPrepared);
-                trace.Mark(TracePoint.TransportSubmitted);
-                var stream = AiConnections.CliTranslationExecutor.Stream(textRoute.Profile, snapshot.Identity.Source,
-                    snapshot.Identity.SourceLanguage, snapshot.Identity.TargetLanguage, snapshot.PreferenceAnchor, cancellationToken,
-                    task: snapshot.Identity.TaskKind.ToString().ToLowerInvariant());
-                finalResponse = await PumpSummaryDeltasAsync(stream, onDelta, requestCancellation, snapshot.Identity.ConfigVersion, trace, onDeltaIncremental);
-            }
-            else
             {
                 var engineLabel = textRoute?.Profile is { } activeSummaryProfile
                     ? TextRouteMenu.ShortName(activeSummaryProfile)
@@ -1452,7 +1396,7 @@ internal sealed partial class TranslationCoordinator
             var textRoute = route.Text;
             var visionRoute = route.Vision;
 
-            var textApiKey = textRoute is null || textRoute.Profile.ExecutionFacts.IsManagedExecution
+            var textApiKey = textRoute is null
                 ? null
                 : _executor.LoadApiKey(textRoute.CredentialTarget);
             var visionApiKey = visionRoute is null
@@ -1790,7 +1734,6 @@ internal sealed partial class TranslationCoordinator
             session.ImageLeftDevice = imageLeftDevice;
             session.ImageUploaded = imageLeftDevice;
             var textLeavesDevice =
-                session.TextEngineProfile?.ExecutionFacts.IsManagedExecution == true ||
                 (textRuntimeSettings is not null && !textRuntimeSettings.TargetsLocalRuntime) ||
                 session.TextExecutor == TranslationTextExecutor.FreeEngine;
             session.OutboundOccurred = imageLeftDevice || textLeavesDevice ||
@@ -1940,24 +1883,7 @@ internal sealed partial class TranslationCoordinator
             "在「设置 → 引擎」配置并启用支持图片的模型；或在「设置 → 隐私与数据」中允许截图上传。";
     }
 
-    private static TranslationError? TextStageExecutionBlocked(ProviderProfile? textProfile)
-    {
-        if (textProfile is null ||
-            textProfile.ResolvedExecutionKind == AiConnections.EngineExecutionKind.NativeApi)
-        {
-            return null;
-        }
-        if (!textProfile.ExecutionFacts.TextCapable)
-        {
-            return new TranslationError(
-                TranslationErrorKind.Configuration,
-                textProfile.ResolvedExecutionKind == AiConnections.EngineExecutionKind.Unknown
-                    ? "文字引擎使用当前版本不认识的后端类型；截图文字不会发送。"
-                    : "本机工具连接尚未放行；截图文字不会发送。",
-                "可在设置中改用 API 引擎作为文字引擎。");
-        }
-        return null;
-    }
+    private static TranslationError? TextStageExecutionBlocked(ProviderProfile? textProfile) => null;
 
     /// <summary>
     /// 把已识别的截图文字送入统一文字翻译线路：优先文本服务草稿流，其次
@@ -1981,7 +1907,7 @@ internal sealed partial class TranslationCoordinator
 
         if ((textRuntimeSettings is not null &&
                 (textRuntimeSettings.TextIsConfigured || textRuntimeSettings.TargetsLocalRuntime))
-            || !string.IsNullOrWhiteSpace(textApiKey) || (textRuntimeSettings?.TargetsLocalRuntime ?? false) || session.TextEngineProfile?.ExecutionFacts.TextCapable == true)
+            || !string.IsNullOrWhiteSpace(textApiKey) || (textRuntimeSettings?.TargetsLocalRuntime ?? false))
         {
             // Request start of the text phase: one identity + anchor snapshot
             // for this session, carried by every segment/retry below; the
@@ -2030,13 +1956,9 @@ internal sealed partial class TranslationCoordinator
         PromptSessionSnapshot? promptSnapshot)
     {
         session.PipelineKind = TranslationPipelineKind.OcrUserText;
-        session.TextExecutor = session.TextEngineProfile?.ResolvedExecutionKind switch
-        {
-            AiConnections.EngineExecutionKind.CodexAppServer => TranslationTextExecutor.CodexAppServer,
-            AiConnections.EngineExecutionKind.OmpRpc => TranslationTextExecutor.OmpRpc,
-                    AiConnections.EngineExecutionKind.ChatGptDirect => TranslationTextExecutor.ChatGptDirect,
-            _ => textIsLocal ? TranslationTextExecutor.LocalModel : TranslationTextExecutor.UserProvider,
-        };
+        session.TextExecutor = textIsLocal
+            ? TranslationTextExecutor.LocalModel
+            : TranslationTextExecutor.UserProvider;
         session.PromptSupport = promptSnapshot is not null || session.PromptTemplateId is not null
             ? TranslationPromptSupport.Applied
             : TranslationPromptSupport.Unknown;
@@ -2091,10 +2013,7 @@ internal sealed partial class TranslationCoordinator
         CancellationToken cancellationToken,
         Action<TranslationStreamSession>? onStreamStarted = null)
     {
-        // CLI 托管执行不经原生 HTTP 栈，引擎级生成参数不适用：按自动预算规划。
-        var budget = session.TextEngineProfile?.ExecutionFacts.IsManagedExecution == true
-            ? CoreBridge.PlanSessionBudget()
-            : CoreBridge.PlanSessionBudget(textRuntimeSettings ?? _executor.GetSettings());
+        var budget = CoreBridge.PlanSessionBudget(textRuntimeSettings ?? _executor.GetSettings());
         var plan = CoreBridge.PlanSegments(source, budget.MaxSegmentChars, budget.MaxSegments);
         if (plan.RejectedReason is not null)
         {
@@ -2247,8 +2166,6 @@ internal sealed partial class TranslationCoordinator
         ProviderProfile? engineProfile)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (engineProfile?.ExecutionFacts.IsManagedExecution == true)
-            return AiConnections.CliTranslationExecutor.Stream(engineProfile, segment, sourceLang, targetLang, preferenceAnchor, cancellationToken, maxResponseBytes);
         if (textRuntimeSettings is not null &&
             (textRuntimeSettings.TextIsConfigured || textRuntimeSettings.TargetsLocalRuntime))
         {
@@ -2292,7 +2209,7 @@ internal sealed partial class TranslationCoordinator
                 ProtectedTerms: [],
                 Warnings: warnings,
                 IsPartial: isPartial),
-            engineProfile?.ExecutionFacts.IsCliExecution == true ? null : new ProviderDiagnostics(
+            new ProviderDiagnostics(
                 RequestId: lastSegment?.Diagnostics?.RequestId ?? "segmented",
                 ProviderType: lastSegment?.Diagnostics?.ProviderType ?? ProviderType.OpenAiCompatible,
                 Endpoint: lastSegment?.Diagnostics?.Endpoint ?? string.Empty,
@@ -2303,13 +2220,7 @@ internal sealed partial class TranslationCoordinator
                 FirstWireEventMs: lastSegment?.Diagnostics?.FirstWireEventMs,
                 FirstDeltaMs: lastSegment?.Diagnostics?.FirstDeltaMs,
                 RetryDelayMs: lastSegment?.Diagnostics?.RetryDelayMs ?? 0),
-            engineProfile?.Name,
-            engineProfile?.ExecutionFacts.IsCliExecution == true
-                // T9.33：按真实终态判定（非 partial 且正文非空），不再用
-                // 「警告数=0」的旧语义——中性警告不等于未完成。
-                ? new CliBackendDiagnostics(engineProfile.ExecutionKind, engineProfile.CliConnection?.ModelId, engineProfile.CliConnection?.ExpectedVersion, networkMs,
-                    !isPartial && !string.IsNullOrWhiteSpace(merged.ToString()))
-                : null);
+            engineProfile?.Name);
 
     /// <summary>
     /// Some segments completed and one failed or returned incomplete: the
@@ -2564,8 +2475,7 @@ internal sealed partial class TranslationCoordinator
             trace.RecordExternalPhaseMs("RustElapsed", diagnostics.ElapsedMs);
             trace.RecordExternalPhaseMs("RustAttempts", diagnostics.Attempts);
 
-            trace.RecordMetadata("protocol", GenerationCapabilityCoordinator.DescribeProtocolName(
-                diagnostics.ProviderType, profile?.ResolvedExecutionKind ?? AiConnections.EngineExecutionKind.NativeApi));
+            trace.RecordMetadata("protocol", GenerationCapabilityCoordinator.DescribeProtocolName(diagnostics.ProviderType));
             if (!string.IsNullOrWhiteSpace(diagnostics.ModelId))
             {
                 trace.RecordMetadata("model", diagnostics.ModelId);
@@ -2578,52 +2488,6 @@ internal sealed partial class TranslationCoordinator
             {
                 trace.RecordMetadata("statusCode", diagnostics.StatusCode.ToString(System.Globalization.CultureInfo.InvariantCulture));
             }
-        }
-        if (response.CliDiagnostics is { } cliDiag)
-        {
-            if (cliDiag.RequestPreparationMs is { } prepMs)
-            {
-                trace.RecordExternalPhaseMs("CliPreparationMs", prepMs);
-            }
-            if (cliDiag.FirstProtocolDeltaMs is { } firstCliDelta)
-            {
-                trace.RecordExternalPhaseMs("CliFirstDeltaMs", firstCliDelta);
-            }
-            if (cliDiag.TurnElapsedMs is { } turnMs)
-            {
-                trace.RecordExternalPhaseMs("CliTurnElapsedMs", turnMs);
-            }
-            trace.RecordMetadata("protocol", GenerationCapabilityCoordinator.DescribeProtocolName(
-                ProviderType.OpenAiResponses, profile?.ResolvedExecutionKind ?? AiConnections.EngineExecutionKind.CodexAppServer));
-            trace.RecordMetadata("model", cliDiag.ModelId);
-            trace.RecordMetadata("finishReason", cliDiag.FinishReason);
-            trace.RecordMetadata("effectiveReasoning", cliDiag.EffectiveReasoning);
-            if (cliDiag.UpstreamConfirmed is { } confirmed)
-            {
-                trace.RecordMetadata("upstreamConfirmed", confirmed ? "true" : "false");
-            }
-            if (cliDiag.HasResponseBody is { } hasBody)
-            {
-                trace.RecordMetadata("hasBody", hasBody ? "true" : "false");
-            }
-        }
-        else if (response.DirectDiagnostics is { } directDiag)
-        {
-            if (directDiag.PreparationMs is { } prepMs)
-            {
-                trace.RecordExternalPhaseMs("DirectPreparationMs", prepMs);
-            }
-            if (directDiag.FirstProtocolDeltaMs is { } firstDirectDelta)
-            {
-                trace.RecordExternalPhaseMs("DirectFirstDeltaMs", firstDirectDelta);
-            }
-            trace.RecordMetadata("protocol", GenerationCapabilityCoordinator.DescribeProtocolName(
-                ProviderType.OpenAiResponses, AiConnections.EngineExecutionKind.ChatGptDirect));
-            trace.RecordMetadata("model", directDiag.ModelId);
-            trace.RecordMetadata("finishReason", directDiag.FinishReason);
-            trace.RecordMetadata("effectiveReasoning", directDiag.EffectiveReasoning);
-            trace.RecordMetadata("upstreamConfirmed", directDiag.UpstreamConfirmed ? "true" : "false");
-            trace.RecordMetadata("hasBody", directDiag.HasResponseBody ? "true" : "false");
         }
     }
 

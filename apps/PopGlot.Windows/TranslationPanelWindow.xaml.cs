@@ -280,7 +280,7 @@ public partial class TranslationPanelWindow : Window
         RefreshStyleSelector();
         RefreshSummaryCapability();
 
-        Height = MinHeight;
+        ResetWebUiFloatingGeometryForReuse();
         PositionNearAnchor();
         RenderIdle();
     }
@@ -1758,7 +1758,8 @@ public partial class TranslationPanelWindow : Window
         StatusText.Text = $"输入后按 {Services.InterfaceKeys.TranslateKeyName} 翻译";
         Progress.Visibility = Visibility.Collapsed;
         // 空闲态的低对比一次性快捷键提示：进入准备/流式后立即让位给真实状态。
-        SetRouteText("Enter 换行 · Ctrl+R 重试 · Esc 关闭", idleHint: true);
+        var retryHint = Services.InterfaceKeys.RetryHotkey.IsValid ? $" · {Services.InterfaceKeys.RetryHotkey.DisplayName} 重试" : string.Empty;
+        SetRouteText($"Enter 换行{retryHint} · Esc 关闭", idleHint: true);
         StatusDot.SetResourceReference(Border.BackgroundProperty, "TextTertiaryBrush");
         ResultSkeleton.Visibility = Visibility.Collapsed;
         TranslationRichBox.Visibility = Visibility.Collapsed;
@@ -2615,7 +2616,8 @@ public partial class TranslationPanelWindow : Window
     private void UpdateStarIcon(bool starred)
     {
         StarToggle.IsChecked = starred;
-        StarToggle.ToolTip = starred ? "从生词本移除 (Ctrl+S)" : "收藏到生词本 (Ctrl+S)";
+        var starKey = Services.InterfaceKeys.StarHotkey.IsValid ? $" ({Services.InterfaceKeys.StarHotkey.DisplayName})" : string.Empty;
+        StarToggle.ToolTip = starred ? $"从生词本移除{starKey}" : $"收藏到生词本{starKey}";
         // The accessibility name must follow the dynamic state so screen
         // readers announce the action the click will actually perform.
         System.Windows.Automation.AutomationProperties.SetName(StarToggle, (string)StarToggle.ToolTip);
@@ -3319,23 +3321,31 @@ public partial class TranslationPanelWindow : Window
             return;
         }
 
-        // Ctrl+S：与工作台/查词对齐的固定收藏键。partial/流式态由 gate 拦截。
-        if (e.Key == Key.S && Keyboard.Modifiers == ModifierKeys.Control)
-        {
-            e.Handled = true;
-            StarToggle_Click(this, new RoutedEventArgs());
-            return;
-        }
-        if (e.Key == Key.R && Keyboard.Modifiers == ModifierKeys.Control)
-        {
-            e.Handled = true;
-            Retry_Click(this, new RoutedEventArgs());
-            return;
-        }
-
         var action = InterfaceKeys.Resolve(InterfaceKeys.Normalize(e), Keyboard.Modifiers);
         switch (action)
         {
+            case InterfaceAction.Star:
+                e.Handled = true;
+                StarToggle_Click(this, new RoutedEventArgs());
+                return;
+            case InterfaceAction.Retry:
+                e.Handled = true;
+                Retry_Click(this, new RoutedEventArgs());
+                return;
+            case InterfaceAction.CopyResult:
+                if (_comparisonActive && SelectedComparisonTab is { } selectedTab && HasCopyableComparisonText(selectedTab))
+                {
+                    e.Handled = true;
+                    await CopyComparisonCardAsync(selectedTab);
+                    return;
+                }
+                if (ResultCopyBtn.IsEnabled && !string.IsNullOrWhiteSpace(_translation))
+                {
+                    e.Handled = true;
+                    ResultCopy_Click(this, new RoutedEventArgs());
+                    return;
+                }
+                return;
             case InterfaceAction.Model when RouteSelectorButton.IsEnabled:
                 e.Handled = true;
                 if (!TryOpenWebUiPopover("route"))
@@ -3366,29 +3376,14 @@ public partial class TranslationPanelWindow : Window
             case InterfaceAction.Settings:
             case InterfaceAction.Workbench:
             case InterfaceAction.Library:
+            case InterfaceAction.Engines:
+            case InterfaceAction.Theme:
                 if (Application.Current is App app)
                 {
                     e.Handled = true;
                     app.NavigateFromShortcut(action);
                 }
                 return;
-        }
-
-        // Ctrl+Shift+C: copy translation directly
-        if (e.Key == Key.C && Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift))
-        {
-            if (_comparisonActive && SelectedComparisonTab is { } selectedTab && HasCopyableComparisonText(selectedTab))
-            {
-                e.Handled = true;
-                await CopyComparisonCardAsync(selectedTab);
-                return;
-            }
-            if (ResultCopyBtn.IsEnabled && !string.IsNullOrWhiteSpace(_translation))
-            {
-                e.Handled = true;
-                ResultCopy_Click(this, new RoutedEventArgs());
-                return;
-            }
         }
     }
 
@@ -3518,6 +3513,11 @@ public partial class TranslationPanelWindow : Window
             if (_closing || _userMoved)
             {
                 return;
+            }
+            EnsureFloatingWidthHealthy();
+            if (_webView is not null && _webUiPageReady)
+            {
+                CompactWebUiHost.PostSnapshot(_webView, new { type = "syncLayout" });
             }
             PositionNearAnchor();
         }));
@@ -3875,7 +3875,8 @@ public partial class TranslationPanelWindow : Window
         // 重试按钮与状态槽上，绝不暗示会重发截图。
         if (session.Origin is SessionOrigin.ScreenshotVision or SessionOrigin.ScreenshotOcr)
         {
-            RetryButton.ToolTip = "以文本方式重译 (Ctrl+R)";
+            var retryKey = Services.InterfaceKeys.RetryHotkey.IsValid ? $" ({Services.InterfaceKeys.RetryHotkey.DisplayName})" : string.Empty;
+            RetryButton.ToolTip = $"以文本方式重译{retryKey}";
             System.Windows.Automation.AutomationProperties.SetName(RetryButton, "以文本方式重译");
             SetRouteText("截图未保存 · 重试将以文本方式重译");
         }
@@ -3892,7 +3893,8 @@ public partial class TranslationPanelWindow : Window
     /// (image-carrying or plain text) retries.</summary>
     private void ResetRetryButtonLabel()
     {
-        RetryButton.ToolTip = "重试 (Ctrl+R)";
+        var retryKey = Services.InterfaceKeys.RetryHotkey.IsValid ? $" ({Services.InterfaceKeys.RetryHotkey.DisplayName})" : string.Empty;
+        RetryButton.ToolTip = $"重试{retryKey}";
         System.Windows.Automation.AutomationProperties.SetName(RetryButton, "重试翻译");
     }
 

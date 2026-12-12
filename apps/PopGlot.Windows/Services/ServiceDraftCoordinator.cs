@@ -98,42 +98,6 @@ internal static class ServiceDraftCoordinator
     }
 
     /// <summary>
-    /// Runs the text and (when the vision model is separate) vision
-    /// recommendations. Pure: same inputs always yield the same ranking.
-    /// </summary>
-    public static (ModelRecommendationResult Text, ModelRecommendationResult? Vision) ComputeRecommendations(
-        ProviderType providerType,
-        bool isLocal,
-        IReadOnlyList<ModelDescriptor> descriptors,
-        ModelPreference preference,
-        string? currentTextModel,
-        string? currentVisionModel,
-        bool visionSharedWithText)
-    {
-        var textResult = ModelRecommendationService.Recommend(new ModelRecommendationRequest(
-            ProviderType: providerType,
-            IsLocal: isLocal,
-            Models: descriptors,
-            TargetUsage: ModelTargetUsage.Text,
-            Preference: preference,
-            CurrentModelId: currentTextModel));
-
-        if (visionSharedWithText)
-        {
-            return (textResult, null);
-        }
-
-        var visionResult = ModelRecommendationService.Recommend(new ModelRecommendationRequest(
-            ProviderType: providerType,
-            IsLocal: isLocal,
-            Models: descriptors,
-            TargetUsage: ModelTargetUsage.Vision,
-            Preference: preference,
-            CurrentModelId: currentVisionModel));
-        return (textResult, visionResult);
-    }
-
-    /// <summary>
     /// Parses the header editor text ("Name: Value" per line) into a
     /// dictionary. A line without a separator is a user mistake and fails
     /// loudly instead of silently dropping a header the user meant to send.

@@ -10,7 +10,6 @@ using System.Windows.Media;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
 using PopGlot.Windows.Services;
-using PopGlot.Windows.Services.AiConnections;
 using ContextMenu = System.Windows.Controls.ContextMenu;
 using MenuItem = System.Windows.Controls.MenuItem;
 
@@ -28,7 +27,13 @@ internal sealed record WebUiHotkeysSnapshot(
     WebUiHotkeySpec Swap,
     WebUiHotkeySpec Settings,
     WebUiHotkeySpec Workbench,
-    WebUiHotkeySpec Library);
+    WebUiHotkeySpec Library,
+    WebUiHotkeySpec Engines,
+    WebUiHotkeySpec CopyResult,
+    WebUiHotkeySpec Retry,
+    WebUiHotkeySpec Star,
+    WebUiHotkeySpec Clear,
+    WebUiHotkeySpec Theme);
 
 /// <summary>
 /// Shared WebView2 host, virtual-host, origin-checked bridge, and environment warmup
@@ -1123,40 +1128,12 @@ internal static partial class CompactWebUiHost
         if (text.Contains("volcengine", StringComparison.OrdinalIgnoreCase) || text.Contains("火山翻译", StringComparison.Ordinal)) return "volcengine";
         if (text.Contains("bing", StringComparison.OrdinalIgnoreCase)) return "bing";
         if (text.Contains("google", StringComparison.OrdinalIgnoreCase)) return "google";
-        if (text.Contains("omp", StringComparison.OrdinalIgnoreCase) || text.Contains("oh my pi", StringComparison.OrdinalIgnoreCase)) return "omp";
         if (text.Contains("自动优选", StringComparison.Ordinal) || string.Equals(text.Trim(), "auto", StringComparison.OrdinalIgnoreCase)) return "auto";
         return "custom";
     }
 
     internal static string ResolveBrandKeyForProfile(ProviderProfile profile, string? extraDetail = null)
     {
-        switch (profile.ResolvedExecutionKind)
-        {
-            case EngineExecutionKind.ChatGptDirect:
-                return "openai";
-            case EngineExecutionKind.CodexAppServer:
-                return "codex";
-            case EngineExecutionKind.OmpRpc:
-                var up = profile.CliConnection?.UpstreamProviderId ?? string.Empty;
-                if (up.Contains("anthropic", StringComparison.OrdinalIgnoreCase) || up.Contains("claude", StringComparison.OrdinalIgnoreCase))
-                    return "claude";
-                if (up.Contains("gemini", StringComparison.OrdinalIgnoreCase) || up.Contains("google", StringComparison.OrdinalIgnoreCase))
-                    return "gemini";
-                if (up.Contains("deepseek", StringComparison.OrdinalIgnoreCase))
-                    return "deepseek";
-                if (up.Contains("openai", StringComparison.OrdinalIgnoreCase))
-                    return "openai";
-                if (up.Contains("qwen", StringComparison.OrdinalIgnoreCase))
-                    return "qwen";
-                if (up.Contains("kimi", StringComparison.OrdinalIgnoreCase) || up.Contains("moonshot", StringComparison.OrdinalIgnoreCase))
-                    return "kimi";
-                if (up.Contains("mistral", StringComparison.OrdinalIgnoreCase))
-                    return "mistral";
-                if (up.Contains("grok", StringComparison.OrdinalIgnoreCase) || up.Contains("xai", StringComparison.OrdinalIgnoreCase))
-                    return "grok";
-                return "omp";
-        }
-
         var fromUrl = ResolveBrandKeyFromUrl(profile.ApiBaseUrl);
         if (fromUrl != "custom") return fromUrl;
 
@@ -1244,7 +1221,13 @@ internal static partial class CompactWebUiHost
         ToSpec(InterfaceKeys.SwapHotkey),
         ToSpec(InterfaceKeys.SettingsHotkey),
         ToSpec(InterfaceKeys.WorkbenchHotkey),
-        ToSpec(InterfaceKeys.LibraryHotkey));
+        ToSpec(InterfaceKeys.LibraryHotkey),
+        ToSpec(InterfaceKeys.EnginesHotkey),
+        ToSpec(InterfaceKeys.CopyResultHotkey),
+        ToSpec(InterfaceKeys.RetryHotkey),
+        ToSpec(InterfaceKeys.StarHotkey),
+        ToSpec(InterfaceKeys.ClearHotkey),
+        ToSpec(InterfaceKeys.ThemeHotkey));
 
     private static WebUiHotkeySpec ToSpec(HotkeyBinding binding) =>
         binding.IsValid ? new(binding.Modifiers, binding.VirtualKey) : new(0, 0);

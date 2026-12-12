@@ -117,6 +117,7 @@ enum CapabilityKind {
     ToggleSwitch {
         auto_omits: bool,
     },
+    EnableThinkingSwitch,
     AnthropicAdaptive,
     AnthropicManual,
     Gemini3ThinkingLevel {
@@ -164,7 +165,7 @@ impl CapabilityKind {
             | Self::AnthropicManual
             | Self::Gemini3ThinkingLevel { .. }
             | Self::Gemini25Manual { .. } => !matches!(level, ReasoningLevel::Off),
-            Self::GlmSwitchable | Self::ToggleSwitch { .. } => {
+            Self::GlmSwitchable | Self::ToggleSwitch { .. } | Self::EnableThinkingSwitch => {
                 matches!(
                     level,
                     ReasoningLevel::Low | ReasoningLevel::Medium | ReasoningLevel::High
@@ -365,6 +366,9 @@ fn extract_wire_controls_preview(
             if let Some(thinking) = body.get("thinking") {
                 return format_thinking_object_preview(thinking, fallback);
             }
+            if let Some(enabled) = body.get("enable_thinking").and_then(Value::as_bool) {
+                return format!("enable_thinking={enabled}");
+            }
         }
         ProviderType::OpenAiResponses => {
             if let Some(effort) = body.pointer("/reasoning/effort").and_then(Value::as_str) {
@@ -429,7 +433,9 @@ fn thinking_headroom(kind: &CapabilityKind, level: ReasoningLevel) -> u32 {
             ReasoningLevel::High => 3_072,
             ReasoningLevel::Auto | ReasoningLevel::Off => 0,
         },
-        CapabilityKind::GlmSwitchable | CapabilityKind::ToggleSwitch { .. } => match level {
+        CapabilityKind::GlmSwitchable
+        | CapabilityKind::ToggleSwitch { .. }
+        | CapabilityKind::EnableThinkingSwitch => match level {
             ReasoningLevel::Low | ReasoningLevel::Medium | ReasoningLevel::High => 1_024,
             ReasoningLevel::Auto | ReasoningLevel::Off => 0,
         },
@@ -448,6 +454,7 @@ fn supported_levels_for(kind: &CapabilityKind) -> Vec<String> {
         }
         CapabilityKind::GlmSwitchable
         | CapabilityKind::ToggleSwitch { .. }
+        | CapabilityKind::EnableThinkingSwitch
         | CapabilityKind::AnthropicAdaptive
         | CapabilityKind::AnthropicManual => {
             levels.extend([
@@ -524,6 +531,23 @@ fn describe_effective_behavior(
                 false,
                 "开启思考（仅开关，低/中/高同效）".to_owned(),
                 "thinking: {\"type\":\"enabled\"}".to_owned(),
+            ),
+        },
+        CapabilityKind::EnableThinkingSwitch => match level {
+            Auto => (
+                true,
+                "跟随服务默认（省略思考字段）".to_owned(),
+                "omitted/follow-service".to_owned(),
+            ),
+            Off => (
+                false,
+                "关闭思考（enable_thinking=false）".to_owned(),
+                "enable_thinking=false".to_owned(),
+            ),
+            Low | Medium | High => (
+                false,
+                "开启思考（仅开关，低/中/高同效）".to_owned(),
+                "enable_thinking=true".to_owned(),
             ),
         },
         CapabilityKind::OpenAiReasoningEffort { supports_none, .. } => match level {
@@ -687,11 +711,8 @@ fn build_assessment_notes(
         CapabilityKind::GlmSwitchable => {
             notes.push("GLM 可切换模型仅区分开启/关闭；低/中/高都会发送 thinking.type=enabled，自动按历史默认发送 disabled。".to_owned());
         }
-        CapabilityKind::ToggleSwitch { .. } => {
-            notes.push(
-                "仅开关模式：自动会省略字段跟随上游；关闭发送 disabled；低/中/高均发送 enabled。"
-                    .to_owned(),
-            );
+        CapabilityKind::ToggleSwitch { .. } | CapabilityKind::EnableThinkingSwitch => {
+            notes.push("仅开关模式：默认跟随上游；关闭可显著提速，开启适合长难句。".to_owned());
         }
         CapabilityKind::AnthropicManual | CapabilityKind::Gemini25Manual { .. } => {
             if matches!(
@@ -836,8 +857,11 @@ fn resolve_from_model_name(
                     kind: CapabilityKind::GlmSwitchable,
                     mode: GenerationCapabilityMode::Toggle,
                     source: pick_source("toggle_model"),
-                    label: format!("GLM 仅开关思考{compat_suffix}"),
+                    label: format!("GLM 思考开关{compat_suffix}"),
                 };
+            }
+            if let Some(compat) = resolve_openai_compat_family(model, pick_source, &compat_suffix) {
+                return compat;
             }
             match openai_family(model) {
                 OpenAiFamily::ReasoningEffort => {
@@ -861,7 +885,7 @@ fn resolve_from_model_name(
                     kind: CapabilityKind::OpenAiReasoningFixed,
                     mode: GenerationCapabilityMode::None,
                     source: pick_source("known_model"),
-                    label: format!("旧版固定推理模型{compat_suffix}"),
+                    label: format!("固定推理模型{compat_suffix}"),
                 },
                 OpenAiFamily::ChatVariant | OpenAiFamily::Ordinary => ResolvedCapability {
                     kind: CapabilityKind::NoThinking {
@@ -873,9 +897,7 @@ fn resolve_from_model_name(
                     label: format!("普通对话模型{compat_suffix}"),
                 },
                 OpenAiFamily::Unknown => {
-                    if source_override == "compatible_model"
-                        && let Some(cross) = resolve_cross_protocol_compatible(model)
-                    {
+                    if let Some(cross) = resolve_cross_protocol_compatible(model) {
                         return cross;
                     }
                     ResolvedCapability {
@@ -885,7 +907,7 @@ fn resolve_from_model_name(
                         },
                         mode: GenerationCapabilityMode::FollowModel,
                         source: pick_source("unknown_alias"),
-                        label: format!("未知模型（默认跟随服务）{compat_suffix}"),
+                        label: format!("自定义模型（默认跟随服务）{compat_suffix}"),
                     }
                 }
             }
@@ -1028,6 +1050,67 @@ fn resolve_from_model_name(
     }
 }
 
+fn resolve_openai_compat_family(
+    model: &str,
+    pick_source: impl Fn(&'static str) -> &'static str,
+    compat_suffix: &str,
+) -> Option<ResolvedCapability> {
+    let lower = strip_known_model_prefix(model).to_ascii_lowercase();
+    if lower.starts_with("qwen3") && !lower.contains("instruct") && !lower.contains("coder") {
+        return Some(ResolvedCapability {
+            kind: CapabilityKind::EnableThinkingSwitch,
+            mode: GenerationCapabilityMode::Toggle,
+            source: pick_source("toggle_model"),
+            label: format!("Qwen3 思考开关{compat_suffix}"),
+        });
+    }
+    if lower.starts_with("doubao-seed")
+        || lower.starts_with("doubao-1-5-thinking")
+        || lower.starts_with("doubao-1.5-thinking")
+        || lower.starts_with("kimi-k2-thinking")
+        || lower.starts_with("kimi-k2.5")
+    {
+        return Some(ResolvedCapability {
+            kind: CapabilityKind::ToggleSwitch { auto_omits: true },
+            mode: GenerationCapabilityMode::Toggle,
+            source: pick_source("toggle_model"),
+            label: format!("思考开关模型{compat_suffix}"),
+        });
+    }
+    if lower.starts_with("deepseek-reasoner") || lower.starts_with("deepseek-r1") {
+        return Some(ResolvedCapability {
+            kind: CapabilityKind::OpenAiReasoningFixed,
+            mode: GenerationCapabilityMode::None,
+            source: pick_source("known_model"),
+            label: format!("DeepSeek 固定推理模型{compat_suffix}"),
+        });
+    }
+    if lower.starts_with("deepseek-chat") {
+        return Some(ResolvedCapability {
+            kind: CapabilityKind::NoThinking {
+                is_unknown_alias: false,
+                known_reason: "普通对话模型不发送思考参数",
+            },
+            mode: GenerationCapabilityMode::None,
+            source: pick_source("known_model"),
+            label: format!("DeepSeek 对话模型{compat_suffix}"),
+        });
+    }
+    if lower.starts_with("grok-3-mini") {
+        return Some(ResolvedCapability {
+            kind: CapabilityKind::OpenAiReasoningEffort {
+                supports_none: false,
+                require_completion_cap: false,
+                strip_temperature: false,
+            },
+            mode: GenerationCapabilityMode::Effort,
+            source: pick_source("known_model"),
+            label: format!("Grok 推理强度{compat_suffix}"),
+        });
+    }
+    None
+}
+
 fn resolve_cross_protocol_compatible(model: &str) -> Option<ResolvedCapability> {
     match claude_family(model) {
         ClaudeFamily::AdaptiveEffort => {
@@ -1134,6 +1217,7 @@ fn validate_capability_and_budget(
         }
         CapabilityKind::GlmSwitchable
         | CapabilityKind::ToggleSwitch { .. }
+        | CapabilityKind::EnableThinkingSwitch
         | CapabilityKind::AnthropicAdaptive => {}
         CapabilityKind::AnthropicManual => {
             if matches!(level, Low | Medium | High) {
@@ -1209,6 +1293,11 @@ fn write_wire_controls(
             Auto => {}
             Off => body["thinking"] = json!({"type": "disabled"}),
             Low | Medium | High => body["thinking"] = json!({"type": "enabled"}),
+        },
+        CapabilityKind::EnableThinkingSwitch => match level {
+            Auto => {}
+            Off => body["enable_thinking"] = json!(false),
+            Low | Medium | High => body["enable_thinking"] = json!(true),
         },
         CapabilityKind::OpenAiReasoningEffort {
             strip_temperature, ..
@@ -1413,6 +1502,7 @@ fn strip_stale_generation_controls(body: &mut Value) {
             "reasoning_effort",
             "reasoning",
             "thinking",
+            "enable_thinking",
             "output_config",
             "max_tokens",
             "max_completion_tokens",
@@ -2786,5 +2876,66 @@ mod tests {
             omitted_preview.contains("omitted"),
             "unexpected omitted preview: {omitted_preview}"
         );
+    }
+
+    #[test]
+    fn modern_compat_families_qwen3_doubao_kimi_grok_and_relays_resolve_automatically() {
+        // Qwen3 uses enable_thinking boolean on OpenAI-compatible gateways.
+        let qwen_off = settings(
+            ProviderType::OpenAiCompatible,
+            "qwen/qwen3-32b",
+            ReasoningLevel::Off,
+            0,
+        );
+        let mut body = openai_body();
+        apply_generation_policy(&qwen_off, "qwen/qwen3-32b", 2_000, &mut body).unwrap();
+        assert_eq!(body["enable_thinking"], json!(false));
+        assert!(body.get("reasoning_effort").is_none());
+
+        let qwen_on = settings(
+            ProviderType::OpenAiCompatible,
+            "qwen3-235b-a22b",
+            ReasoningLevel::Low,
+            0,
+        );
+        let mut body = openai_body();
+        apply_generation_policy(&qwen_on, "qwen3-235b-a22b", 2_000, &mut body).unwrap();
+        assert_eq!(body["enable_thinking"], json!(true));
+
+        // Doubao Seed & Kimi K2.5 use thinking: {type: enabled|disabled}.
+        for model in ["doubao-seed-1-6-250615", "kimi-k2.5"] {
+            let off_s = settings(
+                ProviderType::OpenAiCompatible,
+                model,
+                ReasoningLevel::Off,
+                0,
+            );
+            let mut body = openai_body();
+            apply_generation_policy(&off_s, model, 2_000, &mut body).unwrap();
+            assert_eq!(body["thinking"], json!({"type": "disabled"}), "{model}");
+        }
+
+        // Grok 3 Mini uses reasoning_effort with max_tokens.
+        let grok = settings(
+            ProviderType::OpenAiCompatible,
+            "x-ai/grok-3-mini",
+            ReasoningLevel::Low,
+            0,
+        );
+        let mut body = openai_body();
+        apply_generation_policy(&grok, "x-ai/grok-3-mini", 2_000, &mut body).unwrap();
+        assert_eq!(body["reasoning_effort"], json!("low"));
+        assert_eq!(body["max_tokens"], json!(2_000));
+
+        // OpenRouter / relay serving Claude & Gemini over OpenAI-compatible auto-detects without compatible_model_id.
+        let claude_relay = settings(
+            ProviderType::OpenAiCompatible,
+            "anthropic/claude-sonnet-4-5",
+            ReasoningLevel::Off,
+            0,
+        );
+        let assessment = assess_generation_policy(&claude_relay, false);
+        assert!(assessment.supports_thinking_control);
+        assert!(assessment.supports_off);
     }
 }

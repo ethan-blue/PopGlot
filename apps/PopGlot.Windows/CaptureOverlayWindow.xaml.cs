@@ -217,12 +217,17 @@ public partial class CaptureOverlayWindow : Window
     {
         base.OnMouseMove(e);
         var position = e.GetPosition(this);
+        var nearTop = _workLocalHeight > 0 && (position.Y - _workOrigin.Y) < Math.Min(120, _workLocalHeight * 0.16);
         if (_dragStart is null)
         {
+            HintChip.Opacity = nearTop ? 0.06 : 0.42;
             UpdateCrosshair(position);
         }
         else if (e.LeftButton == MouseButtonState.Pressed)
         {
+            var topEdge = Math.Min(_dragStart.Value.Y, position.Y);
+            var touchesTop = _workLocalHeight > 0 && (topEdge - _workOrigin.Y) < Math.Min(120, _workLocalHeight * 0.16);
+            DragHintChip.Opacity = touchesTop ? 0.06 : 0.32;
             UpdateSelection(position);
         }
     }
@@ -628,11 +633,11 @@ public partial class CaptureOverlayWindow : Window
         _workOrigin = origin;
         _workLocalWidth = work.Width / scale.DpiScaleX;
         _workLocalHeight = work.Height / scale.DpiScaleY;
-        CenterChipOnWorkArea(HintChip, yFraction: 0.12);
+        CenterChipOnWorkArea(HintChip, yFraction: 0.025);
     }
 
     /// <summary>Centres a hint chip inside the cached monitor work area.</summary>
-    private void CenterChipOnWorkArea(FrameworkElement chip, double yFraction = 0.12)
+    private void CenterChipOnWorkArea(FrameworkElement chip, double yFraction = 0.025)
     {
         chip.UpdateLayout();
         Canvas.SetLeft(chip, _workOrigin.X + ((_workLocalWidth - chip.ActualWidth) / 2));
