@@ -3693,8 +3693,13 @@ internal static partial class Program
             TtsService.Stop();
             SpinUntil(() => cancelled.Task.IsCompleted, "Stop must cancel the in-flight synthesis");
             stopwatch.Stop();
-            True(stopwatch.ElapsedMilliseconds < 500,
-                $"Stop must cancel an in-flight synthesis within 500ms (took {stopwatch.ElapsedMilliseconds}ms)");
+            // The functional guarantee (Stop actually cancels) is enforced by the
+            // SpinUntil above with its own 5s budget; the wall-clock bound is a
+            // sanity check only. CI runners under load measured 735ms against
+            // the old 500ms bound, so keep it generous (a broken Stop would
+            // never fire within 2s and still fail fast).
+            True(stopwatch.ElapsedMilliseconds < 2000,
+                $"Stop must cancel an in-flight synthesis within 2s (took {stopwatch.ElapsedMilliseconds}ms)");
             Equal(false, TtsService.IsSpeaking, "nothing may play after Stop");
         }
         finally
