@@ -2454,3 +2454,61 @@ async fn empty_truncation_in_adaptive_mode_retries_with_boosted_budget() {
         "retry must boost max_tokens: first={first_cap}, second={second_cap}"
     );
 }
+
+#[tokio::test]
+async fn stale_socket_reset_before_headers_retries_cleanly() {
+    let delimiter = "PGMETA_stale_socket_retry_012";
+    let ok_payload = format!("重连成功译文\n{delimiter}\n{{\"explanation\":\"\",\"warnings\":[]}}");
+    let server = SseServer::start_multi(vec![
+        // First connection closes immediately before returning HTTP headers
+        // (simulates a stale keep-alive socket dropped by NAT/proxy/gateway).
+        SseFlow::Abrupt {
+            content_type: "text/event-stream; charset=utf-8",
+            frames: vec![],
+        },
+        SseFlow::Complete {
+            content_type: "text/event-stream; charset=utf-8",
+            frames: vec![
+                (
+                    format!(
+                        "data: {{\"choices\":[{{\"delta\":{{\"content\":{}}}}}]}}\n\n",
+                        serde_json::to_string(&ok_payload).expect("JSON string")
+                    )
+                    .into_bytes(),
+                    Duration::ZERO,
+                ),
+                (b"data: [DONE]\n\n".to_vec(), Duration::ZERO),
+            ],
+        },
+    ]);
+    let config = sse_settings(ProviderType::OpenAiCompatible, &server);
+    let retry_client = ProviderClient::new(TransportLimits {
+        connect_timeout: Duration::from_secs(2),
+        total_timeout: Duration::from_secs(5),
+        stream_idle_timeout: Duration::from_secs(3),
+        stream_total_timeout: Duration::from_secs(8),
+        max_response_bytes: 64 * 1024,
+        max_retries: 2,
+        retry_delay: Duration::from_millis(10),
+        accept_invalid_certs: false,
+    })
+    .expect("retry client");
+    let mut deltas = Vec::new();
+    let response = retry_client
+        .execute_stream(
+            provider_for(ProviderType::OpenAiCompatible).as_ref(),
+            &config,
+            "local-test-key",
+            "stale-retry",
+            &TranslationRequest::text("Hello", LanguagePair::new("en", "zh-CN")),
+            Some(delimiter),
+            &CancellationToken::new(),
+            |delta| deltas.push(delta.to_owned()),
+        )
+        .await
+        .expect("stale socket drop must retry and succeed");
+    assert_eq!(deltas.concat(), "重连成功译文");
+    assert_eq!(response.result.translated_text, "重连成功译文");
+    assert!(!response.result.is_partial);
+    assert_eq!(response.diagnostics.attempts, 2);
+}

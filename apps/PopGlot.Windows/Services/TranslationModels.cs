@@ -255,7 +255,8 @@ internal sealed record TranslationSessionTiming(
     // 已知环节；未知环节保持 0，绝不编造）。数值只进诊断行，不进用户文案。
     ulong SelectionReadMs = 0,
     ulong FirstDeltaMs = 0,
-    ulong PaintedLagMs = 0);
+    ulong PaintedLagMs = 0,
+    ulong ResponseHeadersMs = 0);
 
 /// <summary>Typed text-route capability.</summary>
 internal sealed record TextRouteCapability(
@@ -349,10 +350,11 @@ internal static class TranslationElapsedText
     public static string DescribeStagesTooltip(TranslationSessionTiming? timing)
     {
         if (timing is null) return string.Empty;
-        var parts = new List<string>(6);
+        var parts = new List<string>(7);
         if (timing.SelectionReadMs > 0) parts.Add($"取词 {timing.SelectionReadMs} ms");
         if (timing.OcrElapsedMs > 0) parts.Add($"识别 {timing.OcrElapsedMs} ms");
         if (timing.RoutingElapsedMs > 0) parts.Add($"路由 {timing.RoutingElapsedMs} ms");
+        if (timing.ResponseHeadersMs > 0) parts.Add($"响应头 {timing.ResponseHeadersMs} ms");
         if (timing.FirstDeltaMs > 0) parts.Add($"首字 {timing.FirstDeltaMs} ms");
         if (timing.NetworkElapsedMs > 0) parts.Add($"网络 {timing.NetworkElapsedMs} ms");
         if (timing.TotalElapsedMs > 0) parts.Add($"总计 {timing.TotalElapsedMs} ms");

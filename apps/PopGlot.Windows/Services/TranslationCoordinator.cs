@@ -2438,7 +2438,8 @@ internal sealed partial class TranslationCoordinator
             // C10：泵/面板已盖的章节戳不可被终态构造抹掉——原样携带。
             SelectionReadMs: session.Timing.SelectionReadMs,
             FirstDeltaMs: effectiveFirstDeltaMs,
-            PaintedLagMs: session.Timing.PaintedLagMs);
+            PaintedLagMs: session.Timing.PaintedLagMs,
+            ResponseHeadersMs: response.Diagnostics?.ResponseHeadersMs ?? 0);
         session.CompletedAt = DateTimeOffset.UtcNow;
 
         onStageChanged?.Invoke(session.Stage);

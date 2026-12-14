@@ -587,8 +587,16 @@
         const skel = UI.el('div', 'fp-skeleton');
         skel.appendChild(UI.el('div', 'fp-skel-line fp-skel-1'));
         skel.appendChild(UI.el('div', 'fp-skel-line fp-skel-2'));
+        const slowHint = UI.el('div', 'fp-waiting-slow dim', '');
+        slowHint.style.fontSize = '11.5px';
+        slowHint.style.marginTop = '4px';
+        slowHint.hidden = true;
+        skel.appendChild(slowHint);
         mainEl.appendChild(skel);
-      } else if (displayTranslation || canEditTrans) {
+        startWaitingTimer(card.index, slowHint);
+      } else {
+        clearWaitingTimer(card.index);
+        if (displayTranslation || canEditTrans) {
         const textNode = UI.el('div', 'trans-text');
         textNode.style.fontSize = '14px';
         UI.renderRichContent(textNode, displayTranslation, Boolean(card.isMarkdown) && !localEditedTranslations.has(card.index), card.glossaryHits);
@@ -621,6 +629,7 @@
         const cue = UI.el('span', 'dim', '输入或划词后翻译');
         cue.style.fontSize = '13px';
         mainEl.appendChild(cue);
+      }
       }
 
       const hasCompactErrorCard = Boolean(card.explanation) &&
@@ -1022,6 +1031,45 @@
   const pendingStreamDeltas = new Map();
   let streamDeltaRafId = 0;
 
+  const waitingTimers = new Map();
+  function clearWaitingTimer(idx) {
+    const entry = waitingTimers.get(idx);
+    if (entry) {
+      clearInterval(entry.id);
+      waitingTimers.delete(idx);
+    }
+  }
+  function clearAllWaitingTimers() {
+    for (const entry of waitingTimers.values()) {
+      clearInterval(entry.id);
+    }
+    waitingTimers.clear();
+  }
+  function startWaitingTimer(idx, hintEl) {
+    const existing = waitingTimers.get(idx);
+    const startedAt = existing ? existing.startedAt : Date.now();
+    if (existing) clearInterval(existing.id);
+    const update = () => {
+      const secs = Math.floor((Date.now() - startedAt) / 1000);
+      if (secs >= 3) {
+        hintEl.hidden = false;
+        hintEl.textContent = secs >= 8
+          ? `等待模型首字（${secs}s）· 可能是思考模型或代理较慢`
+          : `等待模型首字（${secs}s）…`;
+        scheduleLayoutHeight();
+      }
+    };
+    update();
+    const id = setInterval(() => {
+      if (!hintEl.isConnected) {
+        clearWaitingTimer(idx);
+        return;
+      }
+      update();
+    }, 1000);
+    waitingTimers.set(idx, { id, startedAt });
+  }
+
   function flushPendingStreamDeltas() {
     streamDeltaRafId = 0;
     if (pendingStreamDeltas.size === 0) return;
@@ -1069,6 +1117,19 @@
         else if (msg.kind === 'style') openStylePopover();
       } else if (msg.type === 'closePopover') {
         popovers.close(false);
+      } else if (msg.type === 'resetForHide') {
+        clearAllWaitingTimers();
+        if (streamDeltaRafId) {
+          cancelAnimationFrame(streamDeltaRafId);
+          streamDeltaRafId = 0;
+        }
+        pendingStreamDeltas.clear();
+        cardStates.clear();
+        localEditedTranslations.clear();
+        if (streamEl) {
+          streamEl.innerHTML = '';
+        }
+        lastReportedHeight = 0;
       } else if (msg.type === 'syncLayout') {
         lastReportedHeight = 0;
         scheduleLayoutHeight();

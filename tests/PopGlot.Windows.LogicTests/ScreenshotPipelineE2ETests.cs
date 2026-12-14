@@ -627,7 +627,7 @@ internal static class ScreenshotPipelineE2ETests
             Console.WriteLine("      " + Describe(session));
             Equal(TranslationSessionStage.Failed, session.Stage, Describe(session));
             Equal(0, freeSends, "a failed vision route must never be re-sent through the free engine");
-            True(failing.Failed is >= 1 and <= 2, $"one attempt plus at most one bounded 5xx retry, got {failing.Failed}");
+            True(failing.Failed is >= 1 and <= 3, $"one attempt plus at most two bounded 5xx retries, got {failing.Failed}");
             Equal("Provider 暂时不可用（HTTP 500）：vision upstream exploded。", session.Error?.Message,
                 "the sanitized upstream message must accompany the classified status (Rust classify_http_error)");
         }

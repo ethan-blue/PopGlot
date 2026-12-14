@@ -116,6 +116,10 @@ public partial class TranslationPanelWindow
             EnsureFloatingWidthHealthy();
             if (_webUiPageReady && _webView is not null)
             {
+                if (_webUiSnapshotQueued)
+                {
+                    FlushQueuedWebUiSnapshot();
+                }
                 WebUiHostContainer?.UpdateLayout();
                 CompactWebUiHost.PostSnapshot(_webView, new { type = "syncLayout" });
             }
@@ -139,6 +143,9 @@ public partial class TranslationPanelWindow
             if (_webUiPageReady && _webView is not null)
             {
                 CompactWebUiHost.PostSnapshot(_webView, new { type = "closePopover" });
+                // Clear stale translation DOM while hidden so the next hotkey summon
+                // never flashes the previous translation for 1-2 frames.
+                CompactWebUiHost.PostSnapshot(_webView, new { type = "resetForHide" });
             }
         }
         _webUiIdleSuspender ??= new CompactWebUiHost.WebViewIdleSuspender(this, () => _webView);
@@ -286,7 +293,7 @@ public partial class TranslationPanelWindow
 
     internal const double DefaultFloatingWidthDip = 440.0;
     internal const double MinFloatingWidthDip = 380.0;
-    private const double ReuseInitialHeightDip = 188.0;
+    private const double ReuseInitialHeightDip = 148.0;
 
     private void EnsureFloatingWidthHealthy()
     {
@@ -362,6 +369,16 @@ public partial class TranslationPanelWindow
         }
     }
 
+
+    private void FlushWebUiSnapshotNow()
+    {
+        _webUiSnapshotQueued = false;
+        if (_closing || !_webUiEnabled || !_webUiPageReady || _webView is null)
+        {
+            return;
+        }
+        CompactWebUiHost.PostSnapshot(_webView, BuildWebUiSnapshot());
+    }
 
     private void PushWebUiSnapshot()
     {

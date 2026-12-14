@@ -39,7 +39,7 @@ const IDLE_EVICTION: Duration = Duration::from_secs(600);
 /// Bumped whenever the client-construction behaviour itself changes (e.g. a
 /// new default policy or proxy configuration support), so old pool entries
 /// can never satisfy a new runtime.
-const TRANSPORT_REVISION: u64 = 2;
+const TRANSPORT_REVISION: u64 = 3;
 
 /// The complete identity of a pooled client: the normalized transport origin,
 /// every [`TransportLimits`] field that shapes the underlying `reqwest::Client`,

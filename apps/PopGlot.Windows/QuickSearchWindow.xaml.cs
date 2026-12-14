@@ -176,8 +176,20 @@ public partial class QuickSearchWindow : Window
     public new void Show()
     {
         SyncWindowModeFromSettings();
-        base.Show();
+        // Position and flush state BEFORE showing so the window never flashes
+        // at a stale position/size and then visibly jumps to center.
         CenterOnCurrentMonitor();
+        if (_webUiSnapshotQueued)
+        {
+            FlushQueuedWebUiSnapshot();
+        }
+        var preLeft = Left;
+        var preTop = Top;
+        base.Show();
+        if (!double.IsFinite(preLeft) || !double.IsFinite(preTop))
+        {
+            CenterOnCurrentMonitor();
+        }
         FocusSearchBox();
     }
 
@@ -1762,12 +1774,24 @@ public partial class QuickSearchWindow : Window
         {
             if (_windowMode == QuickSearchWindowMode.Compact)
             {
+                var useWebUiGeometry = _webUiEnabled && !_webUiFailed;
                 ResizeMode = ResizeMode.NoResize;
-                SetCompactWindowWidth(IsWebUiActive ? WebUiCompactWidth : CompactWindowWidth);
+                SetCompactWindowWidth(useWebUiGeometry ? WebUiCompactWidth : CompactWindowWidth);
                 MinHeight = 52.0;
                 MaxHeight = CompactWindowMaxHeight;
-                SizeToContent = SizeToContent.Height;
-                ClearValue(HeightProperty);
+                if (useWebUiGeometry)
+                {
+                    SizeToContent = SizeToContent.Manual;
+                    var knownHeight = _lastWebUiCompactContentHeight > 0
+                        ? Math.Clamp(Math.Ceiling(_lastWebUiCompactContentHeight) + 2.0, 82.0, CompactWindowMaxHeight)
+                        : 112.0;
+                    Height = knownHeight;
+                }
+                else
+                {
+                    SizeToContent = SizeToContent.Height;
+                    ClearValue(HeightProperty);
+                }
 
                 SearchBox.MaxHeight = 28.0;
                 SearchBox.FontSize = 14.5;

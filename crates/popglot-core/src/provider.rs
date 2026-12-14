@@ -735,12 +735,12 @@ pub struct TransportLimits {
 impl Default for TransportLimits {
     fn default() -> Self {
         Self {
-            connect_timeout: Duration::from_secs(5),
+            connect_timeout: Duration::from_secs(10),
             total_timeout: Duration::from_secs(120),
             stream_idle_timeout: Duration::from_secs(120),
             stream_total_timeout: Duration::from_secs(600),
             max_response_bytes: MAX_RESPONSE_BYTES,
-            max_retries: 1,
+            max_retries: 2,
             retry_delay: Duration::from_millis(250),
             accept_invalid_certs: false,
         }
@@ -865,6 +865,10 @@ impl ProviderClient {
     ) -> Result<reqwest::Client, ProviderError> {
         let mut builder = reqwest::Client::builder()
             .connect_timeout(limits.connect_timeout)
+            .pool_idle_timeout(Duration::from_secs(25))
+            .pool_max_idle_per_host(4)
+            .tcp_keepalive(Some(Duration::from_secs(15)))
+            .tcp_nodelay(true)
             .redirect(same_origin_redirect_policy())
             .user_agent(concat!("PopGlot/", env!("CARGO_PKG_VERSION")));
         if limits.accept_invalid_certs {
@@ -1336,9 +1340,11 @@ impl ProviderClient {
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .body(body);
         let builder = apply_auth_header(builder, prepared.provider_type, api_key);
-        let headers_timeout = self
-            .limits
-            .stream_idle_timeout
+        // Bound the HTTP response-headers wait so a stale socket or stalled proxy
+        // fails fast and retries instead of hanging for the full 120s stream idle timeout.
+        // Once SSE 200 headers arrive, slow thinking models still keep `stream_idle_timeout`.
+        let headers_timeout = Duration::from_secs(25)
+            .min(self.limits.stream_idle_timeout)
             .min(self.limits.stream_total_timeout);
         let response = send_request_bounded(builder, headers_timeout, cancellation, true)
             .await
@@ -2806,7 +2812,13 @@ fn send_error_to_provider(error: &reqwest::Error, is_stream: bool) -> ProviderEr
     if is_certificate_failure(error) {
         return certificate_configuration_error();
     }
-    let retryable = error.is_connect() || error.is_timeout();
+    // Reused HTTP/1.1 keep-alive connections closed by a proxy/NAT/gateway surface
+    // as `is_request()` (broken pipe / connection reset / incomplete message) rather
+    // than `is_connect()`. Treat them as retryable before any response bytes arrive,
+    // while never retrying redirect-policy refusals or builder errors.
+    let retryable = error.is_connect()
+        || error.is_timeout()
+        || (error.is_request() && !error.is_redirect() && !error.is_builder());
     if error.is_connect() {
         return ProviderError {
             kind: if error.is_timeout() {

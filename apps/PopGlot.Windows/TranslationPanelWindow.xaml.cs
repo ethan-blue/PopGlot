@@ -141,6 +141,13 @@ public partial class TranslationPanelWindow : Window
         _coordinator = coordinator ?? new TranslationCoordinator(history, vocabulary);
 
         InitializeComponent();
+        if (_webUiEnabled)
+        {
+            MinWidth = MinFloatingWidthDip;
+            Width = DefaultFloatingWidthDip;
+            MinHeight = 112;
+            Height = ReuseInitialHeightDip;
+        }
         ApplyCompactThemeTokens();
         InterfaceKeys.RefreshHints(this);
         RefreshPinTooltip();
@@ -283,12 +290,13 @@ public partial class TranslationPanelWindow : Window
         ResetWebUiFloatingGeometryForReuse();
         PositionNearAnchor();
         RenderIdle();
+        FlushWebUiSnapshotNow();
     }
 
 
     private void FitInitialHeightToSource(string? source)
     {
-        if (_userMoved)
+        if (_userMoved || (_webUiEnabled && !_webUiFailed))
         {
             return;
         }
