@@ -1605,7 +1605,7 @@ internal sealed partial class TranslationCoordinator
                     if (string.IsNullOrWhiteSpace(recognized))
                     {
                         throw new InvalidOperationException(
-                            "本机 OCR 没有识别出文字。换个更清晰、字号更大的区域再试；也可以到「Windows 设置 → 时间和语言 → 语言和区域」补装对应语言的「光学字符识别」，或在设置里允许截图走视觉模型。");
+                            "本机 OCR 没有识别出文字。请框选更清晰、对比度更高的文字区域再试，或在「设置 → 隐私」允许截图走视觉模型。");
                     }
 
                     session.SourceText = recognized;
@@ -1685,7 +1685,7 @@ internal sealed partial class TranslationCoordinator
                     else
                     {
                         throw new InvalidOperationException(
-                            "本机 OCR 没有识别出文字。换个更清晰、字号更大的区域再试；也可以到「Windows 设置 → 时间和语言 → 语言和区域」补装对应语言的「光学字符识别」，或在设置里允许截图走视觉模型。");
+                            "本机 OCR 没有识别出文字。请框选更清晰、对比度更高的文字区域再试，或在「设置 → 隐私」允许截图走视觉模型。");
                     }
                 }
                 else

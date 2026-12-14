@@ -1505,7 +1505,8 @@ public partial class TranslationPanelWindow
                 ? error.Message
                 : $"{error.Message} {error.ActionableSuggestion}".Trim();
         }
-        return tab.Session?.Warnings.Count > 0 ? string.Join("\n", tab.Session.Warnings) : null;
+        var userWarnings = TranslationStatusText.FilterUserFacingWarnings(tab.Session?.Warnings).ToList();
+        return userWarnings.Count > 0 ? string.Join("\n", userWarnings) : null;
     }
 
     private void RefreshComparisonCardThemes()
@@ -1950,7 +1951,8 @@ public partial class TranslationPanelWindow
             tab.IsExpanded = true;
             RenderCardMarkdownBody(tab, session.TranslatedText);
 
-            var notes = new[] { session.Explanation }.Concat(session.Warnings)
+            var notes = new[] { session.Explanation }
+                .Concat(TranslationStatusText.FilterUserFacingWarnings(session.Warnings))
                 .Where(n => !string.IsNullOrWhiteSpace(n));
             var noteText = string.Join("\n", notes);
             if (!string.IsNullOrWhiteSpace(noteText))

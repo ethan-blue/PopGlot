@@ -934,7 +934,8 @@ public partial class TranslationPanelWindow : Window
 
     private void ShowCompletedNotes(TranslationSession session)
     {
-        var notes = new[] { session.Explanation }.Concat(session.Warnings)
+        var notes = new[] { session.Explanation }
+            .Concat(TranslationStatusText.FilterUserFacingWarnings(session.Warnings))
             .Where(note => !string.IsNullOrWhiteSpace(note));
         ShowIfPresent(ExplanationText, string.Join("\n", notes), value => value, ExplanationBox);
         WarningText.Text = string.Empty;
@@ -1576,8 +1577,9 @@ public partial class TranslationPanelWindow : Window
             // A Partial keeps its visible text but lands here on purpose: the
             // gate records FailedWithPartial so result actions, auto-copy and
             // starring stay blocked while the retained text stays readable.
+            var userWarnings = TranslationStatusText.FilterUserFacingWarnings(session.Warnings).ToList();
             var message = session.Error?.Message
-                ?? (session.Warnings.Count > 0 ? string.Join("\n", session.Warnings)
+                ?? (userWarnings.Count > 0 ? string.Join("\n", userWarnings)
                     : session.Stage == TranslationSessionStage.Partial
                         ? "译文不完整，未执行自动复制等动作"
                         : "翻译未完成");

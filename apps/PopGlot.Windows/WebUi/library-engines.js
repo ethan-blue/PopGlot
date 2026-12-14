@@ -4176,7 +4176,7 @@
           </div>
         `).join('')}
         <div class="set-row">
-          <span>Windows 本地 OCR</span>
+          <span>本机离线 OCR</span>
           <span class="mono dim" style="font-size:11.5px">${esc(p.ocrSummary || '已检测')}</span>
         </div>
         <div class="set-row">

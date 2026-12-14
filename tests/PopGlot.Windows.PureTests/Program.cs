@@ -93,6 +93,7 @@ internal static partial class Program
         Run("OCR upscale candidates follow line height and engine limits", OcrScaleCandidates);
         Run("OCR dual-pass score prefers solid text over fragments", OcrScoreFunction);
         Run("OCR score prefers the complete upscaled read over a lossy 1x read", OcrScorePrefersCompleteReadOverLossyShorterOne);
+        Run("OCR built-in PP-OCRv6 reads English, Chinese, mixed, and dark-mode screenshots without language packs", BuiltInBilingualOcrReadsEnglishChineseMixedAndDarkMode);
         Run("MyMemory shares script detection and refuses ambiguous text", MyMemoryScriptBoundaries);
         Run("session store enforces max 5 sessions and LRU eviction", SessionStoreCapacityAndLru);
         Run("session store enforces 2MiB byte budget", SessionStoreByteBudget);

@@ -1,3 +1,8 @@
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Drawing.Text;
+using System.IO;
 using PopGlot.Windows;
 
 namespace PopGlot.Windows.PureTests;
@@ -101,5 +106,46 @@ internal static partial class Program
         True(!WindowsOcrService.IsCleanRead(""), "empty is not a clean read");
         True(WindowsOcrService.IsCleanRead(garbage1x) == false, "a run of misread CJK glyphs is not clean");
         True(WindowsOcrService.IsCleanRead("var x = a + b;"), "operators and whitelisted words are clean code");
+    }
+
+    private static void BuiltInBilingualOcrReadsEnglishChineseMixedAndDarkMode()
+    {
+        True(WindowsOcrService.IsSupported, "built-in bilingual OCR must always be supported offline");
+        True(WindowsOcrService.HasEnglishOcrInstalled(), "built-in bilingual OCR must satisfy English OCR readiness without Windows language packs");
+
+        static byte[] RenderSamplePng(string text, bool darkMode, float fontSize = 18f)
+        {
+            using var bmp = new Bitmap(760, 88, PixelFormat.Format32bppArgb);
+            using var g = Graphics.FromImage(bmp);
+            g.Clear(darkMode ? Color.FromArgb(24, 24, 28) : Color.White);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+            using var font = new Font("Microsoft YaHei UI", fontSize, FontStyle.Regular, GraphicsUnit.Pixel);
+            using var brush = new SolidBrush(darkMode ? Color.FromArgb(238, 240, 244) : Color.FromArgb(20, 20, 24));
+            g.DrawString(text, font, brush, new PointF(16, 26));
+            using var ms = new MemoryStream();
+            bmp.Save(ms, ImageFormat.Png);
+            return ms.ToArray();
+        }
+
+        var cases = new[]
+        {
+            (Label: "English", Png: RenderSamplePng("The build failed because a required dependency is missing.", darkMode: false), MustContain: new[] { "build", "failed", "dependency", "missing" }),
+            (Label: "Chinese", Png: RenderSamplePng("网络连接超时，请检查代理配置后重试。", darkMode: false), MustContain: new[] { "网络连接超时", "代理配置", "重试" }),
+            (Label: "Mixed CN+EN", Png: RenderSamplePng("使用 GitHub Actions 自动构建 Release 安装包", darkMode: false), MustContain: new[] { "GitHub", "Actions", "自动构建", "Release", "安装包" }),
+            (Label: "Dark mode EN", Png: RenderSamplePng("Settings Privacy Local OCR Ready", darkMode: true, fontSize: 15f), MustContain: new[] { "Settings", "Privacy", "OCR", "Ready" }),
+        };
+
+        foreach (var item in cases)
+        {
+            var (recognized, trace) = WindowsOcrService.RecognizeTracedAsync(item.Png, "auto").GetAwaiter().GetResult();
+            Console.WriteLine($"  [ocr-bilingual] {item.Label}: engine={trace.EngineTag} scale={trace.ScaleFactor}x {trace.ElapsedMs}ms -> {recognized}");
+            Equal("paddle-v6-tiny", trace.EngineTag, $"{item.Label} must use built-in bilingual PP-OCRv6");
+            foreach (var needle in item.MustContain)
+            {
+                True(recognized.Contains(needle, StringComparison.OrdinalIgnoreCase),
+                    $"{item.Label} OCR expected '{needle}' in '{recognized}'");
+            }
+        }
     }
 }

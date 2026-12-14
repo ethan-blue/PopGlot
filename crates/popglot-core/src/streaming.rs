@@ -91,6 +91,13 @@ impl TextFirstAssembler {
         }
     }
 
+    /// Returns whether the stream delimiter has been matched, meaning the
+    /// visible translation body ended cleanly before any trailing metadata.
+    #[must_use]
+    pub const fn delimiter_matched(&self) -> bool {
+        self.matched
+    }
+
     /// Finishes assembly, flushing an unmatched tail and parsing a matched JSON
     /// trailer. Invalid or missing metadata never removes visible body text.
     #[must_use]

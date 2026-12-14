@@ -12,18 +12,18 @@ Select text, double-press `Ctrl+C` (`Ctrl+C+C`), and the translation appears nex
 
 两个包都自带 .NET 10 运行时，Windows 10 / 11 x64 可直接运行。
 
-[![下载安装包](docs/badges/download-setup.svg)](https://github.com/ethan-blue/PopGlot/releases/download/v0.2.2/PopGlot-v0.2.2-win-x64-setup.exe)
-[![下载便携包](docs/badges/download-portable.svg)](https://github.com/ethan-blue/PopGlot/releases/download/v0.2.2/PopGlot-v0.2.2-win-x64.zip)
+[![下载安装包](docs/badges/download-setup.svg)](https://github.com/ethan-blue/PopGlot/releases/download/v0.2.3/PopGlot-v0.2.3-win-x64-setup.exe)
+[![下载便携包](docs/badges/download-portable.svg)](https://github.com/ethan-blue/PopGlot/releases/download/v0.2.3/PopGlot-v0.2.3-win-x64.zip)
 
 | 形态 | 文件 | 说明 |
 | --- | --- | --- |
-| 安装包 | `PopGlot-v0.2.2-win-x64-setup.exe` | 安装向导、开始菜单和卸载入口。升级时直接运行新安装包，会原地覆盖旧版本。 |
-| 便携 zip | `PopGlot-v0.2.2-win-x64.zip` | 解压后运行 `PopGlot.exe`，不写注册表。 |
+| 安装包 | `PopGlot-v0.2.3-win-x64-setup.exe` | 安装向导、开始菜单和卸载入口。升级时直接运行新安装包，会原地覆盖旧版本。 |
+| 便携 zip | `PopGlot-v0.2.3-win-x64.zip` | 解压后运行 `PopGlot.exe`，不写注册表。 |
 
 安装包没有数字签名，首次运行会出现 SmartScreen 提示，点「更多信息」→「仍要运行」。文件大小和 SHA256 以发布页为准，可以用下面的命令核对：
 
 ```powershell
-(Get-FileHash .\PopGlot-v0.2.2-win-x64-setup.exe -Algorithm SHA256).Hash.ToLower()
+(Get-FileHash .\PopGlot-v0.2.3-win-x64-setup.exe -Algorithm SHA256).Hash.ToLower()
 ```
 
 结果和发布页同名的 `.sha256` 文件比对。历史版本见 [Releases](https://github.com/ethan-blue/PopGlot/releases)。
@@ -96,13 +96,11 @@ Select text, double-press `Ctrl+C` (`Ctrl+C+C`), and the translation appears nex
 4. 想要更好的质量：到「引擎 → + 添加」选服务商预设，填地址和 Key，测试通过后保存。
 5. 想彻底断网：打开「安全离线模式」，本机的 Ollama / LM Studio 照常可用。
 
-## 0.2.2 的变化
+## 0.2.3 的变化
 
-- **AI 傻瓜一键配置**：内置「3 秒接入 AI 精译」快捷入口，官方服务商只需粘贴 API Key 点「测试并启用」一步完成；支持密钥前缀自动识别、明文/密文切换、本机 Ollama 自动拉取已装模型，以及自定义主题化可搜索模型下拉框。
-- **更快的默认思考策略**：新增 Qwen3、豆包 Seed、Kimi K2.5、Grok 3 Mini 与中转站跨协议思考识别；混合思考模型默认自动选「极速(关)」或最低思考档位，翻译响应明显提速。
-- **默认 `Ctrl+C+C` 划词与极简快捷键页**：默认开启双击 `Ctrl+C` 划词翻译；快捷键采用防冲突默认值，首屏只铺核心入口，其余全部 16 项键位收进折叠区。
-- **简洁状态报错与无遮挡截图**：翻译/API 失败提示收口为简洁状态 + `重试 / 换引擎` + 可折叠 `详情 ▾`；截图提示条顶边变暗半透明并在光标靠近时自动淡出；帮助整合进「设置 → 帮助」。
-- **轻量化与热唤醒提速**：彻底移除废弃的 Codex CLI / OMP / ChatGPT 直连与原生 SQLite 依赖，净删 6,500+ 行代码、裁剪 13 组无用语言包（文件数减少 42%）；改用 Win32 消息窗口热键与同帧 WebView2 快照合并，并修复 `Ctrl+C+C` 划词浮窗偶发极窄的问题。
+- **内置离线中英双语 OCR（免装语言包）**：内嵌纯 .NET 10 SIMD PP-OCRv6 轻量模型，默认开箱同时支持中文、英文、日文、数字与中英混排以及暗色/小字号截图，热识别约 12–36 ms，不再受 Windows OCR 语言包限制，且仅在首次截图时懒加载不影响启动速度。
+- **根治 AI 翻译频繁截断**：自适应输出上限下限提升至 4,096 tokens，并为各类思考/混合思考模型（Gemini 2.5/3、GPT-5、o1/o3、Claude、Qwen3、豆包 Seed、Kimi K2.5、DeepSeek-R1 及中转别名）补足思考预算；空正文截断自动扩容重试一次。
+- **更干净可靠的译文呈现**：正文已完整但仅尾部元数据截断时不再误判「译文未完整」；全面过滤「未返回补充说明，译文已保留。」等内部协议噪音，译文是什么就干净显示什么。
 
 详细条目见 [CHANGELOG.md](CHANGELOG.md)。
 

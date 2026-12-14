@@ -64,21 +64,53 @@ internal static class TranslationStatusText
     }
 
     /// <summary>
+    /// Internal protocol/transport advisories (e.g. optional metadata trailer
+    /// omitted by the model or non-SSE fallback) never indicate broken
+    /// translation text and should not clutter the user-facing result card.
+    /// </summary>
+    public static bool IsInternalProtocolAdvisory(string? warning)
+    {
+        if (string.IsNullOrWhiteSpace(warning)) return true;
+        var trimmed = warning.Trim();
+        return trimmed is "未返回补充说明，译文已保留。"
+            or "补充说明无法读取，译文已保留。"
+            or "Provider 未返回 SSE，已回退为非流式响应。";
+    }
+
+    public static IEnumerable<string> FilterUserFacingWarnings(IEnumerable<string>? warnings)
+    {
+        if (warnings is null) yield break;
+        foreach (var warning in warnings)
+        {
+            if (!IsInternalProtocolAdvisory(warning))
+            {
+                yield return warning.Trim();
+            }
+        }
+    }
+
+    /// <summary>
     /// T9.35：连接测试失败原因优先取截断/连接早闭类警告（与上方状态分类
-    /// 同口径），无则取首条警告。中性提示不再冒充失败原因。
+    /// 同口径），无则取首条非噪音警告。中性提示不再冒充失败原因。
     /// </summary>
     public static string? FailureReason(IEnumerable<string>? warnings)
     {
         if (warnings is null) return null;
-        string? first = null;
+        string? firstUserWarning = null;
+        string? firstAny = null;
         string? connectionClosed = null;
         foreach (var warning in warnings)
         {
-            first ??= warning;
+            if (string.IsNullOrWhiteSpace(warning)) continue;
+            firstAny ??= warning;
+            if (!IsInternalProtocolAdvisory(warning))
+            {
+                firstUserWarning ??= warning;
+            }
             if (Contains(warning, "长度上限") || Contains(warning, "截断")) return warning;
             connectionClosed ??= Contains(warning, "协议完成事件前") ? warning : null;
         }
-        return connectionClosed ?? first;
+        return connectionClosed ?? firstUserWarning ?? firstAny;
     }
 
     private static bool HasReason(

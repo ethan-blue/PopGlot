@@ -124,7 +124,7 @@ internal sealed class TranslationRoundTripCache
 
     internal static string ExplanationFor(TranslationSession session) =>
         string.Join("\n", new[] { session.Explanation }
-            .Concat(session.Warnings)
+            .Concat(TranslationStatusText.FilterUserFacingWarnings(session.Warnings))
             .Where(note => !string.IsNullOrWhiteSpace(note))
             .Distinct());
 

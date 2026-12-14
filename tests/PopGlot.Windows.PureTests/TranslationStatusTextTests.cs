@@ -59,5 +59,21 @@ internal static partial class Program
             TranslationSessionStage.Partial, hasPartial: true, "响应可能不完整", warnings: null);
         Equal(TranslationStatusCategory.Failed, partialStage.Category);
         Equal("生成失败", partialStage.BadgeText);
+
+        // Internal protocol advisories (missing/unreadable optional trailer, non-SSE fallback)
+        // must never pollute user-facing warning lists or crowd out real truncation reasons.
+        var filtered = TranslationStatusText.FilterUserFacingWarnings([
+            "未返回补充说明，译文已保留。",
+            "补充说明无法读取，译文已保留。",
+            "Provider 未返回 SSE，已回退为非流式响应。",
+            "模型输出达到长度上限，译文可能被截断。",
+        ]).ToList();
+        Equal(1, filtered.Count, "internal advisories must be filtered out");
+        Equal("模型输出达到长度上限，译文可能被截断。", filtered[0]);
+
+        var onlyAdvisories = TranslationStatusText.FilterUserFacingWarnings([
+            "未返回补充说明，译文已保留。",
+        ]).ToList();
+        Equal(0, onlyAdvisories.Count, "pure advisory warnings must produce an empty list");
     }
 }

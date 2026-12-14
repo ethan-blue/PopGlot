@@ -2372,3 +2372,85 @@ async fn closed_loop_matrix_reasoning_states_empty_truncated_and_latency() {
     );
     assert!(retry_resp.diagnostics.upstream_confirmed);
 }
+
+#[tokio::test]
+async fn trailer_truncation_after_delimiter_keeps_clean_completion() {
+    let delimiter = "PGMETA_trailer_cut_0123456789";
+    let payload = format!("这是完整译文。\n{delimiter}\n{{\"explanation\":\"截断中的说");
+    let server = SseServer::start(vec![(
+        format!(
+            "data: {{\"choices\":[{{\"delta\":{{\"content\":{}}},\"finish_reason\":\"length\"}}]}}\n\n",
+            serde_json::to_string(&payload).expect("JSON string")
+        )
+        .into_bytes(),
+        Duration::ZERO,
+    )]);
+    let (deltas, response) =
+        collect_stream(ProviderType::OpenAiCompatible, &server, delimiter).await;
+    assert_eq!(deltas.concat(), "这是完整译文。");
+    assert_eq!(response.result.translated_text, "这是完整译文。");
+    assert!(
+        !response.result.is_partial,
+        "truncation inside optional trailer after complete body must not mark translation partial"
+    );
+    assert!(response.diagnostics.upstream_confirmed);
+    assert!(
+        response.result.warnings.is_empty(),
+        "unexpected warnings after clean body completion: {:?}",
+        response.result.warnings
+    );
+}
+
+#[tokio::test]
+async fn empty_truncation_in_adaptive_mode_retries_with_boosted_budget() {
+    let delimiter = "PGMETA_empty_trunc_retry_0123";
+    let ok_payload =
+        format!("自动扩容后完整译文\n{delimiter}\n{{\"explanation\":\"\",\"warnings\":[]}}");
+    let server = SseServer::start_multi(vec![
+        SseFlow::Complete {
+            content_type: "text/event-stream; charset=utf-8",
+            frames: vec![(
+                b"data: {\"choices\":[{\"delta\":{\"content\":\"\"},\"finish_reason\":\"length\"}]}\n\n"
+                    .to_vec(),
+                Duration::ZERO,
+            )],
+        },
+        SseFlow::Complete {
+            content_type: "text/event-stream; charset=utf-8",
+            frames: vec![
+                (
+                    format!(
+                        "data: {{\"choices\":[{{\"delta\":{{\"content\":{}}}}}]}}\n\n",
+                        serde_json::to_string(&ok_payload).expect("JSON string")
+                    )
+                    .into_bytes(),
+                    Duration::ZERO,
+                ),
+                (b"data: [DONE]\n\n".to_vec(), Duration::ZERO),
+            ],
+        },
+    ]);
+    let (deltas, response) =
+        collect_stream(ProviderType::OpenAiCompatible, &server, delimiter).await;
+    assert_eq!(deltas.concat(), "自动扩容后完整译文");
+    assert_eq!(response.result.translated_text, "自动扩容后完整译文");
+    assert!(!response.result.is_partial);
+    assert_eq!(response.diagnostics.attempts, 2);
+
+    let captured = server.requests.lock().expect("requests");
+    assert_eq!(captured.len(), 2);
+    let first_body: serde_json::Value =
+        serde_json::from_str(captured[0].split("\r\n\r\n").nth(1).expect("first body"))
+            .expect("first json");
+    let second_body: serde_json::Value =
+        serde_json::from_str(captured[1].split("\r\n\r\n").nth(1).expect("second body"))
+            .expect("second json");
+    let first_cap = first_body["max_tokens"].as_u64().expect("first max_tokens");
+    let second_cap = second_body["max_tokens"]
+        .as_u64()
+        .expect("second max_tokens");
+    assert!(
+        second_cap >= 16_384 && second_cap > first_cap,
+        "retry must boost max_tokens: first={first_cap}, second={second_cap}"
+    );
+}

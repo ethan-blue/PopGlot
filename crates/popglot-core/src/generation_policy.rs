@@ -320,7 +320,7 @@ pub fn assess_generation_policy(
 
 pub(crate) fn adaptive_thinking_headroom(settings: &ProviderSettings, model: &str) -> u32 {
     let resolved = resolve_capability(settings, model);
-    thinking_headroom(&resolved.kind, settings.reasoning_level)
+    wire_thinking_headroom(&resolved.kind, model, settings.reasoning_level)
 }
 
 pub(crate) fn describe_sent_reasoning(
@@ -417,6 +417,73 @@ fn format_thinking_object_preview(thinking: &Value, fallback: &str) -> String {
             }
         }
         _ => fallback.to_owned(),
+    }
+}
+
+fn is_likely_thinking_alias(model: &str) -> bool {
+    let lower = strip_known_model_prefix(model).to_ascii_lowercase();
+    lower.contains("thinking")
+        || lower.contains("reasoner")
+        || lower.contains("qwq")
+        || lower.starts_with("glm-5.3")
+        || lower.starts_with("minimax-m2")
+        || lower.ends_with("-r1")
+        || lower.contains("-r1-")
+        || lower.contains("/r1")
+}
+
+/// Extra output-token headroom reserved on the wire (`max_tokens` /
+/// `max_completion_tokens` / `maxOutputTokens` / `max_output_tokens`) so
+/// thinking tokens never crowd out the visible translation. Setting a higher
+/// ceiling costs zero extra latency or tokens when the model finishes early.
+fn wire_thinking_headroom(kind: &CapabilityKind, model: &str, level: ReasoningLevel) -> u32 {
+    match kind {
+        CapabilityKind::AnthropicManual | CapabilityKind::Gemini25Manual { .. } => match level {
+            ReasoningLevel::Off => 0,
+            // Server-default dynamic thinking (e.g. Gemini 2.5 Flash/Pro on Auto)
+            // shares the total output ceiling with the visible translation.
+            ReasoningLevel::Auto => 4_096,
+            ReasoningLevel::Low | ReasoningLevel::Medium | ReasoningLevel::High => {
+                manual_budget(level)
+            }
+        },
+        CapabilityKind::OpenAiReasoningEffort { .. }
+        | CapabilityKind::AnthropicAdaptive
+        | CapabilityKind::Gemini3ThinkingLevel { .. } => match level {
+            ReasoningLevel::Off => 0,
+            ReasoningLevel::Low => 2_048,
+            ReasoningLevel::Auto | ReasoningLevel::Medium => 4_096,
+            ReasoningLevel::High => 8_192,
+        },
+        CapabilityKind::OpenAiReasoningFixed => 4_096,
+        CapabilityKind::GlmSwitchable => match level {
+            ReasoningLevel::Low | ReasoningLevel::Medium | ReasoningLevel::High => 4_096,
+            // GLM switchable sends `disabled` on Auto, so no thinking tokens are spent.
+            ReasoningLevel::Auto | ReasoningLevel::Off => 0,
+        },
+        CapabilityKind::ToggleSwitch { auto_omits } => match level {
+            ReasoningLevel::Off => 0,
+            ReasoningLevel::Auto => {
+                if *auto_omits {
+                    4_096
+                } else {
+                    0
+                }
+            }
+            ReasoningLevel::Low | ReasoningLevel::Medium | ReasoningLevel::High => 4_096,
+        },
+        CapabilityKind::EnableThinkingSwitch => match level {
+            ReasoningLevel::Off => 0,
+            ReasoningLevel::Auto
+            | ReasoningLevel::Low
+            | ReasoningLevel::Medium
+            | ReasoningLevel::High => 4_096,
+        },
+        CapabilityKind::NoThinking {
+            is_unknown_alias: true,
+            ..
+        } if is_likely_thinking_alias(model) => 4_096,
+        CapabilityKind::NoThinking { .. } => 0,
     }
 }
 

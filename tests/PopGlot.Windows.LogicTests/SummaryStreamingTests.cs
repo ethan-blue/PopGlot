@@ -225,7 +225,7 @@ internal static partial class Program
                 Equal(1, requests);
                 Equal("snapshot-model", captured.GetProperty("model").GetString());
                 True(captured.GetProperty("stream").GetBoolean());
-                Equal(384, captured.GetProperty("max_tokens").GetInt32());
+                Equal(2048, captured.GetProperty("max_tokens").GetInt32());
                 var system = captured.GetProperty("messages")[0].GetProperty("content").GetString()!;
                 True(system.Contains("Summarize the supplied text", StringComparison.Ordinal));
                 True(system.Contains(anchor.Preference, StringComparison.Ordinal));

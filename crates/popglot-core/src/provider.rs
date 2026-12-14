@@ -408,23 +408,25 @@ pub(crate) fn output_token_limit(request: &TranslationRequest, settings: &Provid
         return explicit;
     }
     let ceiling = match request.task {
-        TextTask::Summarize => 700,
-        TextTask::Explain => 900,
+        TextTask::Summarize | TextTask::Explain => 4_096,
         TextTask::Translate => MAX_MODEL_OUTPUT_TOKENS,
     };
     let visible_budget = match &request.input {
         TranslationInput::Text { source } => {
             let source_chars = u32::try_from(source.chars().count()).unwrap_or(u32::MAX);
             match request.task {
+                // `max_tokens` is purely an upper bound: models stop immediately at EOS,
+                // so a 4,096-token floor costs zero extra latency/tokens while preventing
+                // premature length truncation on short/medium translations and CJK->EN expansion.
                 TextTask::Translate => source_chars
                     .saturating_mul(3)
-                    .saturating_add(512)
-                    .clamp(512, ceiling),
+                    .saturating_add(2_048)
+                    .clamp(4_096, ceiling),
                 TextTask::Summarize => source_chars
                     .saturating_mul(2)
-                    .saturating_add(256)
-                    .clamp(384, ceiling),
-                TextTask::Explain => 900,
+                    .saturating_add(1_024)
+                    .clamp(2_048, ceiling),
+                TextTask::Explain => 2_048,
             }
         }
         TranslationInput::Vision { .. } => match request.task {
@@ -1099,7 +1101,7 @@ impl ProviderClient {
     /// Returns a classified error for configuration, transport, cancellation,
     /// protocol, or stream assembly failures. A retry is permitted only before
     /// a visible delta has been emitted.
-    #[allow(clippy::too_many_arguments)] // Public callback API intentionally mirrors `execute` plus stream controls.
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)] // Public callback API intentionally mirrors `execute` plus stream controls.
     pub async fn execute_stream<F>(
         &self,
         provider: &dyn TranslationProvider,
@@ -1172,6 +1174,41 @@ impl ProviderClient {
                     .await
                 {
                     Ok(mut response) => {
+                        let boosted_prepared = if settings.output_tokens == 0
+                            && !emitted
+                            && response.result.is_partial
+                            && response.result.translated_text.trim().is_empty()
+                            && is_length_truncation_finish_reason(
+                                response.diagnostics.finish_reason.as_deref(),
+                            ) {
+                            if let Some((retry_response, retry_prepared)) = self
+                                .try_retry_truncated_empty_stream(
+                                    http_client,
+                                    provider,
+                                    settings,
+                                    api_key,
+                                    request,
+                                    url.clone(),
+                                    headers.clone(),
+                                    cancellation,
+                                    &prompt,
+                                    started,
+                                    &mut on_delta,
+                                )
+                                .await
+                            {
+                                attempt = attempt.saturating_add(1);
+                                response = retry_response;
+                                Some(retry_prepared)
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        };
+                        let effective_prepared_body = boosted_prepared
+                            .as_ref()
+                            .map_or(&prepared.body, |bp| &bp.body);
                         let model_id = match &request.input {
                             TranslationInput::Text { .. } => settings.text_model.trim().to_owned(),
                             TranslationInput::Vision { .. } => {
@@ -1186,7 +1223,7 @@ impl ProviderClient {
                             Some(crate::generation_policy::describe_sent_reasoning(
                                 settings,
                                 &model_id,
-                                Some((prepared.provider_type, &prepared.body)),
+                                Some((prepared.provider_type, effective_prepared_body)),
                             ));
                         response.diagnostics.model_id = model_id;
                         response.diagnostics.has_response_body =
@@ -1210,6 +1247,67 @@ impl ProviderClient {
         tokio::select! {
             () = cancellation.cancelled() => Err(cancelled_error()),
             result = tokio::time::timeout(self.limits.stream_total_timeout, operation) => result.unwrap_or_else(|_| Err(ProviderError::new(ProviderErrorKind::Timeout, format!("Provider 流式请求超过 {} 秒总超时。", self.limits.stream_total_timeout.as_secs())))),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn try_retry_truncated_empty_stream<F>(
+        &self,
+        http_client: &reqwest::Client,
+        provider: &dyn TranslationProvider,
+        settings: &ProviderSettings,
+        api_key: &str,
+        request: &TranslationRequest,
+        url: reqwest::Url,
+        headers: HeaderMap,
+        cancellation: &CancellationToken,
+        prompt: &StreamPrompt,
+        started: Instant,
+        on_delta: &mut F,
+    ) -> Option<(TranslationResponse, PreparedProviderRequest)>
+    where
+        F: FnMut(&str),
+    {
+        let base_limit = output_token_limit(request, settings);
+        let boosted_limit = base_limit.saturating_mul(2).clamp(16_384, 32_768);
+        if boosted_limit <= base_limit {
+            return None;
+        }
+        let boosted_settings = ProviderSettings {
+            output_tokens: boosted_limit,
+            ..settings.clone()
+        };
+        let boosted_prepared = provider
+            .prepare_stream(&boosted_settings, request, prompt)
+            .ok()?;
+        let boosted_body = serde_json::to_vec(&boosted_prepared.body).ok()?;
+        if boosted_body.len() > MAX_REQUEST_BYTES {
+            return None;
+        }
+        let mut retry_emitted = false;
+        let retry_response = self
+            .execute_stream_once(
+                http_client,
+                provider,
+                api_key,
+                &boosted_prepared,
+                url,
+                headers,
+                boosted_body,
+                cancellation,
+                prompt,
+                started,
+                on_delta,
+                &mut retry_emitted,
+            )
+            .await
+            .ok()?;
+        if !retry_response.result.is_partial
+            || !retry_response.result.translated_text.trim().is_empty()
+        {
+            Some((retry_response, boosted_prepared))
+        } else {
+            None
         }
     }
 
@@ -1409,22 +1507,33 @@ impl ProviderClient {
                 first_delta_ms = Some(elapsed_millis(started));
             }
         }
+        let body_complete = assembler.delimiter_matched();
         let assembly = assembler.finish();
-        let incomplete = !completion.completed || completion.truncated.is_some();
+        let has_response_body = !assembly.text.trim().is_empty();
+        // Once the delimiter has been matched, 100% of the visible translation body
+        // already finished cleanly; truncation or early EOF inside the optional JSON
+        // trailer must never demote a complete translation to Partial.
+        let trailer_only_cutoff = body_complete && has_response_body;
+        let incomplete =
+            (!completion.completed || completion.truncated.is_some()) && !trailer_only_cutoff;
         let finish_reason = completion
             .finish_reason
             .clone()
             .or_else(|| (!completion.completed).then_some("eof_without_completion".to_owned()));
-        let upstream_confirmed = completion.completed && completion.truncated.is_none();
+        let upstream_confirmed = !incomplete;
         let mut result = stream_result(assembly, incomplete);
-        match (completion.truncated, incomplete) {
-            (Some(reason), _) => result.warnings.push(reason.to_owned()),
-            (None, true) => result
+        if incomplete {
+            match completion.truncated {
+                Some(reason) => result.warnings.push(reason.to_owned()),
+                None => result
+                    .warnings
+                    .push("SSE 流在协议完成事件前正常结束；译文可能不完整。".to_owned()),
+            }
+        } else if trailer_only_cutoff && (!completion.completed || completion.truncated.is_some()) {
+            result
                 .warnings
-                .push("SSE 流在协议完成事件前正常结束；译文可能不完整。".to_owned()),
-            (None, false) => {}
+                .retain(|warning| warning != "补充说明无法读取，译文已保留。");
         }
-        let has_response_body = !result.translated_text.trim().is_empty();
         Ok(TranslationResponse {
             result,
             diagnostics: stream_diagnostics(
@@ -1561,9 +1670,12 @@ impl TranslationProvider for OpenAiChatProvider {
         delimiter: &str,
     ) -> Result<TranslationResult, ProviderError> {
         let value = parse_json(response)?;
-        let mut result = parse_text_first_fallback(openai_chat_content(&value)?, delimiter);
-        apply_openai_chat_completion(&value, &mut result);
-        Ok(result)
+        let truncation = openai_chat_truncation_reason(&value);
+        Ok(parse_text_first_fallback_with_truncation(
+            openai_chat_content(&value)?,
+            delimiter,
+            truncation,
+        ))
     }
 
     fn prepare_stream(
@@ -1614,9 +1726,9 @@ impl TranslationProvider for OpenAiResponsesProvider {
         delimiter: &str,
     ) -> Result<TranslationResult, ProviderError> {
         let (text, truncation) = openai_responses_content(response)?;
-        let mut result = parse_text_first_fallback(&text, delimiter);
-        apply_truncation(&mut result, truncation);
-        Ok(result)
+        Ok(parse_text_first_fallback_with_truncation(
+            &text, delimiter, truncation,
+        ))
     }
 
     fn prepare_stream(
@@ -1667,9 +1779,9 @@ impl TranslationProvider for AnthropicMessagesProvider {
         delimiter: &str,
     ) -> Result<TranslationResult, ProviderError> {
         let (text, truncation) = anthropic_content_text(response)?;
-        let mut result = parse_text_first_fallback(&text, delimiter);
-        apply_truncation(&mut result, truncation);
-        Ok(result)
+        Ok(parse_text_first_fallback_with_truncation(
+            &text, delimiter, truncation,
+        ))
     }
 
     fn prepare_stream(
@@ -1720,9 +1832,9 @@ impl TranslationProvider for GeminiGenerateContentProvider {
         delimiter: &str,
     ) -> Result<TranslationResult, ProviderError> {
         let (text, truncation) = gemini_content_text(response)?;
-        let mut result = parse_text_first_fallback(&text, delimiter);
-        apply_truncation(&mut result, truncation);
-        Ok(result)
+        Ok(parse_text_first_fallback_with_truncation(
+            &text, delimiter, truncation,
+        ))
     }
 
     fn prepare_stream(
@@ -2993,10 +3105,42 @@ fn openai_responses_content(
     Ok((text, truncation))
 }
 
-fn parse_text_first_fallback(model_text: &str, delimiter: &str) -> TranslationResult {
+fn is_length_truncation_finish_reason(reason: Option<&str>) -> bool {
+    matches!(
+        reason,
+        Some(
+            "length"
+                | "max_tokens"
+                | "max_output_tokens"
+                | "MAX_TOKENS"
+                | "incomplete:max_output_tokens"
+        )
+    )
+}
+
+fn parse_text_first_fallback_with_truncation(
+    model_text: &str,
+    delimiter: &str,
+    truncation: Option<&'static str>,
+) -> TranslationResult {
     let mut assembler = TextFirstAssembler::new(delimiter);
     let _ = assembler.push(model_text);
-    stream_result(assembler.finish(), false)
+    let body_complete = assembler.delimiter_matched();
+    let assembly = assembler.finish();
+    let has_body = !assembly.text.trim().is_empty();
+    let trailer_only_cutoff = body_complete && has_body;
+    let body_truncated = truncation.is_some() && !trailer_only_cutoff;
+    let mut result = stream_result(assembly, body_truncated);
+    if body_truncated {
+        if let Some(reason) = truncation {
+            result.warnings.push(reason.to_owned());
+        }
+    } else if trailer_only_cutoff && truncation.is_some() {
+        result
+            .warnings
+            .retain(|warning| warning != "补充说明无法读取，译文已保留。");
+    }
+    result
 }
 
 fn parse_translation_json(model_text: &str) -> Result<TranslationResult, ProviderError> {
@@ -3150,14 +3294,14 @@ mod tests {
     #[test]
     fn translation_output_budget_scales_with_source_and_caps_at_max_budget() {
         let auto = &ProviderSettings::default();
-        assert_eq!(output_token_limit(&text_request("hello"), auto), 527);
+        assert_eq!(output_token_limit(&text_request("hello"), auto), 4_096);
         assert_eq!(
             output_token_limit(&text_request(&"a".repeat(300)), auto),
-            1_412
+            4_096
         );
         assert_eq!(
             output_token_limit(&text_request(&"a".repeat(2_000)), auto),
-            6_512
+            8_048
         );
         assert_eq!(
             output_token_limit(&text_request(&"a".repeat(10_000)), auto),
@@ -3171,6 +3315,63 @@ mod tests {
             output_token_limit(&vision_request(), auto),
             MAX_VISION_OUTPUT_TOKENS
         );
+
+        // Reasoning / hybrid-thinking models receive generous headroom even on Auto or Low,
+        // while explicit Off uses only the 4,096 visible floor.
+        let gemini3_auto = ProviderSettings {
+            provider_type: ProviderType::GeminiGenerateContent,
+            text_model: "gemini-3-flash".to_owned(),
+            reasoning_level: popglot_domain::ReasoningLevel::Auto,
+            ..ProviderSettings::default()
+        };
+        assert_eq!(
+            output_token_limit(&text_request("hello"), &gemini3_auto),
+            8_192
+        );
+        let gemini3_low = ProviderSettings {
+            reasoning_level: popglot_domain::ReasoningLevel::Low,
+            ..gemini3_auto.clone()
+        };
+        assert_eq!(
+            output_token_limit(&text_request("hello"), &gemini3_low),
+            6_144
+        );
+        let qwen3_off = ProviderSettings {
+            text_model: "qwen3-32b".to_owned(),
+            reasoning_level: popglot_domain::ReasoningLevel::Off,
+            ..ProviderSettings::default()
+        };
+        assert_eq!(
+            output_token_limit(&text_request("hello"), &qwen3_off),
+            4_096
+        );
+        let qwen3_auto = ProviderSettings {
+            reasoning_level: popglot_domain::ReasoningLevel::Auto,
+            ..qwen3_off
+        };
+        assert_eq!(
+            output_token_limit(&text_request("hello"), &qwen3_auto),
+            8_192
+        );
+        let deepseek_r1 = ProviderSettings {
+            text_model: "deepseek-reasoner".to_owned(),
+            reasoning_level: popglot_domain::ReasoningLevel::Auto,
+            ..ProviderSettings::default()
+        };
+        assert_eq!(
+            output_token_limit(&text_request("hello"), &deepseek_r1),
+            8_192
+        );
+        let unknown_thinking = ProviderSettings {
+            text_model: "custom-relay-thinking".to_owned(),
+            reasoning_level: popglot_domain::ReasoningLevel::Auto,
+            ..ProviderSettings::default()
+        };
+        assert_eq!(
+            output_token_limit(&text_request("hello"), &unknown_thinking),
+            8_192
+        );
+
         // An explicit user ceiling replaces the adaptive sizing everywhere…
         let explicit = ProviderSettings {
             output_tokens: 12_000,

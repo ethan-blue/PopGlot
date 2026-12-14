@@ -1015,9 +1015,11 @@ internal sealed partial class WebWorkbenchWindow
         var ocrSummary = "未检测";
         try
         {
-            ocrSummary = WindowsOcrService.IsSupported
-                ? $"已就绪（{WindowsOcrService.AvailableLanguageDescriptions.Count} 个语言包）"
-                : "未安装本地 OCR 包";
+            ocrSummary = Services.LocalPaddleOcrService.IsAvailable
+                ? "内置中英双语 OCR 已就绪（免语言包）"
+                : WindowsOcrService.IsSupported
+                    ? $"Windows OCR 已就绪（{WindowsOcrService.AvailableLanguageDescriptions.Count} 个语言包）"
+                    : "本机 OCR 未就绪";
         }
         catch
         {

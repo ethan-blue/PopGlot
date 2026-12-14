@@ -348,7 +348,8 @@ internal sealed class QuickSearchState
             AccumulatedText = session.TranslatedText;
             Phonetic = session.Phonetic;
             Explanation = string.Join("\n", new[] { session.Explanation }
-                .Concat(session.Warnings).Where(note => !string.IsNullOrWhiteSpace(note)).Distinct());
+                .Concat(TranslationStatusText.FilterUserFacingWarnings(session.Warnings))
+                .Where(note => !string.IsNullOrWhiteSpace(note)).Distinct());
             ErrorMessage = null;
             ErrorKind = TranslationErrorKind.Unknown;
             IsResultVisible = true;
@@ -388,10 +389,11 @@ internal sealed class QuickSearchState
                 AccumulatedText = session.TranslatedText;
             }
             Phonetic = session.Phonetic;
+            var userWarnings = TranslationStatusText.FilterUserFacingWarnings(session.Warnings).ToList();
             var partialError = session.Error is not null ? ComposeErrorText(session.Error)
-                : session.Warnings.Count > 0 ? string.Join("\n", session.Warnings) : null;
+                : userWarnings.Count > 0 ? string.Join("\n", userWarnings) : null;
             var partialExplanation = string.Join("\n", new[] { session.Explanation, partialError }
-                .Concat(session.Warnings).Where(note => !string.IsNullOrWhiteSpace(note)).Distinct());
+                .Concat(userWarnings).Where(note => !string.IsNullOrWhiteSpace(note)).Distinct());
             // Keep the reason and retry guidance in the existing explanation card.
             var partialHasText = !string.IsNullOrWhiteSpace(AccumulatedText);
             var partialPresentation = TranslationStatusText.Resolve(
@@ -441,7 +443,8 @@ internal sealed class QuickSearchState
         ErrorMessage = err;
         ErrorKind = session.Error?.Kind ?? TranslationErrorKind.Unknown;
         Explanation = AppendGuidance(string.Join("\n", new[] { session.Explanation }
-            .Concat(session.Warnings).Where(note => !string.IsNullOrWhiteSpace(note))), presentation.RetryGuidance);
+            .Concat(TranslationStatusText.FilterUserFacingWarnings(session.Warnings))
+            .Where(note => !string.IsNullOrWhiteSpace(note))), presentation.RetryGuidance);
         StatusText = hasPartial ? presentation.StatusText : err;
         RefreshHints();
         return true;

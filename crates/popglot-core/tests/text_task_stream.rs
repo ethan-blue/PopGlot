@@ -247,7 +247,7 @@ async fn summarize_stream_paints_body_before_terminal_in_one_request() {
     )
     .expect("captured request is JSON");
     assert_eq!(body_json["stream"], Value::Bool(true));
-    assert_eq!(body_json["max_tokens"], Value::from(384_u64));
+    assert_eq!(body_json["max_tokens"], Value::from(2_048_u64));
     assert_eq!(response.diagnostics.attempts, 1);
     for forbidden in ["reasoning", "reasoning_effort", "thinking"] {
         assert!(

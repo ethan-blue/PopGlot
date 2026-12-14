@@ -58,16 +58,14 @@ internal sealed class SummaryLifecycleCoordinator
         string.Join(
             "\n",
             new[] { result.Explanation }
-                .Concat(result.Warnings)
+                .Concat(TranslationStatusText.FilterUserFacingWarnings(result.Warnings))
                 .Where(line => !string.IsNullOrWhiteSpace(line))
                 .Select(line => line.Trim()));
 
     internal static string BuildIncompleteSummaryMessage(TranslationResult result)
     {
         var hasText = !string.IsNullOrWhiteSpace(result.TranslatedText);
-        var primaryReason = result.Warnings
-            .FirstOrDefault(w => !string.IsNullOrWhiteSpace(w))
-            ?.Trim();
+        var primaryReason = TranslationStatusText.FailureReason(result.Warnings)?.Trim();
         if (!hasText && !result.IsPartial)
         {
             return string.IsNullOrWhiteSpace(primaryReason)

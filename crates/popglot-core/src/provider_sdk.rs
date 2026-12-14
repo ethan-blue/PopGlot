@@ -375,39 +375,45 @@ mod tests {
         );
         assert_eq!(
             output_token_limit(&request, &ProviderSettings::default()),
-            2_912
+            4_448
         );
 
-        for (kind, model, pointer) in [
+        for (kind, model, pointer, expected) in [
             (
                 ProviderType::OpenAiCompatible,
                 "custom-model",
                 "/max_tokens",
+                4_448_u64,
             ),
             (
                 ProviderType::OpenAiCompatible,
                 "gpt-5.6-high",
                 "/max_completion_tokens",
+                8_544_u64,
             ),
             (
                 ProviderType::OpenAiCompatible,
                 "gpt-6-astra",
                 "/max_completion_tokens",
+                8_544_u64,
             ),
             (
                 ProviderType::OpenAiResponses,
                 "gpt-6-astra",
                 "/max_output_tokens",
+                8_544_u64,
             ),
             (
                 ProviderType::AnthropicMessages,
                 "claude-opus-4-8",
                 "/max_tokens",
+                8_544_u64,
             ),
             (
                 ProviderType::GeminiGenerateContent,
                 "gemini-3-pro-zero",
                 "/generationConfig/maxOutputTokens",
+                8_544_u64,
             ),
         ] {
             let settings = ProviderSettings {
@@ -425,7 +431,7 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 prepared.body.pointer(pointer).and_then(Value::as_u64),
-                Some(2_912)
+                Some(expected)
             );
             if pointer == "/max_completion_tokens" {
                 assert!(prepared.body.get("max_tokens").is_none());
@@ -435,7 +441,7 @@ mod tests {
 
     #[test]
     fn summaries_size_short_outputs_without_reducing_long_summary_ceiling() {
-        for (source, expected) in [("short".to_owned(), 384), ("x".repeat(800), 700)] {
+        for (source, expected) in [("short".to_owned(), 2_048), ("x".repeat(2_000), 4_096)] {
             let request =
                 TranslationRequest::text(source, popglot_domain::LanguagePair::new("en", "zh-CN"))
                     .with_task(crate::provider::TextTask::Summarize)

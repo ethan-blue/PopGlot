@@ -54,9 +54,11 @@ internal static class WindowsOcrService
     /// <summary>Trace of the most recent recognition on this async flow; null before the first run.</summary>
     internal static OcrRunTrace? LastTrace => LastTraceFlow.Value?.Value ?? Volatile.Read(ref _lastTraceGlobal);
 
-    public static bool IsSupported => OcrEngine.AvailableRecognizerLanguages.Count > 0;
+    public static bool IsSupported =>
+        Services.LocalPaddleOcrService.IsAvailable || OcrEngine.AvailableRecognizerLanguages.Count > 0;
 
     internal static bool HasEnglishOcrInstalled() =>
+        Services.LocalPaddleOcrService.IsAvailable ||
         OcrEngine.AvailableRecognizerLanguages.Any(language =>
             language.LanguageTag.Equals("en", StringComparison.OrdinalIgnoreCase) ||
             language.LanguageTag.StartsWith("en-", StringComparison.OrdinalIgnoreCase) ||
@@ -161,12 +163,6 @@ internal static class WindowsOcrService
 
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
         var normalized = LanguageCatalog.Normalize(sourceLanguageTag);
-        var (engine, fellBack) = ResolveEngine(sourceLanguageTag);
-        if (engine is null)
-        {
-            throw new InvalidOperationException(
-                "系统未安装可用的 Windows OCR 语言包。请在「Windows 设置 → 时间和语言 → 语言和区域」中为目标语言添加“可选功能 → 光学字符识别”。");
-        }
 
         double? lineHeight = null;
         var (width, height) = (0u, 0u);
@@ -177,6 +173,57 @@ internal static class WindowsOcrService
         catch (Exception exception) when (exception is ArgumentException or OutOfMemoryException)
         {
             // Analysis is best-effort: an unreadable bitmap runs pass 1 at 1x.
+        }
+
+        // Primary path: built-in offline PP-OCRv6 bilingual (CN + EN + JP + Latin) engine.
+        // Requires zero Windows OCR language packs and handles mixed Chinese/English natively.
+        var preferWindowsPackFirst =
+            Services.LocalPaddleOcrService.PrefersWindowsPackForSource(normalized) &&
+            TryCreateForTag(normalized) is not null;
+
+        if (!preferWindowsPackFirst && Services.LocalPaddleOcrService.IsAvailable)
+        {
+            var paddle = await Services.LocalPaddleOcrService
+                .TryRecognizeAsync(imageBytes, lineHeight, cancellationToken)
+                .ConfigureAwait(false);
+            if (paddle is { } p && !string.IsNullOrWhiteSpace(p.Text))
+            {
+                stopwatch.Stop();
+                var paddleNormalized = MergeUnnaturalLineBreaks(CollapseCjkAdjacentSpaces(p.Text));
+                var paddleTrace = new OcrRunTrace(
+                    "paddle-v6-tiny",
+                    FellBackFromPreferred: false,
+                    p.UsedScale,
+                    p.Attempts,
+                    lineHeight,
+                    CountLines(paddleNormalized),
+                    (int)stopwatch.Elapsed.TotalMilliseconds);
+                holder.Value = paddleTrace;
+                Volatile.Write(ref _lastTraceGlobal, paddleTrace);
+                return (paddleNormalized, paddleTrace);
+            }
+        }
+
+        var (engine, fellBack) = ResolveEngine(sourceLanguageTag);
+        if (engine is null)
+        {
+            if (Services.LocalPaddleOcrService.IsAvailable)
+            {
+                stopwatch.Stop();
+                var emptyTrace = new OcrRunTrace(
+                    "paddle-v6-tiny",
+                    FellBackFromPreferred: false,
+                    1,
+                    1,
+                    lineHeight,
+                    0,
+                    (int)stopwatch.Elapsed.TotalMilliseconds);
+                holder.Value = emptyTrace;
+                Volatile.Write(ref _lastTraceGlobal, emptyTrace);
+                return (string.Empty, emptyTrace);
+            }
+            throw new InvalidOperationException(
+                "本机 OCR 引擎未就绪。请检查系统语言包，或在设置中开启截图走视觉模型。");
         }
 
         var candidates = ScaleCandidates(lineHeight, width, height);

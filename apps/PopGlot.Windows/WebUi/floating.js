@@ -623,7 +623,9 @@
         mainEl.appendChild(cue);
       }
 
-      if (card.warning) {
+      const hasCompactErrorCard = Boolean(card.explanation) &&
+        (card.stage === 'failed' || card.stage === 'blocked' || card.stage === 'partial');
+      if (card.warning && !hasCompactErrorCard) {
         mainEl.appendChild(UI.el('div', 'fp-warn-box', card.warning));
       }
 
@@ -651,6 +653,7 @@
             : /混合文本|无法可靠判断|原文语言/i.test(rawErr) ? '需指定源语言'
             : /离线|未启用/i.test(rawErr) ? '离线已拦截'
             : /网络|连接|dns|ssl|tls/i.test(rawErr) ? '网络失败'
+            : /长度上限|截断/.test(rawErr) ? '输出达到上限'
             : card.stage === 'partial' ? '译文未完整' : '翻译失败';
           const errBox = UI.el('div', 'fp-err-box fp-err-compact');
           const topRow = UI.el('div', 'fp-err-head');
