@@ -1,4 +1,4 @@
-# 生成 README 用的本地 SVG 徽章。发布新版本时: ./scripts/make-badges.ps1 -Version 0.1.36
+﻿# 生成 README 用的本地 SVG 徽章。发布新版本时: ./scripts/make-badges.ps1 -Version 0.1.36
 param(
     [Parameter(Mandatory = $true)]
     [string]$Version
