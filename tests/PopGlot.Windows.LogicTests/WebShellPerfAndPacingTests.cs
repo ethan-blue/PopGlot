@@ -138,13 +138,16 @@ internal static class WebShellPerfAndPacingTests
             True(!core.Settings.AreBrowserAcceleratorKeysEnabled,
                 "browser accelerators must yield the digit shortcuts to the workbench");
             // Surface shortcuts follow the user-configured interface bindings
-            // (default Alt+Shift+1 workbench, Alt+Shift+2 library; CDP modifiers: Alt=1, Shift=8 -> 9).
-            await core.CallDevToolsProtocolMethodAsync("Input.dispatchKeyEvent",
-                """{"type":"rawKeyDown","modifiers":9,"key":"@","code":"Digit2","windowsVirtualKeyCode":50}""");
+            // (default Alt+Shift+1 workbench, Alt+Shift+2 library). Synthetic
+            // key events reach the same page keydown handler as real input;
+            // CDP Input.dispatchKeyEvent is unreliable on CI's non-interactive
+            // desktop (it timed out there in both the v0.2.1 and v0.2.2 runs).
+            await core.ExecuteScriptAsync(
+                """document.dispatchEvent(new KeyboardEvent('keydown', { key: '@', code: 'Digit2', altKey: true, shiftKey: true, cancelable: true, bubbles: true, keyCode: 50, which: 50 }))""");
             await RequireDomAsync(core, """!!document.querySelector('#pane-library.active')""",
                 "Alt+Shift+2 must open the library from the workbench");
-            await core.CallDevToolsProtocolMethodAsync("Input.dispatchKeyEvent",
-                """{"type":"rawKeyDown","modifiers":9,"key":"!","code":"Digit1","windowsVirtualKeyCode":49}""");
+            await core.ExecuteScriptAsync(
+                """document.dispatchEvent(new KeyboardEvent('keydown', { key: '!', code: 'Digit1', altKey: true, shiftKey: true, cancelable: true, bubbles: true, keyCode: 49, which: 49 }))""");
             await RequireDomAsync(core, """!!document.querySelector('#pane-workbench.active')""",
                 "Alt+Shift+1 must return to the workbench");
             workbench.ShowSurface("settings", "privacy");
