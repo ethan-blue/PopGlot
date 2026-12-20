@@ -2048,7 +2048,7 @@ internal sealed partial class WebWorkbenchWindow : Window
 
     private IReadOnlyList<ComparisonRouteSnapshot> ResolveWorkbenchComparisonRoutes()
     {
-        var configured = ComparisonSettings.NormalizeOrEmpty(ShellSettingsStore.Load().TranslationComparison);
+        var configured = ComparisonSettings.NormalizeOrEmpty(ShellSettingsStore.Current.TranslationComparison);
         return configured.IsComparisonActive ? _coordinator.ResolveComparisonRoutes(configured) : [];
     }
 
@@ -2270,7 +2270,7 @@ internal sealed partial class WebWorkbenchWindow : Window
         try
         {
             var config = ProfileManager.Load();
-            var shell = ShellSettingsStore.Load();
+            var shell = ShellSettingsStore.Current;
             var customApis = CustomTranslationApi.LoadAll();
 
             foreach (var profile in config.Profiles.Where(p => p.SupportsText && p.IsEnabled))
@@ -2404,7 +2404,7 @@ internal sealed partial class WebWorkbenchWindow : Window
         var wbRoutes = 1;
         try
         {
-            var shell = ShellSettingsStore.Load();
+            var shell = ShellSettingsStore.Current;
             var comparison = ComparisonSettings.NormalizeOrEmpty(shell.TranslationComparison);
             if (comparison.IsComparisonActive)
             {
@@ -2516,7 +2516,7 @@ internal sealed partial class WebWorkbenchWindow : Window
         {
             return ResolveBrandKeyForProfile(profile);
         }
-        var shell = ShellSettingsStore.Load();
+        var shell = ShellSettingsStore.Current;
         if (shell.FreeEngineProvider == FreeEngineProvider.Custom)
         {
             var custom = CustomTranslationApi.LoadActive(shell.ActiveCustomTranslationApiId);

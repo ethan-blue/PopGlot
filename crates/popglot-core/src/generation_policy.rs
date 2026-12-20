@@ -4,9 +4,9 @@
 //!
 //! ## Integration point (for the main thread)
 //!
-//! Call [`apply_generation_policy`] in `provider_sdk::prepare` AFTER the SDK
-//! body has been built and every SDK-generated reasoning control has been
-//! stripped (`reasoning_effort`, `reasoning`, `thinking`,
+//! Call [`apply_generation_policy`] in `provider_sdk::prepare` AFTER the
+//! protocol body has been built (every SDK-generated reasoning control has
+//! been stripped: `reasoning_effort`, `reasoning`, `thinking`,
 //! `generationConfig.thinkingConfig`, `output_config`, and all output-cap
 //! fields — this module strips them again itself, so the call is idempotent).
 //! It replaces both the interim `apply_reasoning_controls` helper and the

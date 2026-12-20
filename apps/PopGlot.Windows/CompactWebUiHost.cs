@@ -821,7 +821,7 @@ internal static partial class CompactWebUiHost
         try
         {
             var config = ProfileManager.Load();
-            var shell = ShellSettingsStore.Load();
+            var shell = ShellSettingsStore.Current;
             var current = TextRouteMenu.ReadCurrent();
             var persistedComparison = ComparisonSettings.NormalizeOrEmpty(shell.TranslationComparison);
             var activeComparison = effectiveComparison ?? persistedComparison;

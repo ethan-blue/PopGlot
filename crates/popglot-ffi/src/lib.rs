@@ -1456,8 +1456,14 @@ fn provider_runtime() -> Result<&'static Runtime, String> {
     if let Some(runtime) = RUNTIME.get() {
         return Ok(runtime);
     }
+    // Scale the blocking `block_on` runtime with the machine instead of a
+    // fixed 4 workers: concurrent streams (translation, OCR, TTS, connection
+    // tests) no longer queue behind a fixed pool on 8+ core desktops, while
+    // 2-core machines still get a floor of 4 so one stalled request never
+    // starves cancellation or the next translation.
+    let worker_threads = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(4, 8));
     let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(4)
+        .worker_threads(worker_threads)
         .enable_all()
         .build()
         .map_err(|error| format!("无法启动异步 Provider Runtime：{error}"))?;

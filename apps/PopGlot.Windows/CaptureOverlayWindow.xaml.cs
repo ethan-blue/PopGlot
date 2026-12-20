@@ -18,7 +18,8 @@ internal sealed record ScreenCapture(
     Rect PixelBounds,
     byte[] Png,
     bool IsOcrOnly = false,
-    bool SaveAsFixedRegion = false);
+    bool SaveAsFixedRegion = false,
+    Drawing.Bitmap? Bitmap = null);
 
 /// <summary>
 /// Full-desktop marquee for picking a region to translate, extract text, or save as a fixed capture region.
@@ -345,6 +346,24 @@ public partial class CaptureOverlayWindow : Window
                 frozenSnapshot?.Dispose();
                 Close();
                 Captured?.Invoke(this, new ScreenCapture(pixelRect, Array.Empty<byte>(), IsOcrOnly: false, SaveAsFixedRegion: true));
+                return;
+            }
+
+            if (isOcrOnly && frozenSnapshot is not null)
+            {
+                // Zero-roundtrip OCR: crop the in-memory desktop bitmap directly
+                // instead of compressing PNG only to decompress it milliseconds later.
+                Drawing.Bitmap cropped;
+                try
+                {
+                    cropped = await Task.Run(() => ScreenCaptureService.CropBitmap(frozenSnapshot, pixelRect));
+                }
+                finally
+                {
+                    frozenSnapshot.Dispose();
+                }
+                Close();
+                Captured?.Invoke(this, new ScreenCapture(pixelRect, Array.Empty<byte>(), IsOcrOnly: true, SaveAsFixedRegion: saveAsFixedRegion, Bitmap: cropped));
                 return;
             }
 

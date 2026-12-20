@@ -2376,7 +2376,14 @@ public partial class App : Application
                 trace?.Mark(TracePoint.ShowRequested);
                 if (capture.IsOcrOnly)
                 {
-                    await panel.StartScreenshotOcrAsync(capture.Png, trace);
+                    if (capture.Bitmap is { } directBitmap)
+                    {
+                        await panel.StartScreenshotOcrBitmapAsync(directBitmap, trace);
+                    }
+                    else
+                    {
+                        await panel.StartScreenshotOcrAsync(capture.Png, trace);
+                    }
                 }
                 else if (savedFixedRegion is not null)
                 {
@@ -2861,7 +2868,7 @@ public partial class App : Application
         var panel = new TranslationPanelWindow(
             anchorPixels,
             _history.Value,
-            () => ShellSettingsStore.Load(),
+            () => ShellSettingsStore.Current,
             page => ShowSettings(page: page),
             OpenInMainWindow,
             _vocabulary.Value)
@@ -2954,25 +2961,28 @@ public partial class App : Application
     {
         Dispatcher.Invoke(() =>
         {
-            var window = _activeQuickSearch;
-            var created = window is null;
-            if (window is null)
+            var created = _activeQuickSearch is null;
+            if (created)
             {
                 trace?.Mark(TracePoint.WindowConstructionStarted);
-                window = CreateQuickSearchWindow();
+                _ = CreateQuickSearchWindow();
                 trace?.Mark(TracePoint.WindowConstructionEnded);
+            }
+            if (_activeQuickSearch is null)
+            {
+                return;
             }
             _quickSearchLastUsedUtc = DateTime.UtcNow;
             trace?.Mark(TracePoint.ShowRequested);
-            window.Show();
-            window.Activate();
-            window.Focus();
+            _activeQuickSearch.Show();
+            _activeQuickSearch.Activate();
+            _activeQuickSearch.Focus();
             if (trace is not null)
             {
-                if (created) InteractionTraceWindow.ObserveFirstLoad(trace, window);
+                if (created) InteractionTraceWindow.ObserveFirstLoad(trace, _activeQuickSearch);
                 InteractionTraceWindow.MarkNextRenderCallback(trace);
                 InteractionTraceWindow.MarkInteractiveReadyAfterShow(
-                    trace, window, onReady: static t => InteractionTraceCollector.Publish(t));
+                    trace, _activeQuickSearch, onReady: static t => InteractionTraceCollector.Publish(t));
             }
         });
     }
@@ -3715,16 +3725,8 @@ public partial class App : Application
 
     // ================= Floating trigger & Ctrl+C+C selection listeners =================
 
-    private const int WhKeyboardLl = 13;
-    private const int WhMouseLl = 14;
-    private const int WmKeyDown = 0x0100;
-    private const int WmSysKeyDown = 0x0104;
     private const int WmLButtonDown = 0x0201;
     private const int WmLButtonUp = 0x0202;
-    private const int WmRButtonDown = 0x0204;
-    private const int WmMButtonDown = 0x0207;
-    private const int WmMouseWheel = 0x020A;
-    private const int WmMouseHWheel = 0x020E;
     private const int WmClipboardUpdate = 0x031D;
     private const int SmCxDoubleClk = 36;
     private const int SmCyDoubleClk = 37;
@@ -3754,13 +3756,9 @@ public partial class App : Application
         "Shell_SecondaryTrayWnd",
     };
 
-    private nint _mouseHook;
-    private nint _keyboardHook;
-    private NativeMethods.LowLevelHookProc? _mouseHookProc;
-    private NativeMethods.LowLevelHookProc? _keyboardHookProc;
+    private Services.LowLevelHookHost? _hookHost;
     private HwndSource? _clipboardListenerSource;
     private nint _clipboardListenerHwnd;
-    private int _hasActiveFloatingTrigger;
     private Point _mouseDownPoint;
     private bool _isLeftMouseDown;
     private bool _mouseDownInFloatingTrigger;
@@ -3768,6 +3766,23 @@ public partial class App : Application
     private long _lastLeftUpTick;
     private long _lastExternalClipboardUpdateTick;
     private bool _doubleCopyInFlight;
+
+    private Services.LowLevelHookHost EnsureHookHost()
+    {
+        if (_hookHost is not null)
+        {
+            return _hookHost;
+        }
+        var host = new Services.LowLevelHookHost
+        {
+            OnMouseButton = (msg, x, y) =>
+                _ = Dispatcher.BeginInvoke(new Action(() => HandleLowLevelMouseButton(msg, x, y))),
+            OnDismissInput = () =>
+                _ = Dispatcher.BeginInvoke(new Action(() => DismissFloatingTrigger(immediate: true))),
+        };
+        _hookHost = host;
+        return host;
+    }
 
     private void InstallSelectionTriggers()
     {
@@ -3809,40 +3824,30 @@ public partial class App : Application
             _mouseDownInFloatingTrigger = false;
             _lastLeftUpTick = 0;
             DismissFloatingTrigger(immediate: true);
-            if (_mouseHook != 0)
-            {
-                try { _ = NativeMethods.UnhookWindowsHookEx(_mouseHook); }
-                catch { }
-                _mouseHook = 0;
-            }
+            try { _hookHost?.SetMouseHookEnabled(false); }
+            catch (ObjectDisposedException) { }
             return;
         }
 
-        if (_mouseHook == 0)
+        try
         {
-            _mouseHookProc ??= LowLevelMouseCallback;
-            try
-            {
-                var module = NativeMethods.GetModuleHandleW(null);
-                _mouseHook = NativeMethods.SetWindowsHookExW(WhMouseLl, _mouseHookProc, module, 0);
-            }
-            catch (Exception ex)
-            {
-                DiagnosticsLog.Log(ex, DiagnosticsLog.DiagnosticsStage.Selection);
-            }
+            _ = EnsureHookHost().SetMouseHookEnabled(true);
+        }
+        catch (Exception ex)
+        {
+            DiagnosticsLog.Log(ex, DiagnosticsLog.DiagnosticsStage.Selection);
         }
     }
 
     private void UninstallSelectionTriggers()
     {
         DismissFloatingTrigger(immediate: true);
-        UnhookKeyboardDismissHook();
 
-        if (_mouseHook != 0)
+        if (_hookHost is { } host)
         {
-            try { _ = NativeMethods.UnhookWindowsHookEx(_mouseHook); }
+            _hookHost = null;
+            try { host.Dispose(); }
             catch { }
-            _mouseHook = 0;
         }
 
         if (_clipboardListenerSource is not null)
@@ -3859,64 +3864,35 @@ public partial class App : Application
         }
     }
 
-    private nint LowLevelMouseCallback(int nCode, nint wParam, nint lParam)
-    {
-        if (nCode >= 0 && lParam != 0)
-        {
-            var msg = (int)wParam;
-            if (msg is WmLButtonDown or WmLButtonUp)
-            {
-                var x = Marshal.ReadInt32(lParam, 0);
-                var y = Marshal.ReadInt32(lParam, 4);
-                _ = Dispatcher.BeginInvoke(new Action(() => HandleLowLevelMouseButton(msg, x, y)));
-            }
-            else if (msg is WmRButtonDown or WmMButtonDown or WmMouseWheel or WmMouseHWheel)
-            {
-                if (Volatile.Read(ref _hasActiveFloatingTrigger) != 0)
-                {
-                    _ = Dispatcher.BeginInvoke(new Action(() => DismissFloatingTrigger(immediate: true)));
-                }
-            }
-        }
-        return NativeMethods.CallNextHookEx(_mouseHook, nCode, wParam, lParam);
-    }
-
-    private nint LowLevelKeyboardCallback(int nCode, nint wParam, nint lParam)
-    {
-        if (nCode >= 0 &&
-            ((int)wParam is WmKeyDown or WmSysKeyDown) &&
-            Volatile.Read(ref _hasActiveFloatingTrigger) != 0)
-        {
-            _ = Dispatcher.BeginInvoke(new Action(() => DismissFloatingTrigger(immediate: true)));
-        }
-        return NativeMethods.CallNextHookEx(_keyboardHook, nCode, wParam, lParam);
-    }
-
     private void EnsureKeyboardDismissHook()
     {
-        if (_keyboardHook != 0)
+        if (SuppressStartupForTests)
         {
             return;
         }
-        _keyboardHookProc ??= LowLevelKeyboardCallback;
         try
         {
-            var module = NativeMethods.GetModuleHandleW(null);
-            _keyboardHook = NativeMethods.SetWindowsHookExW(WhKeyboardLl, _keyboardHookProc, module, 0);
+            var host = EnsureHookHost();
+            host.SetTriggerArmed(true);
+            _ = host.SetKeyboardDismissHookEnabled(true);
         }
         catch
         {
-            _keyboardHook = 0;
         }
     }
 
     private void UnhookKeyboardDismissHook()
     {
-        if (_keyboardHook != 0)
+        try
         {
-            try { _ = NativeMethods.UnhookWindowsHookEx(_keyboardHook); }
-            catch { }
-            _keyboardHook = 0;
+            if (_hookHost is { } host)
+            {
+                host.SetTriggerArmed(false);
+                _ = host.SetKeyboardDismissHookEnabled(false);
+            }
+        }
+        catch
+        {
         }
     }
 
@@ -4038,13 +4014,11 @@ public partial class App : Application
             _ = BeginSelectionTranslationAsync(trace, sourceWindow);
         });
         _activeFloatingTrigger = trigger;
-        Volatile.Write(ref _hasActiveFloatingTrigger, 1);
         trigger.Closed += (_, _) =>
         {
             if (ReferenceEquals(_activeFloatingTrigger, trigger))
             {
                 _activeFloatingTrigger = null;
-                Volatile.Write(ref _hasActiveFloatingTrigger, 0);
                 UnhookKeyboardDismissHook();
             }
         };
@@ -4057,12 +4031,10 @@ public partial class App : Application
         var trigger = _activeFloatingTrigger;
         if (trigger is null)
         {
-            Volatile.Write(ref _hasActiveFloatingTrigger, 0);
             UnhookKeyboardDismissHook();
             return;
         }
         _activeFloatingTrigger = null;
-        Volatile.Write(ref _hasActiveFloatingTrigger, 0);
         UnhookKeyboardDismissHook();
         if (immediate)
         {
@@ -4196,7 +4168,7 @@ public partial class App : Application
         }
         try
         {
-            if (!ShellSettingsStore.Load().DoubleCopyTranslateEnabled)
+            if (!ShellSettingsStore.Current.DoubleCopyTranslateEnabled)
             {
                 return 0;
             }
@@ -4269,23 +4241,8 @@ public partial class App : Application
 
     private static partial class NativeMethods
     {
-        internal delegate nint LowLevelHookProc(int nCode, nint wParam, nint lParam);
-
-        [DllImport("user32.dll", EntryPoint = "SetWindowsHookExW", CharSet = CharSet.Unicode, SetLastError = true)]
-        internal static extern nint SetWindowsHookExW(int idHook, LowLevelHookProc lpfn, nint hMod, uint dwThreadId);
-
         [DllImport("user32.dll", EntryPoint = "GetClassNameW", CharSet = CharSet.Unicode)]
         internal static extern int GetClassNameW(nint hWnd, StringBuilder lpClassName, int nMaxCount);
-
-        [LibraryImport("user32.dll", SetLastError = true)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        internal static partial bool UnhookWindowsHookEx(nint hhk);
-
-        [LibraryImport("user32.dll")]
-        internal static partial nint CallNextHookEx(nint hhk, int nCode, nint wParam, nint lParam);
-
-        [LibraryImport("kernel32.dll", EntryPoint = "GetModuleHandleW", StringMarshalling = StringMarshalling.Utf16)]
-        internal static partial nint GetModuleHandleW(string? lpModuleName);
 
         [LibraryImport("user32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]

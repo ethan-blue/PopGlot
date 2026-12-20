@@ -263,7 +263,7 @@ internal static class FreeTranslateService
         {
             try
             {
-                return ShellSettingsStore.Load().FreeEngineProvider;
+                return ShellSettingsStore.Current.FreeEngineProvider;
             }
             catch (Exception)
             {

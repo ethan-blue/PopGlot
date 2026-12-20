@@ -145,7 +145,7 @@ internal static class EdgeTtsService
         {
             throw new InvalidOperationException("安全离线模式或网络访问已关闭，未连接云端语音服务。");
         }
-        if (!ShellSettingsStore.Load().CloudSpeechEnabled)
+        if (!ShellSettingsStore.Current.CloudSpeechEnabled)
         {
             throw new InvalidOperationException("云端语音朗读未启用，未连接云端语音服务。");
         }

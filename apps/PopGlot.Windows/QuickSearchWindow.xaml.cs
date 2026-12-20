@@ -145,7 +145,7 @@ public partial class QuickSearchWindow : Window
         {
             return _shellSettingsLoader is not null
                 ? _shellSettingsLoader()
-                : ShellSettingsStore.Load();
+                : ShellSettingsStore.Current;
         }
         catch
         {

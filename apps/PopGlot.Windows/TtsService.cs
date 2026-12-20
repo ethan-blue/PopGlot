@@ -78,7 +78,7 @@ internal static class TtsService
             try
             {
                 var settings = SettingsResolver?.Invoke() ?? CoreBridge.GetSettings();
-                var shellSettings = ShellSettingsResolver?.Invoke() ?? ShellSettingsStore.Load();
+                var shellSettings = ShellSettingsResolver?.Invoke() ?? ShellSettingsStore.Current;
                 var networkAllowed = settings.NetworkEnabled && !settings.SafeDevMode;
                 // The Microsoft voice service is a separate destination with a
                 // separate consent; upgrading never grants it implicitly.

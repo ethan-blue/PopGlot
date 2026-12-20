@@ -300,24 +300,45 @@ internal sealed partial class LowLevelHookHost : IDisposable
 
     // ------------------------------------------------------------------- callbacks
 
+    private const int WmLButtonDown = 0x0201;
+    private const int WmLButtonUp = 0x0202;
+    private const int WmRButtonDown = 0x0204;
+    private const int WmMButtonDown = 0x0207;
+    private const int WmMouseWheel = 0x020A;
+    private const int WmMouseHWheel = 0x020E;
+
     private nint LowLevelMouseCallback(int nCode, nint wParam, nint lParam)
     {
-        // Zero work while disarmed: the common state for every mouse event on
-        // the system. Order matters — the volatile read is the cheapest check.
-        if (nCode >= 0 && _triggerArmed && OnMouseButton is { } handler)
+        if (nCode >= 0 && lParam != 0)
         {
             var message = (int)wParam;
-            if (IsMouseButtonMessage(message))
+            if (message is WmLButtonDown or WmLButtonUp)
+            {
+                if (OnMouseButton is { } handler)
+                {
+                    try
+                    {
+                        var x = Marshal.ReadInt32(lParam, 0);
+                        var y = Marshal.ReadInt32(lParam, 4);
+                        Interlocked.Increment(ref _deliveredMouseCallbacks);
+                        handler(message, x, y);
+                    }
+                    catch (Exception exception)
+                    {
+                        // A hook procedure must never throw into the system chain.
+                        DiagnosticsLog.Log(exception, DiagnosticsLog.DiagnosticsStage.Clipboard);
+                    }
+                }
+            }
+            else if (_triggerArmed && IsDismissMouseMessage(message) && OnDismissInput is { } dismiss)
             {
                 try
                 {
-                    var data = Marshal.PtrToStructure<NativeMethods.MsllHookStruct>(lParam);
-                    Interlocked.Increment(ref _deliveredMouseCallbacks);
-                    handler(message, data.X, data.Y);
+                    Interlocked.Increment(ref _deliveredDismissCallbacks);
+                    dismiss();
                 }
                 catch (Exception exception)
                 {
-                    // A hook procedure must never throw into the system chain.
                     DiagnosticsLog.Log(exception, DiagnosticsLog.DiagnosticsStage.Clipboard);
                 }
             }
@@ -330,7 +351,7 @@ internal sealed partial class LowLevelHookHost : IDisposable
         if (nCode >= 0 && _triggerArmed && OnDismissInput is { } handler)
         {
             var message = (int)wParam;
-            if (message is WmKeyDown or WmKeyUp or WmSysKeyDown or WmSysKeyUp)
+            if (message is WmKeyDown or WmSysKeyDown)
             {
                 try
                 {
@@ -345,6 +366,9 @@ internal sealed partial class LowLevelHookHost : IDisposable
         }
         return NativeMethods.CallNextHookEx(_keyboardHook, nCode, wParam, lParam);
     }
+
+    internal static bool IsDismissMouseMessage(int message) => message is
+        WmRButtonDown or WmMButtonDown or WmMouseWheel or WmMouseHWheel;
 
     internal static bool IsMouseButtonMessage(int message) => message is
         0x0201 or 0x0202 or // WM_LBUTTONDOWN / WM_LBUTTONUP

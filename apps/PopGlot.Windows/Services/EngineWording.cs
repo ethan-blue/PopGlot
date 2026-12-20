@@ -64,7 +64,7 @@ internal static class EngineWording
     {
         try
         {
-            return NameFor(ShellSettingsStore.Load().FreeEngineProvider);
+            return NameFor(ShellSettingsStore.Current.FreeEngineProvider);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {

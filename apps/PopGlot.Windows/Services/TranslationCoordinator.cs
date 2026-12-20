@@ -136,7 +136,7 @@ internal interface ITranslationExecutor
         CustomTranslationApi.LoadAll();
 
     ShellSettings LoadShellSettings() =>
-        ShellSettingsStore.Load();
+        ShellSettingsStore.Current;
 
     PromptTemplateDto? TryGetActivePromptTemplate()
     {
@@ -1125,7 +1125,7 @@ internal sealed partial class TranslationCoordinator
         var settings = _executor.GetSettings();
         var textRoute = ResolveSummaryRoute(explicitProfileId);
         var apiKey = textRoute is null ? null : _executor.LoadApiKey(textRoute.CredentialTarget);
-        var shell = ShellSettingsStore.Load();
+        var shell = ShellSettingsStore.Current;
         var preferFree = false;
         if (string.IsNullOrWhiteSpace(explicitProfileId))
         {
@@ -2547,7 +2547,7 @@ internal sealed partial class TranslationCoordinator
             return;
         }
 
-        var shellSettings = _settingsService?.GetShellSettings() ?? ShellSettingsStore.Load();
+        var shellSettings = _settingsService?.GetShellSettings() ?? ShellSettingsStore.Current;
         var kindLabel = sourceKind switch
         {
             TranslationInputSource.Selection => "划词",

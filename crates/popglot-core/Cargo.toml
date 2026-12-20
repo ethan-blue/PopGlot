@@ -9,7 +9,6 @@ repository.workspace = true
 [dependencies]
 base64.workspace = true
 futures-util.workspace = true
-genai.workspace = true
 getrandom.workspace = true
 popglot-domain = { path = "../popglot-domain" }
 regex.workspace = true

@@ -30,7 +30,7 @@ use crate::provider::{
 
 /// Maximum simultaneously pooled clients. Distinct origins × transport
 /// configurations beyond this evict the least recently used entry.
-const MAX_ENTRIES: usize = 8;
+const MAX_ENTRIES: usize = 16;
 
 /// A pooled entry that has not been used for this long is swept on the next
 /// pool operation.
@@ -39,7 +39,7 @@ const IDLE_EVICTION: Duration = Duration::from_secs(600);
 /// Bumped whenever the client-construction behaviour itself changes (e.g. a
 /// new default policy or proxy configuration support), so old pool entries
 /// can never satisfy a new runtime.
-const TRANSPORT_REVISION: u64 = 3;
+const TRANSPORT_REVISION: u64 = 4;
 
 /// The complete identity of a pooled client: the normalized transport origin,
 /// every [`TransportLimits`] field that shapes the underlying `reqwest::Client`,

@@ -340,17 +340,23 @@ fn pool_is_bounded_and_evicts_least_recently_used() {
     assert!(pool.get_or_create(key_a.clone()).is_ok());
     assert_eq!(2, pool.len(), "re-requesting a pooled key adds nothing");
 
-    // Fill beyond capacity with distinct origins; the pool must stay bounded.
+    // Fill beyond the 16-entry capacity with distinct origins; the pool must
+    // settle at exactly the bound, proving the least recently used entries
+    // were evicted rather than the pool growing without limit.
     for port in 7003..7020 {
         let key = TransportKey::from_base_url(&format!("http://127.0.0.1:{port}"), &limits)
             .expect("fill key");
         assert!(pool.get_or_create(key).is_ok(), "filling client {port}");
     }
-    assert!(
-        pool.len() <= 8,
-        "the pool must never exceed its capacity (got {})",
+    assert_eq!(
+        16,
+        pool.len(),
+        "the pool must hold exactly its 16-entry capacity after overfilling (got {})",
         pool.len()
     );
+    // Re-requesting an evicted key re-admits it without growing past the bound.
+    assert!(pool.get_or_create(key_b).is_ok());
+    assert_eq!(16, pool.len(), "an evicted key re-enters at capacity");
 
     pool.clear();
     assert!(pool.is_empty(), "clear must evict all pooled clients");

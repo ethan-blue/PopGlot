@@ -142,7 +142,7 @@ public partial class TranslationPanelWindow
         try
         {
             var config = ProfileManager.Load();
-            var shell = ShellSettingsStore.Load();
+            var shell = ShellSettingsStore.Current;
             if (!config.PreferFreeEngine && config.TryGetActiveProfile() is { } activeProfile)
             {
                 return ResolveBrandKeyForProfile(activeProfile);

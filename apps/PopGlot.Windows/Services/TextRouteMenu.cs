@@ -21,7 +21,7 @@ internal static class TextRouteMenu
 
     internal static (string Label, string Detail, bool IsComparison, int ComparisonCount, StatusTone Tone) ReadGlobalSummary()
     {
-        var shell = ShellSettingsStore.Load();
+        var shell = ShellSettingsStore.Current;
         var comparison = ComparisonSettings.NormalizeOrEmpty(shell.TranslationComparison);
         if (comparison.IsComparisonActive)
         {
@@ -94,7 +94,7 @@ internal static class TextRouteMenu
     /// </summary>
     internal static (string Label, string Detail, ProviderProfile? Profile, bool IsFree, StatusTone Tone) ReadCurrent()
     {
-        var shell = ShellSettingsStore.Load();
+        var shell = ShellSettingsStore.Current;
         lock (CacheGate)
         {
             if (_cacheRevision == ProfileManager.Revision &&
@@ -247,7 +247,7 @@ internal static class TextRouteMenu
         var config = ProfileManager.Load();
         var current = ReadCurrent();
         var activeId = current.Profile?.Id;
-        var shell = ShellSettingsStore.Load();
+        var shell = ShellSettingsStore.Current;
         menu.Items.Add(Header("模型"));
         foreach (var profile in config.Profiles.Where(profile => profile.SupportsText && profile.IsEnabled))
         {
@@ -355,7 +355,7 @@ internal static class TextRouteMenu
     {
         try
         {
-            var shell = ShellSettingsStore.Load();
+            var shell = ShellSettingsStore.Current;
             if (shell.TranslationComparison?.IsComparisonActive == true)
             {
                 return false;

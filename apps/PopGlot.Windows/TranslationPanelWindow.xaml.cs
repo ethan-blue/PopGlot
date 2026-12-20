@@ -84,6 +84,7 @@ public partial class TranslationPanelWindow : Window
     private TranslationSession? _translationSession;
     private Func<CancellationToken, long, Task>? _retry;
     private byte[]? _screenshot;
+    private Drawing.Bitmap? _screenshotBitmap;
     private bool _userEditedRecognizedSource;
     private bool _isLocalOcrSession;
     private bool _ocrEnglishTipDismissed;
@@ -247,6 +248,8 @@ public partial class TranslationPanelWindow : Window
         _readyForKeyboard = false;
         _isFixedRegionSession = false;
         _screenshot = null;
+        _screenshotBitmap?.Dispose();
+        _screenshotBitmap = null;
         _userEditedRecognizedSource = false;
         _isLocalOcrSession = false;
         _ocrEnglishTipDismissed = false;
@@ -703,6 +706,34 @@ public partial class TranslationPanelWindow : Window
         await RunOperationAsync((cancellation, epoch) => TranslateScreenshotAsync(image, cancellation, epoch, trace));
     }
 
+    internal async Task StartScreenshotOcrBitmapAsync(Drawing.Bitmap bitmap, Services.InteractionTrace? trace = null)
+    {
+        ArgumentNullException.ThrowIfNull(bitmap);
+        _sourceKind = "取字";
+        SetSourceKindLabel("· 本机 OCR 取字");
+        SetFixedRegionBanner(null);
+        _screenshot = null;
+        _screenshotBitmap?.Dispose();
+        _screenshotBitmap = bitmap;
+        _userEditedRecognizedSource = false;
+        _adHocComparisonSettings = null;
+        ActivateLocalOcrSourceUi(null);
+        SourceLabel.Text = "画面提取文字";
+        AllowKeyboardInteraction();
+        _retry = (token, ep) => RecognizeOcrCoreAsync(
+            () => WindowsOcrService.RecognizeBitmapAsync(bitmap, SourceLanguage, token),
+            ep);
+        await RunOperationAsync((cancellation, epoch) => RecognizeOcrCoreAsync(
+            () => WindowsOcrService.RecognizeBitmapAsync(bitmap, SourceLanguage, cancellation),
+            epoch,
+            trace));
+        if (trace is not null)
+        {
+            trace.SetOutcome("ocr-only");
+            Services.InteractionTraceCollector.Publish(trace);
+        }
+    }
+
     internal async Task StartScreenshotOcrAsync(byte[] image, Services.InteractionTrace? trace = null)
     {
         ArgumentNullException.ThrowIfNull(image);
@@ -710,6 +741,8 @@ public partial class TranslationPanelWindow : Window
         SetSourceKindLabel("· 本机 OCR 取字");
         SetFixedRegionBanner(null);
         _screenshot = image;
+        _screenshotBitmap?.Dispose();
+        _screenshotBitmap = null;
         _userEditedRecognizedSource = false;
         _adHocComparisonSettings = null;
         ActivateLocalOcrSourceUi(null);
@@ -726,7 +759,13 @@ public partial class TranslationPanelWindow : Window
         }
     }
 
-    private async Task RecognizeOcrAsync(byte[] image, CancellationToken cancellationToken, long epoch, Services.InteractionTrace? trace = null)
+    private Task RecognizeOcrAsync(byte[] image, CancellationToken cancellationToken, long epoch, Services.InteractionTrace? trace = null) =>
+        RecognizeOcrCoreAsync(
+            () => WindowsOcrService.RecognizeTextAsync(image, SourceLanguage, cancellationToken),
+            epoch,
+            trace);
+
+    private async Task RecognizeOcrCoreAsync(Func<Task<string>> recognizeAsync, long epoch, Services.InteractionTrace? trace = null)
     {
         RenderState(TranslationSessionState.Recognizing);
         SetResultActionsEnabled(false);
@@ -734,7 +773,7 @@ public partial class TranslationPanelWindow : Window
         string recognized;
         try
         {
-            recognized = await WindowsOcrService.RecognizeTextAsync(image, SourceLanguage, cancellationToken);
+            recognized = await recognizeAsync();
         }
         finally
         {
@@ -3978,6 +4017,8 @@ public partial class TranslationPanelWindow : Window
         TtsService.Stop();
         CancelOperation();
         CancelSummary();
+        _screenshotBitmap?.Dispose();
+        _screenshotBitmap = null;
         CancelAllComparisonSummaries();
         // 面板关闭后重试不再可能发生：释放截图与重试闭包（闭包本身
         // 捕获同一份 PNG 字节数组），避免已关闭面板长期钉住数 MB 内存。

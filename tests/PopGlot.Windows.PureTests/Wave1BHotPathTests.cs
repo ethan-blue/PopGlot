@@ -321,6 +321,9 @@ internal static partial class Program
         True(!LowLevelHookHost.IsMouseButtonMessage(0x0200), "WM_MOUSEMOVE is not a button message");
         True(LowLevelHookHost.IsMouseButtonMessage(0x0201) && LowLevelHookHost.IsMouseButtonMessage(0x0202), "left down/up are button messages");
         True(LowLevelHookHost.IsMouseButtonMessage(0x020B), "X-button down is a button message");
+        True(LowLevelHookHost.IsDismissMouseMessage(0x0204) && LowLevelHookHost.IsDismissMouseMessage(0x0207), "right/middle down dismiss floating trigger");
+        True(LowLevelHookHost.IsDismissMouseMessage(0x020A) && LowLevelHookHost.IsDismissMouseMessage(0x020E), "wheel messages dismiss floating trigger");
+        True(!LowLevelHookHost.IsDismissMouseMessage(0x0201) && !LowLevelHookHost.IsDismissMouseMessage(0x0200), "left down and mousemove are not dismiss messages");
 
         var host = new LowLevelHookHost();
         try

@@ -226,7 +226,7 @@ internal static class RouteCapabilityService
         {
             var config = ProfileManager.Load();
             var active = config.TryGetActiveProfile();
-            var shell = ShellSettingsStore.Load();
+            var shell = ShellSettingsStore.Current;
             var settings = CoreBridge.GetSettings();
             string? apiKey = null;
             if (active is not null)

@@ -2,13 +2,13 @@ use popglot_core::provider::{
     ImageInput, ProviderClient, ProviderErrorKind, TranslationRequest, TransportLimits,
     provider_for,
 };
-use popglot_domain::{LanguagePair, ProviderSettings, ProviderType};
+use popglot_domain::{LanguagePair, ProviderSettings, ProviderType, ReasoningLevel};
 use serde_json::Value;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
 const STRUCTURED_RESULT: &str = r#"{\"translated_text\":\"连接测试\",\"transcription\":\"\",\"explanation\":\"ok\",\"protected_terms\":[],\"warnings\":[]}"#;
@@ -506,6 +506,7 @@ enum SseFlow {
 struct SseServer {
     base_url: String,
     requests: Arc<Mutex<Vec<String>>>,
+    stopped: Arc<std::sync::atomic::AtomicBool>,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -531,101 +532,132 @@ impl SseServer {
         }])
     }
 
+    #[allow(clippy::too_many_lines)]
     fn start_multi(flows: Vec<SseFlow>) -> Self {
+        use std::sync::atomic::{AtomicBool, Ordering};
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind SSE server");
         let base_url = format!("http://{}", listener.local_addr().expect("SSE address"));
         let requests = Arc::new(Mutex::new(Vec::new()));
         let captured = Arc::clone(&requests);
+        let stopped = Arc::new(AtomicBool::new(false));
+        let stopped_loop = Arc::clone(&stopped);
         let worker = thread::spawn(move || {
+            let mut handlers = Vec::new();
             for flow in flows {
+                if stopped_loop.load(Ordering::Acquire) {
+                    break;
+                }
                 let Ok((mut stream, _)) = listener.accept() else {
                     break;
                 };
-                let request = read_request(&mut stream);
-                captured.lock().expect("capture request").push(request);
-                match flow {
-                    SseFlow::Complete {
-                        content_type,
-                        frames,
-                    } => {
-                        let header = format!(
-                            "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
-                        );
-                        if stream.write_all(header.as_bytes()).is_err() {
-                            continue;
-                        }
-                        for (frame, delay) in frames {
-                            if !delay.is_zero() {
-                                thread::sleep(delay);
-                            }
-                            let chunk_header = format!("{:X}\r\n", frame.len());
-                            if stream.write_all(chunk_header.as_bytes()).is_err() {
-                                break;
-                            }
-                            if stream.write_all(&frame).is_err() {
-                                break;
-                            }
-                            if stream.write_all(b"\r\n").is_err() {
-                                break;
-                            }
-                            let _ = stream.flush();
-                        }
-                        let _ = stream.write_all(b"0\r\n\r\n");
-                        let _ = stream.flush();
-                    }
-                    SseFlow::Abrupt {
-                        content_type,
-                        frames,
-                    } => {
-                        let header = format!(
-                            "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
-                        );
-                        if stream.write_all(header.as_bytes()).is_err() {
-                            continue;
-                        }
-                        for (frame, delay) in frames {
-                            if !delay.is_zero() {
-                                thread::sleep(delay);
-                            }
-                            let chunk_header = format!("{:X}\r\n", frame.len());
-                            if stream.write_all(chunk_header.as_bytes()).is_err() {
-                                break;
-                            }
-                            if stream.write_all(&frame).is_err() {
-                                break;
-                            }
-                            if stream.write_all(b"\r\n").is_err() {
-                                break;
-                            }
-                            let _ = stream.flush();
-                        }
-                        // Intentionally drop stream without sending the terminating chunk `0\r\n\r\n`
-                    }
-                    SseFlow::ImmediateDisconnect => {
-                        drop(stream);
-                    }
-                    SseFlow::RawHttp {
-                        status,
-                        body,
-                        delay,
-                    } => {
-                        if !delay.is_zero() {
-                            thread::sleep(delay);
-                        }
-                        let reason = if status == 200 { "OK" } else { "Error" };
-                        let reply = format!(
-                            "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                            body.len()
-                        );
-                        let _ = stream.write_all(reply.as_bytes());
-                        let _ = stream.flush();
-                    }
+                if stopped_loop.load(Ordering::Acquire) {
+                    break;
                 }
+                let request = read_request(&mut stream);
+                if stopped_loop.load(Ordering::Acquire) && request.is_empty() {
+                    break;
+                }
+                captured.lock().expect("capture request").push(request);
+                let stopped_conn = Arc::clone(&stopped_loop);
+                handlers.push(thread::spawn(move || {
+                    let sleep_interruptible = |delay: Duration| -> bool {
+                        let deadline = Instant::now() + delay;
+                        while Instant::now() < deadline {
+                            if stopped_conn.load(Ordering::Acquire) {
+                                return false;
+                            }
+                            thread::sleep(Duration::from_millis(10).min(deadline.saturating_duration_since(Instant::now())));
+                        }
+                        !stopped_conn.load(Ordering::Acquire)
+                    };
+                    match flow {
+                        SseFlow::Complete {
+                            content_type,
+                            frames,
+                        } => {
+                            let header = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+                            );
+                            if stream.write_all(header.as_bytes()).is_err() {
+                                return;
+                            }
+                            for (frame, delay) in frames {
+                                if !delay.is_zero() && !sleep_interruptible(delay) {
+                                    return;
+                                }
+                                let chunk_header = format!("{:X}\r\n", frame.len());
+                                if stream.write_all(chunk_header.as_bytes()).is_err() {
+                                    break;
+                                }
+                                if stream.write_all(&frame).is_err() {
+                                    break;
+                                }
+                                if stream.write_all(b"\r\n").is_err() {
+                                    break;
+                                }
+                                let _ = stream.flush();
+                            }
+                            let _ = stream.write_all(b"0\r\n\r\n");
+                            let _ = stream.flush();
+                        }
+                        SseFlow::Abrupt {
+                            content_type,
+                            frames,
+                        } => {
+                            let header = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+                            );
+                            if stream.write_all(header.as_bytes()).is_err() {
+                                return;
+                            }
+                            for (frame, delay) in frames {
+                                if !delay.is_zero() && !sleep_interruptible(delay) {
+                                    return;
+                                }
+                                let chunk_header = format!("{:X}\r\n", frame.len());
+                                if stream.write_all(chunk_header.as_bytes()).is_err() {
+                                    break;
+                                }
+                                if stream.write_all(&frame).is_err() {
+                                    break;
+                                }
+                                if stream.write_all(b"\r\n").is_err() {
+                                    break;
+                                }
+                                let _ = stream.flush();
+                            }
+                            // Intentionally drop stream without sending the terminating chunk `0\r\n\r\n`
+                        }
+                        SseFlow::ImmediateDisconnect => {
+                            drop(stream);
+                        }
+                        SseFlow::RawHttp {
+                            status,
+                            body,
+                            delay,
+                        } => {
+                            if !delay.is_zero() && !sleep_interruptible(delay) {
+                                return;
+                            }
+                            let reason = if status == 200 { "OK" } else { "Error" };
+                            let reply = format!(
+                                "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                body.len()
+                            );
+                            let _ = stream.write_all(reply.as_bytes());
+                            let _ = stream.flush();
+                        }
+                    }
+                }));
+            }
+            for h in handlers {
+                let _ = h.join();
             }
         });
         Self {
             base_url,
             requests,
+            stopped,
             worker: Some(worker),
         }
     }
@@ -637,6 +669,8 @@ impl SseServer {
 
 impl Drop for SseServer {
     fn drop(&mut self) {
+        self.stopped
+            .store(true, std::sync::atomic::Ordering::Release);
         if let Some(worker) = self.worker.take() {
             let _ = TcpStream::connect(self.base_url.trim_start_matches("http://"));
             let _ = worker.join();
@@ -2511,4 +2545,278 @@ async fn stale_socket_reset_before_headers_retries_cleanly() {
     assert_eq!(response.result.translated_text, "重连成功译文");
     assert!(!response.result.is_partial);
     assert_eq!(response.diagnostics.attempts, 2);
+}
+
+fn ok_stream_frames(delimiter: &str, text: &str) -> Vec<(Vec<u8>, Duration)> {
+    vec![
+        (
+            format!(
+                "data: {{\"choices\":[{{\"delta\":{{\"content\":{}}}}}]}}\n\n",
+                serde_json::to_string(&format!("{text}\n{delimiter}\n{{\"explanation\":\"ok\"}}"))
+                    .expect("json string")
+            )
+            .into_bytes(),
+            Duration::ZERO,
+        ),
+        (b"data: [DONE]\n\n".to_vec(), Duration::ZERO),
+    ]
+}
+
+#[tokio::test]
+async fn empty_sse_200_eof_before_any_translation_is_retryable_and_recovers() {
+    // Critical regression: a relay that answers `200 text/event-stream` and
+    // then closes the socket without a single frame used to surface as an
+    // empty Partial result, so the retry loop never ran and the user saw a
+    // blank translation. It must now be a retryable transport failure.
+    let delimiter = "PGMETA_empty_sse_eof_012345";
+    let server = SseServer::start_multi(vec![
+        // Attempt 1: clean chunked termination with zero frames (HTTP 200, then EOF).
+        SseFlow::Complete {
+            content_type: "text/event-stream; charset=utf-8",
+            frames: vec![],
+        },
+        // Attempt 2: a real text-first stream.
+        SseFlow::Complete {
+            content_type: "text/event-stream; charset=utf-8",
+            frames: ok_stream_frames(delimiter, "重试后的译文"),
+        },
+    ]);
+    let config = sse_settings(ProviderType::OpenAiCompatible, &server);
+    let retry_client = ProviderClient::new(TransportLimits {
+        max_retries: 2,
+        retry_delay: Duration::from_millis(1),
+        ..TransportLimits::default()
+    })
+    .expect("retry client");
+    let mut deltas = Vec::new();
+    let response = retry_client
+        .execute_stream(
+            provider_for(config.provider_type).as_ref(),
+            &config,
+            "stream-key",
+            "empty-sse-eof",
+            &TranslationRequest::text("hello", LanguagePair::new("auto", "zh-CN")),
+            Some(delimiter),
+            &CancellationToken::new(),
+            |delta| deltas.push(delta.to_owned()),
+        )
+        .await
+        .expect("an empty 200 SSE EOF must retry, not return a blank result");
+    assert_eq!(response.diagnostics.attempts, 2);
+    assert_eq!(server.requests().len(), 2);
+    assert_eq!(deltas.concat(), "重试后的译文");
+    assert_eq!(response.result.translated_text, "重试后的译文");
+    assert!(!response.result.is_partial);
+    assert!(
+        response.result.warnings.is_empty(),
+        "{:?}",
+        response.result.warnings
+    );
+
+    // Without retry budget the same failure is reported as a retryable
+    // transport error, never as an empty partial translation.
+    let single = SseServer::start_multi(vec![SseFlow::Complete {
+        content_type: "text/event-stream; charset=utf-8",
+        frames: vec![],
+    }]);
+    let single_config = sse_settings(ProviderType::OpenAiCompatible, &single);
+    let error = client()
+        .execute_stream(
+            provider_for(ProviderType::OpenAiCompatible).as_ref(),
+            &single_config,
+            "stream-key",
+            "empty-sse-eof-single",
+            &TranslationRequest::text("hello", LanguagePair::new("auto", "zh-CN")),
+            Some(delimiter),
+            &CancellationToken::new(),
+            |_delta| {},
+        )
+        .await
+        .expect_err("an empty 200 SSE EOF without retry budget must fail");
+    assert_eq!(error.kind, ProviderErrorKind::Transport);
+    assert!(
+        error.retryable,
+        "the failure must stay retryable for callers"
+    );
+    assert!(error.message.contains("提前断开"), "{error}");
+
+    // A stream that only carries reasoning frames and then EOF is the same
+    // failure: nothing visible was produced, so it must not be a blank Ok.
+    let reasoning_only = SseServer::start(vec![(
+        b"data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"thinking...\"}}]}\n\n".to_vec(),
+        Duration::ZERO,
+    )]);
+    let reasoning_config = sse_settings(ProviderType::OpenAiCompatible, &reasoning_only);
+    let error = client()
+        .execute_stream(
+            provider_for(ProviderType::OpenAiCompatible).as_ref(),
+            &reasoning_config,
+            "stream-key",
+            "reasoning-only-eof",
+            &TranslationRequest::text("hello", LanguagePair::new("auto", "zh-CN")),
+            Some(delimiter),
+            &CancellationToken::new(),
+            |_delta| {},
+        )
+        .await
+        .expect_err("a reasoning-only stream that dies must not become a blank Ok");
+    assert_eq!(error.kind, ProviderErrorKind::Transport);
+    assert!(error.retryable);
+}
+
+#[tokio::test]
+async fn completed_empty_stream_is_still_a_clean_result_not_a_retry() {
+    // The counterpart of the fix: a provider that explicitly completes with
+    // an empty body (`[DONE]` only) is a real answer, not a dropped socket.
+    let delimiter = "PGMETA_completed_empty_0123";
+    let server = SseServer::start(vec![(b"data: [DONE]\n\n".to_vec(), Duration::ZERO)]);
+    let config = sse_settings(ProviderType::OpenAiCompatible, &server);
+    let response = client()
+        .execute_stream(
+            provider_for(config.provider_type).as_ref(),
+            &config,
+            "stream-key",
+            "completed-empty",
+            &TranslationRequest::text("hello", LanguagePair::new("auto", "zh-CN")),
+            Some(delimiter),
+            &CancellationToken::new(),
+            |_delta| {},
+        )
+        .await
+        .expect("completed empty stream is a result");
+    assert_eq!(response.result.translated_text, "");
+    assert!(!response.result.is_partial);
+    assert_eq!(response.diagnostics.attempts, 1);
+    assert_eq!(server.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn stall_before_first_stream_event_fails_fast_and_retries() {
+    // Headers arrive, then nothing: the first-event budget (not the long idle
+    // budget) cuts the attempt and the failure is retryable, so the retry
+    // loop moves to a fresh connection instead of hanging for two minutes.
+    let delimiter = "PGMETA_first_event_stall_012";
+    let server = SseServer::start_multi(vec![
+        SseFlow::Complete {
+            content_type: "text/event-stream; charset=utf-8",
+            frames: vec![(b": ping\n\n".to_vec(), Duration::from_millis(5_000))],
+        },
+        SseFlow::Complete {
+            content_type: "text/event-stream; charset=utf-8",
+            frames: ok_stream_frames(delimiter, "首事件超时后重试成功"),
+        },
+    ]);
+    let mut config = sse_settings(ProviderType::OpenAiCompatible, &server);
+    config.text_model = "gpt-5.2".to_owned();
+    config.reasoning_level = ReasoningLevel::Off;
+    let retry_client = ProviderClient::new(TransportLimits {
+        stream_idle_timeout: Duration::from_millis(300),
+        stream_total_timeout: Duration::from_secs(20),
+        max_retries: 1,
+        retry_delay: Duration::from_millis(1),
+        ..TransportLimits::default()
+    })
+    .expect("retry client");
+    let started = Instant::now();
+    let mut deltas = Vec::new();
+    let response = retry_client
+        .execute_stream(
+            provider_for(config.provider_type).as_ref(),
+            &config,
+            "stream-key",
+            "first-event-stall",
+            &TranslationRequest::text("hello", LanguagePair::new("auto", "zh-CN")),
+            Some(delimiter),
+            &CancellationToken::new(),
+            |delta| deltas.push(delta.to_owned()),
+        )
+        .await
+        .expect("a stall before the first event must retry and succeed");
+    assert_eq!(response.diagnostics.attempts, 2);
+    assert_eq!(server.requests().len(), 2);
+    assert_eq!(deltas.concat(), "首事件超时后重试成功");
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "the stalled attempt must be cut by the short first-event budget, not the idle budget"
+    );
+
+    // Without retry budget the error is a retryable timeout naming the phase.
+    let single = SseServer::start(vec![(b": ping\n\n".to_vec(), Duration::from_millis(5_000))]);
+    let single_config = sse_settings(ProviderType::OpenAiCompatible, &single);
+    let error = client()
+        .execute_stream(
+            provider_for(ProviderType::OpenAiCompatible).as_ref(),
+            &single_config,
+            "stream-key",
+            "first-event-stall-single",
+            &TranslationRequest::text("hello", LanguagePair::new("auto", "zh-CN")),
+            Some(delimiter),
+            &CancellationToken::new(),
+            |_delta| {},
+        )
+        .await
+        .expect_err("a silent stream must time out");
+    assert_eq!(error.kind, ProviderErrorKind::Timeout);
+    assert!(error.retryable);
+    assert!(error.message.contains("首个流式事件"), "{error}");
+}
+
+#[tokio::test]
+async fn cloudflare_edge_errors_are_retryable_server_errors() {
+    // Cloudflare 520-524 mean the origin was down, timed out or unreachable:
+    // transient, so they must retry like 502/503 instead of failing as a
+    // generic non-retryable transport rejection.
+    for status in [520u16, 521, 522, 523, 524] {
+        let server = MockServer::start(vec![
+            MockResponse {
+                status,
+                body: "<html><title>example.com | 522: Connection timed out</title></html>"
+                    .to_owned(),
+                delay: Duration::ZERO,
+            },
+            MockResponse::ok(chat_response()),
+        ]);
+        let config = settings(ProviderType::OpenAiCompatible, &server);
+        let retrying_client = ProviderClient::new(TransportLimits {
+            max_retries: 1,
+            retry_delay: Duration::from_millis(1),
+            ..TransportLimits::default()
+        })
+        .expect("retry client");
+        let response = retrying_client
+            .execute(
+                provider_for(config.provider_type).as_ref(),
+                &config,
+                "local-test-key",
+                "cf-edge-retry",
+                &TranslationRequest::text("test", LanguagePair::new("auto", "zh-CN")),
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap_or_else(|error| panic!("HTTP {status} must retry and succeed, got {error:?}"));
+        assert_eq!(response.diagnostics.attempts, 2, "HTTP {status}");
+        assert_eq!(server.requests().len(), 2, "HTTP {status}");
+    }
+
+    // Exhausted retries still report the classified, retryable server error.
+    let single = MockServer::start(vec![MockResponse {
+        status: 524,
+        body: String::new(),
+        delay: Duration::ZERO,
+    }]);
+    let config = settings(ProviderType::OpenAiCompatible, &single);
+    let error = client()
+        .execute(
+            provider_for(config.provider_type).as_ref(),
+            &config,
+            "local-test-key",
+            "cf-edge-exhausted",
+            &TranslationRequest::text("test", LanguagePair::new("auto", "zh-CN")),
+            &CancellationToken::new(),
+        )
+        .await
+        .expect_err("524 without retry budget must fail");
+    assert_eq!(error.kind, ProviderErrorKind::Server);
+    assert!(error.retryable);
+    assert_eq!(error.status_code, Some(524));
 }
