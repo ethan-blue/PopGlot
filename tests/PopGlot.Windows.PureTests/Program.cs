@@ -167,6 +167,17 @@ internal static partial class Program
         await RunAsync("perf: clipboard change signal wakes selection reader immediately", PerformanceOptimizationTests.ClipboardSignalWakesImmediatelyAsync);
         Run("win32 & ffi: all P/Invoke entry points resolve without EntryPointNotFoundException", PerformanceOptimizationTests.AllManagedPInvokeEntryPointsResolveCleanly);
         Run("perf & lifecycle: ThemeService idempotence and WebView2 auto-enable isolation policy", PerformanceOptimizationTests.ThemeIdempotenceAndWebUiAutoEnablePolicy);
+        // Wave 1B: zero-IO settings/credentials, UIA fast path, persistent STA worker,
+        // dedicated hook thread, event-driven streaming, direct-bitmap OCR, storage hardening.
+        await RunAsync("w1b: ShellSettingsStore.Current is zero-IO, watcher-invalidated and path-aware", ShellSettingsCurrentIsZeroIoAndWatcherInvalidated);
+        Run("w1b: CredentialStore cache is bypassed by OverrideVault and consistent otherwise", CredentialStoreReadCacheBypassAndConsistency);
+        await RunAsync("w1b: TranslationStreamBuffer.WaitForDataOrEndAsync wakes immediately on data and end", TranslationStreamBufferWaitForDataOrEndWakesImmediately);
+        Run("w1b: LowLevelHookHost runs its pump on a dedicated thread and shuts down cleanly", LowLevelHookHostLifecycleOnDedicatedThread);
+        await RunAsync("w1b: clipboard OLE work reuses one persistent STA worker", ClipboardStaWorkerIsSinglePersistentThread);
+        await RunAsync("w1b: UIA selection reader honours its deadline and single-slot gate", UiAutomationSelectionReaderDeadlineAndGate);
+        Run("w1b: ScreenCaptureService.CropBitmap returns pixels without a PNG round-trip", ScreenCaptureCropBitmapReturnsPixelsWithoutPng);
+        Run("w1b: VocabularyStore tolerates UTF-16 BOMs and quarantines identical corrupt bytes once", VocabularyStoreUtf16BomAndQuarantineDedupe);
+        Run("w1b: HistoryStore quarantines identical corrupt bytes once", HistoryStoreQuarantineDedupe);
         Run("perf-pacing: wake measure args parsing and disabled WebView2 policy", WakeAndDictionaryPacingTests.WakeMeasureArgsAndDisabledWebView2Policy);
         Run("perf-pacing: isolated 10k vocabulary and 1k glossary store/adapter pacing", () => WakeAndDictionaryPacingTests.IsolatedBigDictionaryStoreAndAdapterPacing(root));
         Run("summary: incomplete formatting decouples partial truncation from empty body", SummaryIncompleteMessageDecouplesPartialFromEmpty);

@@ -111,6 +111,54 @@ internal static class WindowsOcrService
         return RecognizeTextFromHolderAsync(imageBytes, sourceLanguageTag, holder, cancellationToken);
     }
 
+    /// <summary>
+    /// Same recognition as <see cref="RecognizeTextAsync(byte[], string?, CancellationToken)"/>
+    /// for an already-decoded bitmap — the direct output of
+    /// <c>ScreenCaptureService.CropBitmap</c>. The built-in Paddle engine and
+    /// the line-height probe read the pixels as-is, so the common path does
+    /// ZERO PNG encode/decode; a PNG is encoded only if the run has to fall
+    /// back to a Windows WinRT OCR language pack (which decodes from a stream).
+    /// The caller owns and disposes <paramref name="source"/>.
+    /// </summary>
+    public static Task<string> RecognizeBitmapAsync(
+        Bitmap source,
+        string sourceLanguage,
+        CancellationToken cancellationToken = default)
+    {
+        var holder = EnsureTraceHolder();
+        return RecognizeBitmapFromHolderAsync(source, sourceLanguage, holder, cancellationToken);
+    }
+
+    private static async Task<string> RecognizeBitmapFromHolderAsync(
+        Bitmap source,
+        string? sourceLanguageTag,
+        TraceHolder holder,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        var input = OcrImageInput.FromBitmap(source);
+        // Language resolution, the row scan and Paddle may all execute before
+        // the first WinRT await: keep that work off the caller's dispatcher.
+        var (text, _) = await Task.Run(
+            () => RecognizeTracedCoreAsync(input, sourceLanguageTag, holder, cancellationToken),
+            cancellationToken).ConfigureAwait(false);
+        return text;
+    }
+
+    /// <summary>Traced variant of <see cref="RecognizeBitmapAsync"/> for diagnostics.</summary>
+    internal static Task<(string Text, OcrRunTrace Trace)> RecognizeBitmapTracedAsync(
+        Bitmap source,
+        string? sourceLanguageTag = null,
+        CancellationToken cancellationToken = default)
+    {
+        var holder = EnsureTraceHolder();
+        ArgumentNullException.ThrowIfNull(source);
+        var input = OcrImageInput.FromBitmap(source);
+        return Task.Run(
+            () => RecognizeTracedCoreAsync(input, sourceLanguageTag, holder, cancellationToken),
+            cancellationToken);
+    }
+
     private static async Task<string> RecognizeTextFromHolderAsync(
         byte[] imageBytes,
         string? sourceLanguageTag,
@@ -160,6 +208,64 @@ internal static class WindowsOcrService
         {
             throw new ArgumentException("Image bytes cannot be empty.", nameof(imageBytes));
         }
+        return await RecognizeTracedCoreAsync(
+            OcrImageInput.FromEncodedBytes(imageBytes), sourceLanguageTag, holder, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The pixel source of one recognition run. Lets the encoded (PNG bytes)
+    /// and direct (<see cref="Bitmap"/>) entry points share one orchestration:
+    /// line-height probe, Paddle-first, Windows-pack upscale/fallback. The PNG
+    /// for the WinRT decoder is produced lazily so the direct path never pays
+    /// for an encode it does not need.
+    /// </summary>
+    private sealed class OcrImageInput(
+        Func<(double? LineHeight, uint Width, uint Height)> probe,
+        Func<double?, CancellationToken, Task<(string Text, int UsedScale, int Attempts, int ElapsedMs)?>> paddle,
+        Lazy<byte[]> png)
+    {
+        public static OcrImageInput FromEncodedBytes(byte[] imageBytes) => new(
+            probe: () =>
+            {
+                var lineHeight = EstimateLineHeightPx(imageBytes, out var width, out var height);
+                return (lineHeight, width, height);
+            },
+            paddle: (lineHeight, ct) => Services.LocalPaddleOcrService.TryRecognizeAsync(imageBytes, lineHeight, ct),
+            // Already encoded: hand the bytes straight to the WinRT decoder.
+            png: new Lazy<byte[]>(() => imageBytes, LazyThreadSafetyMode.ExecutionAndPublication));
+
+        public static OcrImageInput FromBitmap(Bitmap source) => new(
+            probe: () =>
+            {
+                var lineHeight = EstimateLineHeightPx(source, out var width, out var height);
+                return (lineHeight, width, height);
+            },
+            paddle: (lineHeight, ct) => Services.LocalPaddleOcrService.TryRecognizeBitmapAsync(source, lineHeight, ct),
+            // Encoded ONLY when a Windows OCR pack has to read the image.
+            png: new Lazy<byte[]>(() => EncodePng(source), LazyThreadSafetyMode.ExecutionAndPublication));
+
+        public (double? LineHeight, uint Width, uint Height) ProbeLineHeight() => probe();
+
+        public Task<(string Text, int UsedScale, int Attempts, int ElapsedMs)?> RecognizeWithPaddleAsync(
+            double? lineHeight, CancellationToken cancellationToken) => paddle(lineHeight, cancellationToken);
+
+        public byte[] EncodePngForWindowsDecoder() => png.Value;
+
+        private static byte[] EncodePng(Bitmap bitmap)
+        {
+            using var stream = new MemoryStream();
+            bitmap.Save(stream, ImageFormat.Png);
+            return stream.ToArray();
+        }
+    }
+
+    private static async Task<(string Text, OcrRunTrace Trace)> RecognizeTracedCoreAsync(
+        OcrImageInput input,
+        string? sourceLanguageTag,
+        TraceHolder holder,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
 
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
         var normalized = LanguageCatalog.Normalize(sourceLanguageTag);
@@ -168,7 +274,7 @@ internal static class WindowsOcrService
         var (width, height) = (0u, 0u);
         try
         {
-            lineHeight = EstimateLineHeightPx(imageBytes, out width, out height);
+            (lineHeight, width, height) = input.ProbeLineHeight();
         }
         catch (Exception exception) when (exception is ArgumentException or OutOfMemoryException)
         {
@@ -183,9 +289,7 @@ internal static class WindowsOcrService
 
         if (!preferWindowsPackFirst && Services.LocalPaddleOcrService.IsAvailable)
         {
-            var paddle = await Services.LocalPaddleOcrService
-                .TryRecognizeAsync(imageBytes, lineHeight, cancellationToken)
-                .ConfigureAwait(false);
+            var paddle = await input.RecognizeWithPaddleAsync(lineHeight, cancellationToken).ConfigureAwait(false);
             if (paddle is { } p && !string.IsNullOrWhiteSpace(p.Text))
             {
                 stopwatch.Stop();
@@ -227,7 +331,10 @@ internal static class WindowsOcrService
         }
 
         var candidates = ScaleCandidates(lineHeight, width, height);
-        using var bitmapPool = new OcrBitmapPool(imageBytes);
+        // Lazy: for the direct-bitmap input this is the one and only PNG
+        // encode on the whole path, paid solely because a Windows pack needs a
+        // stream to decode.
+        using var bitmapPool = new OcrBitmapPool(input.EncodePngForWindowsDecoder());
         var (bestText, usedScale, attempts) = await RunEngineWithUpscaleAsync(
             engine, bitmapPool, candidates, lineHeight, cancellationToken).ConfigureAwait(false);
         var usedEngineTag = engine.RecognizerLanguage.LanguageTag;
@@ -744,6 +851,16 @@ internal static class WindowsOcrService
     {
         using var stream = new MemoryStream(png, writable: false);
         using var bitmap = new Bitmap(stream, useIcm: false);
+        return EstimateLineHeightPx(bitmap, out width, out height);
+    }
+
+    /// <summary>
+    /// Pixel-level form of <see cref="EstimateLineHeightPx(byte[], out uint, out uint)"/>
+    /// for an already-decoded bitmap, so the direct (PNG-free) path never
+    /// re-decodes just to measure.
+    /// </summary>
+    internal static unsafe double? EstimateLineHeightPx(Bitmap bitmap, out uint width, out uint height)
+    {
         width = (uint)bitmap.Width;
         height = (uint)bitmap.Height;
         if (width < 6 || height < 6)

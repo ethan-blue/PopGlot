@@ -24,6 +24,27 @@ internal static class GlossaryStore
     private static IReadOnlyList<GlossaryEntry>? _cachedEntries;
     private static int _revision;
 
+    // ---- Watcher-assisted dirty flag (Wave 1B) ----------------------------
+    // Every UI render of the library page and every translation prompt asks
+    // for the glossary; the previous stat-per-call (File.Exists + FileInfo →
+    // two syscalls each) was the only remaining filesystem traffic on that
+    // path. A FileSystemWatcher on the config directory now marks the cached
+    // snapshot dirty when glossary.json changes, so a clean Load returns the
+    // in-memory list with ZERO syscalls. The stat check runs only when the
+    // flag is dirty, the watcher could not be created, or the path moved
+    // (root override swap in tests) — exactly the cases where the stat was
+    // doing real work. Watcher errors also mark dirty: a lost notification
+    // costs one re-read, never a stale glossary.
+    private static volatile bool _dirty = true;
+    private static FileSystemWatcher? _watcher;
+    private static string? _watcherPath;
+    private static string? _watcherDirectory;
+
+    /// <summary>How many times the watcher (or a save) marked the snapshot dirty (test/diagnostic seam).</summary>
+    internal static int DirtyMarkCount => Volatile.Read(ref _dirtyMarkCount);
+
+    private static int _dirtyMarkCount;
+
     internal static int Revision => Volatile.Read(ref _revision);
 
     internal static string FilePath => Path.Combine(StoragePaths.CoreConfigDirectory, "glossary.json");
@@ -36,30 +57,138 @@ internal static class GlossaryStore
             _cachedLastWriteUtc = default;
             _cachedLength = long.MinValue;
             _cachedEntries = null;
+            DisposeWatcherUnlocked();
+            MarkDirty();
             Interlocked.Increment(ref _revision);
         }
     }
 
+    private static void MarkDirty()
+    {
+        // Under Gate for the same reason as ShellSettingsStore.MarkHotPathDirty:
+        // ReadEntries clears the flag under Gate; an unlocked set from a
+        // watcher thread could land mid-read and be wiped by that reset.
+        // Serialised, a delete/rename mark can never be lost.
+        lock (Gate)
+        {
+            Interlocked.Increment(ref _dirtyMarkCount);
+            _dirty = true;
+        }
+    }
+
+    /// <summary>
+    /// Arms (or re-arms) the watcher for <paramref name="path"/>. Returns
+    /// true when a watcher is live for exactly that path. Callers hold Gate.
+    /// </summary>
+    private static bool EnsureWatcherUnlocked(string path)
+    {
+        if (_watcher is not null &&
+            string.Equals(_watcherPath, path, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        DisposeWatcherUnlocked();
+        try
+        {
+            var directory = Path.GetDirectoryName(path);
+            if (string.IsNullOrEmpty(directory) || !Directory.Exists(directory))
+            {
+                return false;
+            }
+            var watcher = new FileSystemWatcher(directory, Path.GetFileName(path))
+            {
+                NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.Size | NotifyFilters.CreationTime,
+                IncludeSubdirectories = false,
+            };
+            watcher.Changed += static (_, _) => MarkDirty();
+            watcher.Created += static (_, _) => MarkDirty();
+            watcher.Deleted += static (_, _) => MarkDirty();
+            watcher.Renamed += static (_, _) => MarkDirty();
+            watcher.Error += static (_, _) => MarkDirty();
+            watcher.EnableRaisingEvents = true;
+            _watcher = watcher;
+            _watcherDirectory = directory;
+            _watcherPath = path;
+            return true;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            // No watcher possible: fall back to the stat check on every call.
+            _watcher = null;
+            _watcherPath = null;
+            _watcherDirectory = null;
+            return false;
+        }
+    }
+
+    private static void DisposeWatcherUnlocked()
+    {
+        if (_watcher is null)
+        {
+            return;
+        }
+        try
+        {
+            _watcher.EnableRaisingEvents = false;
+            _watcher.Dispose();
+        }
+        catch (Exception exception) when (exception is IOException or ObjectDisposedException)
+        {
+        }
+        finally
+        {
+            _watcher = null;
+            _watcherPath = null;
+            _watcherDirectory = null;
+        }
+    }
+
+    // ---- /Watcher-assisted dirty flag -------------------------------------
+
     public static IReadOnlyList<GlossaryEntry> Load() => ReadEntries(strict: false);
 
+    /// <summary>
+    /// <paramref name="strict"/> selects both error handling (throw vs. return
+    /// empty) and freshness policy: strict reads are the mutation path
+    /// (Save/Upsert/Remove) and always verify the on-disk identity with one
+    /// stat before anything is written, so a file edited outside this process
+    /// is never clobbered from a stale snapshot. Non-strict reads (the UI
+    /// render / prompt hot path) trust the watcher-assisted snapshot.
+    /// </summary>
     internal static IReadOnlyList<GlossaryEntry> ReadEntries(bool strict)
     {
         lock (Gate)
         {
             var path = FilePath;
+            var samePath = _cachedEntries is not null &&
+                string.Equals(_cachedPath, path, StringComparison.OrdinalIgnoreCase);
+
+            // Zero-syscall fast path: unchanged file under a live watcher.
+            // (The missing-file case caches Length == -1 and is served here too.)
+            if (!strict && !_dirty && samePath && _watcher is not null &&
+                string.Equals(_watcherPath, path, StringComparison.OrdinalIgnoreCase))
+            {
+                return _cachedEntries!;
+            }
+
             if (!File.Exists(path))
             {
-                if (_cachedEntries is not null &&
-                    string.Equals(_cachedPath, path, StringComparison.OrdinalIgnoreCase) &&
-                    _cachedLength == -1)
+                if (samePath && _cachedLength == -1)
                 {
-                    return _cachedEntries;
+                    // Already cached as missing; just re-arm and go clean.
+                    if (EnsureWatcherUnlocked(path))
+                    {
+                        _dirty = false;
+                    }
+                    return _cachedEntries!;
                 }
 
                 _cachedPath = path;
                 _cachedLastWriteUtc = default;
                 _cachedLength = -1;
                 _cachedEntries = Array.Empty<GlossaryEntry>();
+                EnsureWatcherUnlocked(path);
+                _dirty = false;
                 Interlocked.Increment(ref _revision);
                 return _cachedEntries;
             }
@@ -69,12 +198,18 @@ internal static class GlossaryStore
                 var info = new FileInfo(path);
                 var lastWriteUtc = info.LastWriteTimeUtc;
                 var length = info.Length;
-                if (_cachedEntries is not null &&
-                    string.Equals(_cachedPath, path, StringComparison.OrdinalIgnoreCase) &&
+                if (samePath &&
                     _cachedLastWriteUtc == lastWriteUtc &&
                     _cachedLength == length)
                 {
-                    return _cachedEntries;
+                    // Stat says unchanged: the dirty flag came from our own
+                    // Save's echo, a re-armed watcher, or a watcher-less
+                    // fallback. Re-arm and go clean.
+                    if (EnsureWatcherUnlocked(path))
+                    {
+                        _dirty = false;
+                    }
+                    return _cachedEntries!;
                 }
 
                 var json = File.ReadAllText(path);
@@ -84,6 +219,8 @@ internal static class GlossaryStore
                 _cachedLastWriteUtc = lastWriteUtc;
                 _cachedLength = length;
                 _cachedEntries = normalized;
+                EnsureWatcherUnlocked(path);
+                _dirty = false;
                 Interlocked.Increment(ref _revision);
                 return normalized;
             }
@@ -115,6 +252,14 @@ internal static class GlossaryStore
             catch (IOException)
             {
                 _cachedEntries = null;
+            }
+            // The snapshot we just cached IS the file: a Load right after Save
+            // (the usual UI sequence) must be free. The watcher's own echo
+            // will re-dirty asynchronously and cost one stat on the next
+            // Load, which then finds the identity unchanged and goes clean.
+            if (_cachedEntries is not null && EnsureWatcherUnlocked(path))
+            {
+                _dirty = false;
             }
             Interlocked.Increment(ref _revision);
             return normalized;

@@ -1,7 +1,10 @@
+using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Windows.Automation;
+using System.Windows.Automation.Text;
 using System.Windows.Media.Imaging;
 
 namespace PopGlot.Windows;
@@ -20,7 +23,13 @@ internal interface ISelectionClipboardAdapter
 internal sealed class ClipboardSelectionService
 {
     internal const int MaxSelectedCharacters = 64 * 1024;
-    private static readonly TimeSpan CopyTimeout = TimeSpan.FromMilliseconds(1000);
+
+    // Wave 1B: 600 ms is enough for every browser / Electron / Office build
+    // measured (they flush the copy within ~150-300 ms); the previous 1000 ms
+    // only prolonged the wait before an empty selection fell back to Quick
+    // Search. Slow targets that exceed it still surface the same "nothing to
+    // copy" message — one frame earlier.
+    private static readonly TimeSpan CopyTimeout = TimeSpan.FromMilliseconds(600);
     private static readonly object ClipboardSignalGate = new();
     private static TaskCompletionSource<bool> _clipboardChangedSignal =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -58,6 +67,23 @@ internal sealed class ClipboardSelectionService
         {
             winAdapter.TargetWindow = targetWindow;
         }
+
+        // ---- UI Automation fast path (Wave 1B) -------------------------
+        // Ask the focused element for its selection directly: ~5-15 ms, no
+        // clipboard snapshot, no synthetic Ctrl+C, no restore, and nothing
+        // for a clipboard manager to observe. Runs off-thread under a hard
+        // deadline so a frozen target can never hang the hotkey; on timeout
+        // or an unsupported control we simply fall through to the clipboard
+        // transaction below. Pure-test fakes (any other adapter) skip it.
+        if (isWindowsAdapter)
+        {
+            var uiaText = await UiAutomationSelectionReader.TryReadAsync(cancellationToken).ConfigureAwait(false);
+            if (uiaText is not null)
+            {
+                return uiaText;
+            }
+        }
+
         using var snapshot = await _clipboard.CaptureAsync();
         // Checkpoint AFTER the (potentially retried) capture and BEFORE the
         // synthetic Ctrl+C: once the caller's budget has expired, the attempt
@@ -168,6 +194,188 @@ internal sealed class ClipboardSelectionService
 
     internal static Task<bool> WriteTextBackToWindowAsync(nint targetWindow, string? text) =>
         WindowsSelectionClipboardAdapter.WriteTextBackToWindowAsync(targetWindow, text);
+}
+
+/// <summary>
+/// Reads the focused element's selected text through UI Automation
+/// (<c>AutomationElement.FocusedElement</c> → <c>TextPattern</c> →
+/// <c>GetSelection()</c>). This is the fastest way to learn what the user
+/// selected — typically 5-15 ms and zero clipboard traffic — so it runs before
+/// the synthetic Ctrl+C transaction. It is strictly best-effort: any timeout,
+/// unsupported control, or provider fault yields <c>null</c> and the caller
+/// falls through to the clipboard path unchanged.
+/// </summary>
+/// <remarks>
+/// Every UIA call is a cross-process COM round trip to the target
+/// application. A hung target therefore hangs the caller, which is why the
+/// read runs on a worker under a hard deadline and behind a single-slot gate:
+/// at most ONE thread can ever be stuck in a frozen provider, and while it is,
+/// further hotkeys skip UIA immediately instead of piling up more blocked
+/// threads. The stuck worker releases the gate whenever the provider finally
+/// answers (or the target process exits).
+/// </remarks>
+internal static class UiAutomationSelectionReader
+{
+    /// <summary>Hard deadline for one UIA read. Below one 60 Hz frame budget for two frames.</summary>
+    internal static readonly TimeSpan Deadline = TimeSpan.FromMilliseconds(60);
+
+    private static readonly SemaphoreSlim Gate = new(1, 1);
+
+    /// <summary>
+    /// Test seam: replaces the UIA provider read. Production leaves it null
+    /// and <see cref="TryReadFocusedSelectionText"/> runs. A blocking override
+    /// lets a test reproduce a frozen target deterministically.
+    /// </summary>
+    internal static Func<string?>? ReadOverrideForTest;
+
+    /// <summary>True when a previous read is still blocked in a provider (diagnostic seam).</summary>
+    internal static bool IsBusy => Gate.CurrentCount == 0;
+
+    /// <summary>
+    /// Returns the trimmed selection, or <c>null</c> when UIA could not
+    /// produce usable text within <see cref="Deadline"/>. Oversized or
+    /// NUL-containing results throw the same user-facing errors as the
+    /// clipboard path so the message is identical either way.
+    /// </summary>
+    internal static async Task<string?> TryReadAsync(CancellationToken cancellationToken)
+    {
+        if (!await Gate.WaitAsync(0, cancellationToken).ConfigureAwait(false))
+        {
+            // A previous read is still stuck in a frozen provider: skip UIA.
+            return null;
+        }
+
+        var release = true;
+        try
+        {
+            // The worker never throws and ignores the caller's token on
+            // purpose: a cancellation must not abandon a COM call mid-flight,
+            // and the gate must only be released once the call really returned.
+            var read = ReadOverrideForTest ?? TryReadFocusedSelectionText;
+            var worker = Task.Run(read, CancellationToken.None);
+            var completed = await Task.WhenAny(worker, Task.Delay(Deadline, cancellationToken)).ConfigureAwait(false);
+            if (completed != worker)
+            {
+                // Timed out (or the caller cancelled): hand the gate to the
+                // worker so it is released exactly when the provider answers.
+                release = false;
+                _ = ReleaseWhenDoneAsync(worker);
+                cancellationToken.ThrowIfCancellationRequested();
+                return null;
+            }
+            var text = worker.Status == TaskStatus.RanToCompletion ? worker.Result : null;
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                return null;
+            }
+            text = text.Trim();
+            if (string.IsNullOrEmpty(text))
+            {
+                return null;
+            }
+            if (text.Contains('\0'))
+            {
+                throw new InvalidOperationException("选中文本包含不支持的 NUL 字符。");
+            }
+            if (Encoding.UTF8.GetByteCount(text) > ClipboardSelectionService.MaxSelectedCharacters)
+            {
+                throw new InvalidOperationException("选中文本超过 64 KiB，请缩小选区。");
+            }
+            return text;
+        }
+        finally
+        {
+            if (release)
+            {
+                Gate.Release();
+            }
+        }
+    }
+
+    private static async Task ReleaseWhenDoneAsync(Task<string?> worker)
+    {
+        try
+        {
+            await worker.ConfigureAwait(false);
+        }
+        catch
+        {
+            // Observing a faulted worker is enough; the gate must still open.
+        }
+        finally
+        {
+            Gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Synchronous UIA read. Never throws: every failure mode maps to
+    /// <c>null</c> so the worker task always completes cleanly.
+    /// </summary>
+    internal static string? TryReadFocusedSelectionText()
+    {
+        try
+        {
+            var focused = AutomationElement.FocusedElement;
+            if (focused is null)
+            {
+                return null;
+            }
+            if (!focused.TryGetCurrentPattern(TextPattern.Pattern, out var pattern) ||
+                pattern is not TextPattern textPattern)
+            {
+                return null;
+            }
+
+            TextPatternRange[]? selection;
+            try
+            {
+                selection = textPattern.GetSelection();
+            }
+            catch (InvalidOperationException)
+            {
+                // Provider advertises TextPattern but cannot answer for this state.
+                return null;
+            }
+            if (selection is null || selection.Length == 0)
+            {
+                return null;
+            }
+
+            // A degenerate (caret-only) range yields no text; some providers
+            // return one empty range instead of none.
+            var builder = new StringBuilder();
+            foreach (var range in selection)
+            {
+                string? part = null;
+                try
+                {
+                    part = range.GetText(-1);
+                }
+                catch (InvalidOperationException)
+                {
+                    // Skip an unreadable range; keep whatever the others gave.
+                }
+                if (!string.IsNullOrEmpty(part))
+                {
+                    builder.Append(part);
+                }
+            }
+            var text = builder.ToString();
+            return string.IsNullOrWhiteSpace(text) ? null : text;
+        }
+        catch (Exception exception) when (exception is
+            InvalidOperationException or
+            System.Runtime.InteropServices.COMException or
+            ElementNotAvailableException or
+            ElementNotEnabledException or
+            TimeoutException or
+            UnauthorizedAccessException or
+            NotSupportedException)
+        {
+            return null;
+        }
+    }
 }
 
 internal sealed partial class WindowsSelectionClipboardAdapter : ISelectionClipboardAdapter
@@ -420,8 +628,13 @@ internal sealed partial class WindowsSelectionClipboardAdapter : ISelectionClipb
         ModifierPollDelay);
 
     private static readonly TimeSpan ForegroundSettleDelay = TimeSpan.FromMilliseconds(15);
-    private static readonly TimeSpan ModifierPollDelay = TimeSpan.FromMilliseconds(10);
-    private const int ModifierWaitBudgetMilliseconds = 500;
+    // Wave 1B: SendCopyCoreAsync already synthesizes KeyUp for any Alt /
+    // Shift / Win still held right before Ctrl+C, so the only thing the wait
+    // buys is a clean physical release for apps that reject a synthetic KeyUp
+    // of a key the user is still holding. 120 ms × 5 ms polls covers a normal
+    // release (~60-90 ms after the hotkey) at a quarter of the old cost.
+    private static readonly TimeSpan ModifierPollDelay = TimeSpan.FromMilliseconds(5);
+    private const int ModifierWaitBudgetMilliseconds = 120;
 
     /// <summary>
     /// Deterministic core of the synthetic Ctrl+C. EVERY wait and decision
@@ -612,13 +825,14 @@ internal sealed partial class WindowsSelectionClipboardAdapter : ISelectionClipb
     {
         // A timed-out OLE call cannot be cancelled safely in-process. Keep the
         // gate owned by the worker until the native call really returns so
-        // repeated hotkeys can never accumulate abandoned STA threads.
+        // repeated hotkeys can never accumulate abandoned STA threads: while
+        // the gate is held, every later caller fails fast right here.
         if (!await ClipboardWorkerGate.WaitAsync(TimeSpan.FromMilliseconds(100)).ConfigureAwait(false))
         {
             throw new InvalidOperationException("上一次剪贴板操作仍未响应，已取消本次划词。请关闭占用剪贴板的程序后重试。");
         }
 
-        var workerStarted = false;
+        var posted = false;
         try
         {
             var tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -630,28 +844,33 @@ internal sealed partial class WindowsSelectionClipboardAdapter : ISelectionClipb
                 CancellationToken.None,
                 TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
                 TaskScheduler.Default);
-            var thread = new Thread(() =>
+
+            // Wave 1B: one persistent STA worker serves every OLE call; a
+            // thread is no longer spawned per clipboard operation (the old
+            // design paid ~0.5-1 ms of thread start + apartment init on every
+            // hotkey, and left a fresh STA to tear down each time).
+            lock (WorkerGate)
             {
-                try
+                EnsureWorkerLocked();
+                _workerQueue!.Add(() =>
                 {
-                    tcs.TrySetResult(action());
-                }
-                catch (Exception ex)
-                {
-                    tcs.TrySetException(ex);
-                }
-                finally
-                {
-                    ClipboardWorkerGate.Release();
-                }
-            })
-            {
-                IsBackground = true,
-                Name = "PopGlot-Clipboard-Worker",
-            };
-            thread.SetApartmentState(ApartmentState.STA);
-            thread.Start();
-            workerStarted = true;
+                    try
+                    {
+                        tcs.TrySetResult(action());
+                    }
+                    catch (Exception ex)
+                    {
+                        tcs.TrySetException(ex);
+                    }
+                    finally
+                    {
+                        // Only the worker that actually ran the OLE call may
+                        // release the clipboard gate.
+                        ClipboardWorkerGate.Release();
+                    }
+                });
+            }
+            posted = true;
 
             using var cts = new CancellationTokenSource();
             var delayTask = Task.Delay(timeout, cts.Token);
@@ -663,15 +882,112 @@ internal sealed partial class WindowsSelectionClipboardAdapter : ISelectionClipb
                 return await tcs.Task.ConfigureAwait(false);
             }
 
+            // Hard timeout: the worker is stuck inside an uninterruptible OLE
+            // call. Abandon THAT worker — it is detached from the queue and
+            // exits as soon as its call returns (after releasing the gate) —
+            // and respawn a fresh one for later work. The abandoned-thread
+            // invariant holds: the gate stays held, so no caller can post to
+            // the new worker until the stuck call has actually come back, and
+            // there is never more than one abandoned thread.
+            lock (WorkerGate)
+            {
+                AbandonAndRespawnWorkerLocked();
+            }
             throw new TimeoutException($"剪贴板操作在 {timeout.TotalMilliseconds}ms 内未响应。可能由于其他应用（如远程桌面或 Office 延迟渲染）未响应。");
         }
         finally
         {
-            // Once started, only the worker may release the gate. Releasing it
+            // Once posted, only the worker may release the gate. Releasing it
             // on caller timeout would permit another permanently blocked STA.
-            if (!workerStarted)
+            if (!posted)
             {
                 ClipboardWorkerGate.Release();
+            }
+        }
+    }
+
+    // ---- Persistent STA worker -------------------------------------------
+
+    private static readonly object WorkerGate = new();
+    private static BlockingCollection<Action>? _workerQueue;
+    private static Thread? _workerThread;
+    private static int _workerGeneration;
+
+    /// <summary>How many STA worker threads have been started so far (test seam: 1 until an OLE call is abandoned).</summary>
+    internal static int WorkerStartCount => Volatile.Read(ref _workerStartCount);
+
+    private static int _workerStartCount;
+
+    /// <summary>True when the dedicated STA worker thread is alive and accepting work.</summary>
+    internal static bool IsWorkerAlive => _workerThread is { IsAlive: true };
+
+    /// <summary>Caller holds <see cref="WorkerGate"/>.</summary>
+    private static void EnsureWorkerLocked()
+    {
+        if (_workerQueue is not null && _workerThread is { IsAlive: true })
+        {
+            return;
+        }
+        var queue = new BlockingCollection<Action>();
+        var generation = ++_workerGeneration;
+        var thread = new Thread(() => WorkerLoop(queue, generation))
+        {
+            IsBackground = true,
+            Name = "PopGlot-Clipboard-Worker",
+        };
+        thread.SetApartmentState(ApartmentState.STA);
+        _workerQueue = queue;
+        _workerThread = thread;
+        Interlocked.Increment(ref _workerStartCount);
+        thread.Start();
+    }
+
+    /// <summary>Caller holds <see cref="WorkerGate"/>.</summary>
+    private static void AbandonAndRespawnWorkerLocked()
+    {
+        var abandoned = _workerQueue;
+        _workerQueue = null;
+        _workerThread = null;
+        if (abandoned is not null)
+        {
+            // Ends the abandoned worker's loop after its current (stuck) item.
+            try
+            {
+                abandoned.CompleteAdding();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+        // Fresh worker for subsequent work; it idles on GetConsumingEnumerable
+        // until the clipboard gate frees up, costing nothing.
+        EnsureWorkerLocked();
+    }
+
+    private static void WorkerLoop(BlockingCollection<Action> queue, int generation)
+    {
+        try
+        {
+            foreach (var action in queue.GetConsumingEnumerable())
+            {
+                action();
+            }
+        }
+        catch (ObjectDisposedException)
+        {
+            // Queue disposed during shutdown; nothing left to drain.
+        }
+        finally
+        {
+            // Only the CURRENT generation may clear the slot; an abandoned
+            // worker has already been replaced and must not clobber it.
+            lock (WorkerGate)
+            {
+                if (generation == _workerGeneration && ReferenceEquals(_workerQueue, queue))
+                {
+                    _workerQueue = null;
+                    _workerThread = null;
+                }
             }
         }
     }

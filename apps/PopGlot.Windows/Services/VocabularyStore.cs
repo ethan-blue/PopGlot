@@ -97,8 +97,15 @@ internal sealed class VocabularyStore : IVocabularyRepository
 
     /// <summary>A08: strict UTF-8 — silently-decoded garbage is corruption.</summary>
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+    // UTF-16 with an explicit BOM (Notepad "Unicode" / "Unicode big endian")
+    // is a declared encoding, not garbage: decode it strictly in its own
+    // encoding, exactly like ShellSettingsStore.Load does for settings.
+    private static readonly UnicodeEncoding StrictUtf16Le = new(bigEndian: false, byteOrderMark: true, throwOnInvalidBytes: true);
+    private static readonly UnicodeEncoding StrictUtf16Be = new(bigEndian: true, byteOrderMark: true, throwOnInvalidBytes: true);
     private static readonly JsonSerializerOptions WriteJsonOptions = new() { WriteIndented = true };
     private static readonly byte[] Utf8Bom = [0xEF, 0xBB, 0xBF];
+    private static readonly byte[] Utf16LeBom = [0xFF, 0xFE];
+    private static readonly byte[] Utf16BeBom = [0xFE, 0xFF];
 
     /// <summary>C02: how the last load ended; drives the read-only protection.</summary>
     public VocabularyLoadState LoadState { get; private set; } = VocabularyLoadState.Ok;
@@ -719,12 +726,7 @@ internal sealed class VocabularyStore : IVocabularyRepository
                 LoadState = VocabularyLoadState.TooLarge;
                 return;
             }
-            // System.Text.Json accepts a UTF-8 BOM when parsing bytes, but not
-            // a decoded U+FEFF at the start of a string. Older PopGlot files
-            // were commonly written with this standard BOM, so strip exactly
-            // that byte prefix before strict UTF-8 decoding.
-            var offset = payload.AsSpan().StartsWith(Utf8Bom) ? Utf8Bom.Length : 0;
-            var json = StrictUtf8.GetString(payload, offset, payload.Length - offset);
+            var json = DecodeStorageText(payload);
             using var document = JsonDocument.Parse(json);
             List<VocabularyWord>? items = document.RootElement.ValueKind switch
             {
@@ -769,6 +771,33 @@ internal sealed class VocabularyStore : IVocabularyRepository
     }
 
     /// <summary>
+    /// Maps the raw storage bytes to the JSON text the parser consumes.
+    /// UTF-8 without BOM is what PopGlot writes; a UTF-8 BOM (common from
+    /// external editors, and the historic cause of a perfectly valid file being
+    /// classified corrupt and quarantined) is stripped before a STRICT UTF-8
+    /// decode, so garbage still fails closed. UTF-16 LE (FF FE) / BE (FE FF)
+    /// are decoded strictly in their declared encoding — an odd byte count or
+    /// an unpaired surrogate is still corruption.
+    /// </summary>
+    private static string DecodeStorageText(byte[] payload)
+    {
+        var span = payload.AsSpan();
+        if (span.StartsWith(Utf8Bom))
+        {
+            return StrictUtf8.GetString(span[Utf8Bom.Length..]);
+        }
+        if (span.StartsWith(Utf16LeBom))
+        {
+            return StrictUtf16Le.GetString(span[Utf16LeBom.Length..]);
+        }
+        if (span.StartsWith(Utf16BeBom))
+        {
+            return StrictUtf16Be.GetString(span[Utf16BeBom.Length..]);
+        }
+        return StrictUtf8.GetString(span);
+    }
+
+    /// <summary>
     /// A08: a single-handle read with a hard cumulative cap. Returns null
     /// when the file exceeds the cap — before or during the read — so the
     /// payload can never exceed the budget.
@@ -803,6 +832,14 @@ internal sealed class VocabularyStore : IVocabularyRepository
     /// A08: copies the unreadable file aside and verifies the copy byte for
     /// byte (hash) before claiming the content is preserved anywhere.
     /// </summary>
+    /// <remarks>
+    /// Why backups used to pile up: every start quarantined the same corrupt
+    /// bytes again. One verified copy is enough for one unchanged payload, so
+    /// an existing <c>.corrupt-*</c> file with the same SHA-256 is reused
+    /// instead of writing another. The copy target is also made unique per
+    /// call: two DIFFERENT corrupt payloads landing in the same millisecond
+    /// used to overwrite each other (File.Copy overwrite), losing one of them.
+    /// </remarks>
     private bool TryQuarantine()
     {
         try
@@ -811,46 +848,67 @@ internal sealed class VocabularyStore : IVocabularyRepository
             {
                 return false;
             }
-            string originalHash;
+            byte[] originalHash;
             using (var original = File.OpenRead(_storagePath))
             {
-                originalHash = Convert.ToHexString(SHA256.HashData(original));
+                originalHash = SHA256.HashData(original);
             }
 
-            // One verified copy is enough for one unchanged payload. Without
-            // this check every application start created another identical
-            // .corrupt file and eventually filled the data directory.
             var directory = Path.GetDirectoryName(_storagePath) ?? ".";
             var prefix = Path.GetFileName(_storagePath) + ".corrupt-";
-            foreach (var existing in Directory.EnumerateFiles(directory, prefix + "*"))
+            var identical = FindIdenticalQuarantine(directory, prefix, originalHash);
+            if (identical is not null)
             {
-                try
-                {
-                    using var candidate = File.OpenRead(existing);
-                    if (Convert.ToHexString(SHA256.HashData(candidate)) == originalHash)
-                    {
-                        return true;
-                    }
-                }
-                catch
-                {
-                    // An unreadable old copy is not evidence; create a new one.
-                }
+                // Already preserved byte-for-byte by an earlier run.
+                return true;
             }
 
-            var corruptPath = $"{_storagePath}.corrupt-{DateTimeOffset.UtcNow:yyyyMMddHHmmssfff}";
-            File.Copy(_storagePath, corruptPath, overwrite: true);
-            string backupHash;
+            var corruptPath = NextFreeQuarantinePath(_storagePath);
+            File.Copy(_storagePath, corruptPath, overwrite: false);
+            byte[] backupHash;
             using (var backup = File.OpenRead(corruptPath))
             {
-                backupHash = Convert.ToHexString(SHA256.HashData(backup));
+                backupHash = SHA256.HashData(backup);
             }
-            return originalHash == backupHash;
+            return originalHash.AsSpan().SequenceEqual(backupHash);
         }
         catch
         {
             return false;
         }
+    }
+
+    /// <summary>An existing <paramref name="prefix"/>* file whose bytes hash to <paramref name="hash"/>, or null.</summary>
+    private static string? FindIdenticalQuarantine(string directory, string prefix, ReadOnlySpan<byte> hash)
+    {
+        foreach (var existing in Directory.EnumerateFiles(directory, prefix + "*"))
+        {
+            try
+            {
+                using var candidate = File.OpenRead(existing);
+                if (SHA256.HashData(candidate).AsSpan().SequenceEqual(hash))
+                {
+                    return existing;
+                }
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                // An unreadable old copy is not evidence; create a new one.
+            }
+        }
+        return null;
+    }
+
+    /// <summary><c>{file}.corrupt-{utc yyyyMMddHHmmssfff}</c>, with a -N suffix if that exact name is taken.</summary>
+    private static string NextFreeQuarantinePath(string storagePath)
+    {
+        var basePath = $"{storagePath}.corrupt-{DateTimeOffset.UtcNow:yyyyMMddHHmmssfff}";
+        var path = basePath;
+        for (var suffix = 2; File.Exists(path); suffix++)
+        {
+            path = $"{basePath}-{suffix}";
+        }
+        return path;
     }
 
     /// <summary>

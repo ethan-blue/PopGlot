@@ -66,24 +66,7 @@ internal static class LocalPaddleOcrService
                 cancellationToken.ThrowIfCancellationRequested();
                 using var ms = new MemoryStream(imageBytes, writable: false);
                 using var source = new Bitmap(ms);
-
-                var initialScale = ChooseInitialScale(source.Width, source.Height, estimatedLineHeightPx);
-                var attempts = 1;
-                var usedScale = initialScale;
-                var text = RunOnPreparedBitmap(engine, source, initialScale);
-
-                // If a tight or tiny-font capture yielded nothing at 1x, retry once at 2x.
-                if (string.IsNullOrWhiteSpace(text) && initialScale == 1 &&
-                    CanScale(source.Width, source.Height, 2))
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    attempts++;
-                    usedScale = 2;
-                    text = RunOnPreparedBitmap(engine, source, 2);
-                }
-
-                sw.Stop();
-                return (text, usedScale, attempts, (int)sw.Elapsed.TotalMilliseconds);
+                return RecognizeCore(engine, source, estimatedLineHeightPx, sw, cancellationToken);
             }, cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
@@ -98,6 +81,78 @@ internal static class LocalPaddleOcrService
         {
             EngineGate.Release();
         }
+    }
+
+    /// <summary>
+    /// Same recognition as <see cref="TryRecognizeAsync(byte[], double?, CancellationToken)"/>
+    /// but consumes a decoded <see cref="Bitmap"/> directly — the output of
+    /// <c>ScreenCaptureService.CropBitmap</c> — so a screenshot translation
+    /// through the built-in engine performs ZERO PNG encode/decode. The caller
+    /// keeps ownership of <paramref name="source"/> and disposes it; it is
+    /// only read, never mutated, so one crop can be shared with a parallel
+    /// vision-model upload that still needs the PNG.
+    /// </summary>
+    public static async Task<(string Text, int UsedScale, int Attempts, int ElapsedMs)?> TryRecognizeBitmapAsync(
+        Bitmap source,
+        double? estimatedLineHeightPx,
+        CancellationToken cancellationToken)
+    {
+        if (_loadFailed || source is null || source.Width <= 0 || source.Height <= 0)
+        {
+            return null;
+        }
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        await EngineGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var engine = await EnsureEngineLoadedAsync(cancellationToken).ConfigureAwait(false);
+            if (engine is null)
+            {
+                return null;
+            }
+
+            return await Task.Run(() => RecognizeCore(engine, source, estimatedLineHeightPx, sw, cancellationToken), cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+        finally
+        {
+            EngineGate.Release();
+        }
+    }
+
+    private static (string Text, int UsedScale, int Attempts, int ElapsedMs) RecognizeCore(
+        PaddleOcrAll engine,
+        Bitmap source,
+        double? estimatedLineHeightPx,
+        System.Diagnostics.Stopwatch sw,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var initialScale = ChooseInitialScale(source.Width, source.Height, estimatedLineHeightPx);
+        var attempts = 1;
+        var usedScale = initialScale;
+        var text = RunOnPreparedBitmap(engine, source, initialScale);
+
+        // If a tight or tiny-font capture yielded nothing at 1x, retry once at 2x.
+        if (string.IsNullOrWhiteSpace(text) && initialScale == 1 &&
+            CanScale(source.Width, source.Height, 2))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            attempts++;
+            usedScale = 2;
+            text = RunOnPreparedBitmap(engine, source, 2);
+        }
+
+        sw.Stop();
+        return (text, usedScale, attempts, (int)sw.Elapsed.TotalMilliseconds);
     }
 
     private static async Task<PaddleOcrAll?> EnsureEngineLoadedAsync(CancellationToken cancellationToken)

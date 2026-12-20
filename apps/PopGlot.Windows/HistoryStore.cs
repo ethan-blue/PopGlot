@@ -1,4 +1,5 @@
 using System.IO;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -718,8 +719,35 @@ internal sealed partial class HistoryStore : IHistoryRepository
         {
             if (File.Exists(_path))
             {
-                var quarantinePath = $"{_path}.corrupt-{DateTimeOffset.UtcNow:yyyyMMddHHmmssfff}";
-                File.Copy(_path, quarantinePath, overwrite: true);
+                byte[] originalHash;
+                using (var original = File.OpenRead(_path))
+                {
+                    originalHash = SHA256.HashData(original);
+                }
+
+                // Wave 1B storage hardening: one verified copy is enough for one
+                // unchanged payload. Every HistoryStore constructed over the
+                // same corrupt bytes (app start + each retry/reload) used to
+                // write another identical .corrupt-* file; reuse the existing
+                // one when its bytes match, and point the UI at it.
+                var directory = Path.GetDirectoryName(_path) ?? ".";
+                var prefix = Path.GetFileName(_path) + ".corrupt-";
+                var identical = FindIdenticalQuarantine(directory, prefix, originalHash);
+                if (identical is not null)
+                {
+                    LastQuarantinePath = identical;
+                    return;
+                }
+
+                // Unique target: two different payloads in the same millisecond
+                // must never overwrite each other (the old overwrite:true did).
+                var basePath = $"{_path}.corrupt-{DateTimeOffset.UtcNow:yyyyMMddHHmmssfff}";
+                var quarantinePath = basePath;
+                for (var suffix = 2; File.Exists(quarantinePath); suffix++)
+                {
+                    quarantinePath = $"{basePath}-{suffix}";
+                }
+                File.Copy(_path, quarantinePath, overwrite: false);
                 LastQuarantinePath = quarantinePath;
             }
         }
@@ -729,6 +757,26 @@ internal sealed partial class HistoryStore : IHistoryRepository
         catch (UnauthorizedAccessException)
         {
         }
+    }
+
+    private static string? FindIdenticalQuarantine(string directory, string prefix, ReadOnlySpan<byte> hash)
+    {
+        foreach (var existing in Directory.EnumerateFiles(directory, prefix + "*"))
+        {
+            try
+            {
+                using var candidate = File.OpenRead(existing);
+                if (SHA256.HashData(candidate).AsSpan().SequenceEqual(hash))
+                {
+                    return existing;
+                }
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                // An unreadable old copy is not evidence; create a new one.
+            }
+        }
+        return null;
     }
 
     public HistoryAddResult TryAdd(TranslationHistoryEntry entry, bool enabled)

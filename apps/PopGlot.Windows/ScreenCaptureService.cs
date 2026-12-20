@@ -101,6 +101,29 @@ internal static partial class ScreenCaptureService
         return EncodePng(cropped);
     }
 
+    /// <summary>
+    /// Crops the frozen desktop straight into an in-memory <see cref="Drawing.Bitmap"/>
+    /// — no PNG encode, no decode. This is the local-OCR input: the crop is
+    /// handed to the engine as pixels, so the only remaining PNG traffic on
+    /// a screenshot translation is the vision-model upload (if any).
+    /// </summary>
+    /// <remarks>
+    /// The caller owns and disposes the returned bitmap. Pixel format is
+    /// 32bpp PARGB (same as the PNG path's intermediate) so GDI+ scaling in
+    /// the OCR preparer behaves identically for both entry points.
+    /// </remarks>
+    public static Drawing.Bitmap CropBitmap(FrozenDesktopSnapshot snapshot, Rect pixelBounds)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        var (srcX, srcY, width, height) = ValidateAndClampRegion(pixelBounds, snapshot.VirtualBounds);
+        var srcRect = new Drawing.Rectangle(srcX, srcY, width, height);
+        return snapshot.Bitmap.Clone(srcRect, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+    }
+
+    /// <summary>Thread-offloaded <see cref="CropBitmap"/> for UI callers.</summary>
+    public static Task<Drawing.Bitmap> CropBitmapAsync(FrozenDesktopSnapshot snapshot, Rect pixelBounds) =>
+        Task.Run(() => CropBitmap(snapshot, pixelBounds));
+
     public static Task<byte[]> CapturePngAsync(Rect pixelBounds) =>
         Task.Run(() => CapturePng(pixelBounds));
 

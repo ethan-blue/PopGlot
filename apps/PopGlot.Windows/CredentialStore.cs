@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
@@ -19,9 +20,51 @@ internal sealed partial class CredentialStore : ICredentialVault
     /// Test seam: when installed, every credential operation routes to this
     /// vault instead of Windows Credential Manager. Production leaves it null;
     /// the isolated test host installs an in-memory vault so tests can never
-    /// read or write the user's real credentials.
+    /// read or write the user's real credentials. The read cache below is
+    /// bypassed entirely while a vault is installed.
     /// </summary>
     internal static ICredentialVault? OverrideVault { get; set; }
+
+    /// <summary>
+    /// Test seam: replaces the Win32 <c>CredReadW</c> leg ONLY (writes and
+    /// deletes still go to the real API, so this is only meaningful together
+    /// with a vault-less test that never mutates). Production leaves it null.
+    /// Returns null for "not found". Lets the pure host verify the cache
+    /// without ever touching the Credential Manager.
+    /// </summary>
+    internal static Func<string, string?>? ReadThroughOverrideForTest { get; set; }
+
+    // ---- Process-local read cache (Wave 1B) ---------------------------------
+    // CredReadW is an LSA round trip (~50-150 µs, far more under AV/DPAPI
+    // load) and the shell asks for the same key on every translation, every
+    // UI render that shows a masked key and every connection test. A key is
+    // process-wide and only ever changes through this class, so one entry
+    // per target is enough:
+    //   - Present=false             → tombstone: the store said "not found".
+    //   - Present=true, Value≠null  → the exact string LoadApiKey returns.
+    //   - Present=true, Value=null  → HasApiKey saw it; the blob is decoded
+    //                                  lazily by the first LoadApiKey.
+    //
+    // Consistency: SaveApiKey / DeleteApiKey update or tombstone the entry
+    // as part of the same operation, so no reader in this process can observe
+    // a stale key after a write. An EXTERNAL writer (a second instance, the
+    // Credential Manager control panel) is not observed until restart — the
+    // same staleness a single-instance app already has. OverrideVault
+    // bypasses the cache entirely so tests that swap the vault or mutate it
+    // directly always see the vault's truth.
+    private readonly record struct CachedCredential(bool Present, string? Value);
+
+    private static readonly ConcurrentDictionary<string, CachedCredential> ReadCache = new(StringComparer.Ordinal);
+
+    private static readonly CachedCredential Absent = new(Present: false, Value: null);
+    private static readonly CachedCredential PresentUnloaded = new(Present: true, Value: null);
+
+    /// <summary>Number of Win32 CredReadW calls the cache has spared since process start (diagnostic/test seam).</summary>
+    internal static long CacheHitCount => Interlocked.Read(ref _cacheHitCount);
+
+    private static long _cacheHitCount;
+
+    internal static void ClearCacheForTests() => ReadCache.Clear();
 
     public static void SaveApiKey(string apiKey, string targetName = DefaultTargetName)
     {
@@ -72,6 +115,10 @@ internal sealed partial class CredentialStore : ICredentialVault
             }
             Marshal.FreeCoTaskMem(secretPointer);
         }
+        // Only after CredWrite succeeded. The stored value is exactly the
+        // string handed to us: LoadApiKey re-reads it as UTF-16 and trims
+        // trailing NULs, which Encoding.Unicode.GetBytes never emits.
+        ReadCache[targetName] = new CachedCredential(Present: true, Value: apiKey);
     }
 
     public static bool HasApiKey(string targetName = DefaultTargetName)
@@ -84,19 +131,35 @@ internal sealed partial class CredentialStore : ICredentialVault
         {
             return vault.HasCredential(targetName);
         }
+        if (ReadCache.TryGetValue(targetName, out var cached))
+        {
+            Interlocked.Increment(ref _cacheHitCount);
+            return cached.Present;
+        }
+        if (ReadThroughOverrideForTest is { } readOverride)
+        {
+            var found = readOverride(targetName) is not null;
+            ReadCache.TryAdd(targetName, found ? PresentUnloaded : Absent);
+            return found;
+        }
         if (!CredRead(targetName, CredTypeGeneric, 0, out var credentialPointer))
         {
-            const int ErrorNotFound = 1168;
             var error = Marshal.GetLastWin32Error();
             if (error == ErrorNotFound)
             {
+                ReadCache.TryAdd(targetName, Absent);
                 return false;
             }
             throw new Win32Exception(error, "无法读取 API Key 状态。");
         }
         CredFree(credentialPointer);
+        // Present, blob not decoded: remember "present" so the next HasApiKey
+        // is free; the first LoadApiKey fills in the value.
+        ReadCache.TryAdd(targetName, PresentUnloaded);
         return true;
     }
+
+    private const int ErrorNotFound = 1168;
 
     public static string? LoadApiKey(string targetName = DefaultTargetName)
     {
@@ -108,12 +171,32 @@ internal sealed partial class CredentialStore : ICredentialVault
         {
             return vault.LoadCredential(targetName);
         }
+        if (ReadCache.TryGetValue(targetName, out var cached))
+        {
+            if (!cached.Present)
+            {
+                Interlocked.Increment(ref _cacheHitCount);
+                return null;
+            }
+            if (cached.Value is not null)
+            {
+                Interlocked.Increment(ref _cacheHitCount);
+                return cached.Value;
+            }
+            // Present but never decoded: fall through to the store once.
+        }
+        if (ReadThroughOverrideForTest is { } readOverride)
+        {
+            var overridden = readOverride(targetName);
+            ReadCache[targetName] = overridden is null ? Absent : new CachedCredential(Present: true, Value: overridden);
+            return overridden;
+        }
         if (!CredRead(targetName, CredTypeGeneric, 0, out var credentialPointer))
         {
-            const int ErrorNotFound = 1168;
             var error = Marshal.GetLastWin32Error();
             if (error == ErrorNotFound)
             {
+                ReadCache.TryAdd(targetName, Absent);
                 return null;
             }
             throw new Win32Exception(error, "无法读取 API Key。");
@@ -124,6 +207,7 @@ internal sealed partial class CredentialStore : ICredentialVault
             var credential = Marshal.PtrToStructure<NativeCredential>(credentialPointer);
             if (credential.CredentialBlob == 0 || credential.CredentialBlobSize == 0)
             {
+                ReadCache.TryAdd(targetName, Absent);
                 return null;
             }
             if (credential.CredentialBlobSize > MaxKeyCharacters * sizeof(char))
@@ -139,6 +223,7 @@ internal sealed partial class CredentialStore : ICredentialVault
                 // 读取路径同样登记：升级后第一次读到旧密钥，日志与导出也
                 // 必须知道要抹掉它。
                 SecretRedactor.Register(apiKey);
+                ReadCache[targetName] = new CachedCredential(Present: true, Value: apiKey);
                 return apiKey;
             }
             finally
@@ -165,13 +250,15 @@ internal sealed partial class CredentialStore : ICredentialVault
         }
         if (!CredDelete(targetName, CredTypeGeneric, 0))
         {
-            const int ErrorNotFound = 1168;
             var error = Marshal.GetLastWin32Error();
             if (error != ErrorNotFound)
             {
                 throw new Win32Exception(error, "无法删除已保存的 API Key。");
             }
         }
+        // Deleted (or already absent): the next read must answer "not found"
+        // without a Win32 round trip, and must never resurrect the old value.
+        ReadCache[targetName] = Absent;
     }
 
     // ICredentialVault implementation

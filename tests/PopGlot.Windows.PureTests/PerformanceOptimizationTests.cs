@@ -50,23 +50,41 @@ internal static class PerformanceOptimizationTests
             Equal(revAfterSave, GlossaryStore.Revision, "cache hit after Save must keep revision stable");
 
             // External file modification invalidates cache and bumps revision.
+            // Invalidation is watcher-assisted (zero-syscall renders), so the
+            // notification is asynchronous: wait for it, bounded, and fail
+            // loudly if the watcher never reports the change.
             var externalPayload = JsonSerializer.Serialize(new[]
             {
                 new GlossaryEntry("latency", "延迟", false, true),
                 new GlossaryEntry("throughput", "吞吐量", false, true),
             });
+            var dirtyBeforeWrite = GlossaryStore.DirtyMarkCount;
             File.WriteAllText(GlossaryStore.FilePath, externalPayload);
             File.SetLastWriteTimeUtc(GlossaryStore.FilePath, DateTime.UtcNow.AddSeconds(5));
+            True(SpinWait.SpinUntil(() => GlossaryStore.DirtyMarkCount > dirtyBeforeWrite, TimeSpan.FromSeconds(3)),
+                "watcher must mark the glossary dirty after an external rewrite");
             var reloaded = GlossaryStore.Load();
             Equal(2, reloaded.Count, "external rewrite must invalidate glossary cache");
             True(GlossaryStore.Revision > revAfterSave, "external reload must bump glossary revision");
 
             // External deletion invalidates cache.
             var revBeforeDelete = GlossaryStore.Revision;
+            var dirtyBeforeDelete = GlossaryStore.DirtyMarkCount;
             File.Delete(GlossaryStore.FilePath);
+            True(SpinWait.SpinUntil(() => GlossaryStore.DirtyMarkCount > dirtyBeforeDelete, TimeSpan.FromSeconds(3)),
+                "watcher must mark the glossary dirty after an external delete");
             var afterDelete = GlossaryStore.Load();
             Equal(0, afterDelete.Count, "external delete must invalidate glossary cache");
             True(GlossaryStore.Revision > revBeforeDelete, "external delete must bump glossary revision");
+
+            // Unchanged file under a live watcher: repeated renders do ZERO
+            // filesystem work (no File.Exists, no stat) — same instance,
+            // stable revision.
+            var revClean = GlossaryStore.Revision;
+            var clean1 = GlossaryStore.Load();
+            var clean2 = GlossaryStore.Load();
+            True(ReferenceEquals(clean1, clean2), "clean watcher-backed loads must reuse the cached list");
+            Equal(revClean, GlossaryStore.Revision, "clean watcher-backed loads must not bump revision");
         }
         finally
         {

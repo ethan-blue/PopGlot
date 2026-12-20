@@ -811,6 +811,236 @@ internal static class ShellSettingsStore
     private static long _cachedLength = -1;
     private static byte[]? _cachedHash;
 
+    // ---- Zero-IO hot path (Wave 1B) --------------------------------------
+    // `Load()` keeps its byte-identity contract: every call reads the file
+    // and hashes it, so an external rewrite that preserves length AND pins
+    // the timestamp is still detected. That contract costs a read + SHA-256
+    // per call, which is far too much for the paths that run on every
+    // translation, every UI render and every HTTP send-boundary re-check
+    // (ProxyConfig.FromCurrentSettings, OutboundPolicy, EngineWording…).
+    //
+    // `Current` serves the last snapshot Load/Save produced with ZERO
+    // filesystem work. Freshness comes from two sources instead of polling:
+    //   1. Save/Update update the snapshot synchronously under CacheLock; and
+    //   2. an optional FileSystemWatcher on the config directory marks the
+    //      snapshot dirty the moment another process rewrites, renames or
+    //      deletes windows-shell.json (and on any watcher error, so a lost
+    //      notification can only cost a re-read, never a stale answer).
+    // The watcher fires asynchronously, so a write landing between the write
+    // and the notification is still served stale for a few ms — the same
+    // window a polling reader has. Any dirty flag forces the next Current to
+    // fall through to the full Load() (which re-establishes byte identity).
+    private static FileSystemWatcher? _watcher;
+    private static string? _watcherDirectory;
+    private static string? _watcherPath;
+    private static volatile bool _hotPathDirty = true;
+
+    /// <summary>
+    /// Zero-IO view of the current settings for hot paths (per-translation,
+    /// per-render, per-send). Returns the cached snapshot without touching
+    /// disk or computing a hash; falls back to a full <see cref="Load"/>
+    /// only when the snapshot is missing, the default path moved (e.g. the
+    /// test root override changed) or a watcher marked it dirty.
+    /// </summary>
+    internal static ShellSettings Current
+    {
+        get
+        {
+            var path = DefaultSettingsPath;
+            ShellSettings? snapshot;
+            bool dirty;
+            string? cachedPath;
+            lock (CacheLock)
+            {
+                snapshot = _cachedSettings;
+                cachedPath = _cachedSettingsPath;
+                dirty = _hotPathDirty;
+            }
+            if (!dirty && snapshot is not null &&
+                string.Equals(cachedPath, path, StringComparison.OrdinalIgnoreCase))
+            {
+                return snapshot;
+            }
+            // Cold, dirty, or the path moved: one full (contract-honouring)
+            // Load re-establishes the snapshot, then the hot path is clean
+            // again until the next change.
+            EnsureWatcher(path);
+            return Load(path);
+        }
+    }
+
+    /// <summary>True when <see cref="Current"/> can answer from memory right now.</summary>
+    internal static bool IsHotPathCacheClean
+    {
+        get
+        {
+            lock (CacheLock)
+            {
+                return !_hotPathDirty && _cachedSettings is not null &&
+                    string.Equals(_cachedSettingsPath, DefaultSettingsPath, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+    }
+
+    /// <summary>Number of times the FileSystemWatcher has marked the snapshot dirty (test/diagnostic seam).</summary>
+    internal static int HotPathInvalidationCount => Volatile.Read(ref _hotPathInvalidationCount);
+
+    private static int _hotPathInvalidationCount;
+
+    private static void EnsureWatcher(string path)
+    {
+        // Cheap check first; creating a watcher is rare (once per directory).
+        var existing = _watcher;
+        if (existing is not null &&
+            string.Equals(_watcherPath, path, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+        var directory = Path.GetDirectoryName(path);
+        if (string.IsNullOrEmpty(directory))
+        {
+            return;
+        }
+        lock (CacheLock)
+        {
+            if (_watcher is not null &&
+                string.Equals(_watcherPath, path, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+            // The default path moved (root override swapped): drop the old
+            // watcher so a later Current re-arms on the new directory.
+            DisposeWatcherUnlocked();
+            try
+            {
+                if (!Directory.Exists(directory))
+                {
+                    return;
+                }
+                var watcher = new FileSystemWatcher(directory, Path.GetFileName(path))
+                {
+                    NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.Size | NotifyFilters.CreationTime,
+                    IncludeSubdirectories = false,
+                };
+                // AtomicFileWriter saves via temp-file + move, which the
+                // watcher reports as Created/Renamed/Deleted on the destination
+                // — all echoes of our own write. Every data event therefore
+                // goes through the identity check (one stat off the hot path):
+                // a real external delete/rename-away makes the stat fail, an
+                // external rewrite changes length/timestamp, and only our own
+                // freshly cached identity is ignored. Error stays unconditional.
+                watcher.Changed += static (_, _) => MarkDirtyUnlessOwnWrite();
+                watcher.Created += static (_, _) => MarkDirtyUnlessOwnWrite();
+                watcher.Deleted += static (_, _) => MarkDirtyUnlessOwnWrite();
+                watcher.Renamed += static (_, _) => MarkDirtyUnlessOwnWrite();
+                watcher.Error += static (_, _) => MarkHotPathDirty();
+                watcher.EnableRaisingEvents = true;
+                _watcher = watcher;
+                _watcherDirectory = directory;
+                _watcherPath = path;
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+                // Watcher unavailable (exotic path, no permission): Current
+                // degrades to re-reading on every call, exactly like Load.
+                _watcher = null;
+                _watcherPath = null;
+            }
+        }
+    }
+
+    private static void MarkHotPathDirty()
+    {
+        // Under CacheLock: Load/Save clear the flag under the same lock. An
+        // unlocked set could land in the middle of a Load that had already
+        // read the (now deleted/renamed) file and then be wiped by that
+        // Load's reset — a lost invalidation and a stale Current forever
+        // after. Serialised, the handler's `true` always lands after the
+        // Load's `false` (or before the Load even starts, which is fine too).
+        lock (CacheLock)
+        {
+            Interlocked.Increment(ref _hotPathInvalidationCount);
+            _hotPathDirty = true;
+        }
+    }
+
+    /// <summary>
+    /// Watcher data-event handler (Changed / Created / Deleted / Renamed).
+    /// PopGlot's own Save raises these right after it already refreshed the
+    /// snapshot synchronously (AtomicFileWriter's temp-file + move echoes as
+    /// Created/Renamed/Deleted on the destination); the notifications are
+    /// echoes, not new information. One stat call (off the hot path, on the
+    /// watcher thread) tells the two apart: when the file currently exists
+    /// with exactly the (LastWriteUtc, Length) of the cached entry, the cache
+    /// is still the truth and nothing is dirtied. Any other writer changes
+    /// one of those two values (a temp+move always yields a fresh timestamp),
+    /// and a delete or rename-away makes the stat fail, so the check can
+    /// never mask a real external change — and the next Load still re-hashes
+    /// bytes anyway.
+    /// </summary>
+    private static void MarkDirtyUnlessOwnWrite()
+    {
+        string path;
+        DateTime lastWrite;
+        long length;
+        // Save updates the cache AFTER the file move, so the watcher can run
+        // first; taking the lock here waits for Save's refresh to land before
+        // the comparison. The stat stays outside the lock so Load/Current on
+        // the hot path are never blocked by a filesystem call.
+        lock (CacheLock)
+        {
+            if (_hotPathDirty)
+            {
+                return;
+            }
+            if (_cachedSettings is null || _cachedSettingsPath is null)
+            {
+                MarkHotPathDirty();
+                return;
+            }
+            path = _cachedSettingsPath!;
+            lastWrite = _cachedLastWriteUtc;
+            length = _cachedLength;
+        }
+        try
+        {
+            var info = new FileInfo(path);
+            if (info.Exists && info.LastWriteTimeUtc == lastWrite && info.Length == length)
+            {
+                return;
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // Stat failed: be conservative.
+        }
+        MarkHotPathDirty();
+    }
+
+    private static void DisposeWatcherUnlocked()
+    {
+        if (_watcher is null)
+        {
+            return;
+        }
+        try
+        {
+            _watcher.EnableRaisingEvents = false;
+            _watcher.Dispose();
+        }
+        catch (Exception exception) when (exception is IOException or ObjectDisposedException)
+        {
+        }
+        finally
+        {
+            _watcher = null;
+            _watcherDirectory = null;
+            _watcherPath = null;
+        }
+    }
+
+    // ---- /Zero-IO hot path -------------------------------------------------
+
     internal static ShellSettings? CurrentCachedSettings
     {
         get
@@ -832,6 +1062,8 @@ internal static class ShellSettingsStore
             _cachedLastWriteUtc = default;
             _cachedLength = -1;
             _cachedHash = null;
+            DisposeWatcherUnlocked();
+            MarkHotPathDirty();
         }
     }
 
@@ -880,6 +1112,25 @@ internal static class ShellSettingsStore
     private static ShellSettings LoadUnlocked(string? settingsPath, bool throwOnFailure = false)
     {
         var path = settingsPath ?? DefaultSettingsPath;
+        var result = LoadUnlockedCore(path, throwOnFailure);
+        // A completed read of the default path re-establishes byte identity,
+        // so the zero-IO hot path may serve the snapshot again — but only
+        // while a watcher is actually armed for that path AND this read
+        // really produced a cache entry for it. Without a watcher there is no
+        // invalidation source, and a transient-failure fallback never caches,
+        // so in both cases Current must keep re-reading.
+        if (_hotPathDirty && _watcher is not null &&
+            string.Equals(_watcherPath, path, StringComparison.OrdinalIgnoreCase) &&
+            _cachedSettings is not null &&
+            string.Equals(_cachedSettingsPath, path, StringComparison.OrdinalIgnoreCase))
+        {
+            _hotPathDirty = false;
+        }
+        return result;
+    }
+
+    private static ShellSettings LoadUnlockedCore(string path, bool throwOnFailure)
+    {
         try
         {
             if (!File.Exists(path))
@@ -1163,6 +1414,13 @@ internal static class ShellSettingsStore
         var directory = Path.GetDirectoryName(path)
             ?? throw new InvalidOperationException("Unable to resolve the PopGlot settings directory.");
         Directory.CreateDirectory(directory);
+        // Arm the zero-IO watcher now that the directory exists, so the hot
+        // path is clean straight after the very first save of the default
+        // file (reentrant lock). Custom paths never feed `Current`.
+        if (settingsPath is null)
+        {
+            EnsureWatcher(path);
+        }
 
         var persisted = new PersistedShellSettings(
             ShellSettings.CurrentSchemaVersion,
@@ -1238,6 +1496,16 @@ internal static class ShellSettingsStore
             _cachedLastWriteUtc = lastWrite;
             _cachedLength = payload.LongLength;
             _cachedHash = hash;
+            // Our own write is the truth we just cached: keep the zero-IO hot
+            // path clean. The watcher will still raise a Changed event for
+            // this write asynchronously; its handler compares the file's
+            // (LastWriteUtc, Length) against this entry and ignores the
+            // notification when it is merely our own write echoing back.
+            if (_watcher is not null &&
+                string.Equals(_watcherPath, path, StringComparison.OrdinalIgnoreCase))
+            {
+                _hotPathDirty = false;
+            }
         }
         return settings;
     }
@@ -1433,7 +1701,12 @@ internal readonly record struct ProxyConfig(
     {
         try
         {
-            return FromShellSettings(OutboundPolicy.SettingsLoader());
+            // Zero-IO hot path: every free-engine send, TTS WebSocket, update
+            // check and model catalog fetch lands here; reading + hashing
+            // windows-shell.json each time was pure overhead. `Current` serves
+            // the watcher-backed in-memory snapshot and never touches disk
+            // unless the file actually changed.
+            return FromShellSettings(ShellSettingsStore.Current);
         }
         catch (Exception)
         {
@@ -1545,6 +1818,12 @@ internal static class ProxyHttpClientFactory
         {
             ConnectTimeout = connectTimeout,
             PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+            // Keep idle connections around long enough that the next hotkey
+            // translation (typically seconds later) reuses the socket instead
+            // of paying a fresh TCP+TLS handshake; the default (1 min) was
+            // already fine, but pin it so a runtime default change cannot
+            // silently regress first-byte latency.
+            PooledConnectionIdleTimeout = TimeSpan.FromSeconds(30),
             AutomaticDecompression = DecompressionMethods.All,
             // A redirect would re-send the URL query (which carries the source
             // text) to whichever host the 302 names. Not following redirects is

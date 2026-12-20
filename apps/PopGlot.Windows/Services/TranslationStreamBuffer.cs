@@ -61,8 +61,8 @@ public readonly record struct TranslationStreamDrainBatch(
 /// - Drain copies the pending text out (O(pending) allocation per drain); the
 ///   accumulated-text cache is rebuilt whenever pending is merged, so total
 ///   work over a stream is quadratic in the number of merge points, not O(1).
-///   Callers should drain on a cadence (the coordinator's 40 ms pump) instead
-///   of per-delta.
+///   Callers drain when <see cref="WaitForDataOrEndAsync"/> wakes them and
+///   coalesce bursts on a frame cadence instead of draining per-delta.
 /// - Lock hold times are bounded by one append or one copy — no long
 ///   critical sections — but this is a lock-based structure, not lock-free.
 /// - Never drops characters silently; hard character/byte limits with abort
@@ -92,6 +92,73 @@ public sealed class TranslationStreamBuffer : IDisposable
     private long _flushCount;
     private long _drainedCharCount;
     private long _firstDeltaTimestampTicks;
+
+    // ---- Event-driven wake-up (Wave 1B) -----------------------------------
+    // The coordinator used to poll this buffer every 40 ms; a delta landing
+    // 1 ms after a tick waited 39 ms to be shown. Waiters now register one
+    // coalesced TaskCompletionSource; every state change (append, terminal)
+    // completes it under the same lock, so the pump wakes immediately.
+    // RunContinuationsAsynchronously keeps the woken pump off the appending
+    // (native callback) thread. Drain does NOT signal: it never makes new
+    // text visible. Reset does signal, because it invalidates what a parked
+    // waiter was waiting for (the waiter re-evaluates and parks again).
+    private TaskCompletionSource<bool>? _dataSignal;
+
+    /// <summary>
+    /// Completes when the buffer has pending text or has left the Active
+    /// state (Completed / Aborted / Reset / Disposed), or when
+    /// <paramref name="cancellationToken"/> fires. Returns true when the
+    /// wake-up came from the buffer, false on cancellation. Never throws for
+    /// a terminal-state buffer: a waiter on a finished buffer returns at once
+    /// so the caller can fall through to its completion await.
+    /// </summary>
+    /// <remarks>
+    /// Callers must still drain and re-check state after the await: this is a
+    /// signal, not a delivery guarantee. Multiple waiters all observe the same
+    /// completion (coalesced); a waiter that arrives after the change returns
+    /// synchronously-completed.
+    /// </remarks>
+    public Task<bool> WaitForDataOrEndAsync(CancellationToken cancellationToken)
+    {
+        Task<bool> waitTask;
+        lock (_lock)
+        {
+            if (_state != TranslationStreamState.Active || _pendingBuilder.Length > 0)
+            {
+                return Task.FromResult(true);
+            }
+            _dataSignal ??= new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            waitTask = _dataSignal.Task;
+        }
+        if (!cancellationToken.CanBeCanceled)
+        {
+            return waitTask;
+        }
+        return WaitWithCancellationAsync(waitTask, cancellationToken);
+    }
+
+    private static async Task<bool> WaitWithCancellationAsync(Task<bool> waitTask, CancellationToken cancellationToken)
+    {
+        var cancelled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using (cancellationToken.Register(static state => ((TaskCompletionSource<bool>)state!).TrySetResult(true), cancelled))
+        {
+            // Observe a faulted buffer signal so it can never surface as an
+            // UnobservedTaskException; the boolean tells the two apart.
+            var completed = await Task.WhenAny(waitTask, cancelled.Task).ConfigureAwait(false);
+            return completed == waitTask && waitTask.Status == TaskStatus.RanToCompletion;
+        }
+    }
+
+    /// <summary>Completes the pending signal (if any) and clears it. Caller holds <see cref="_lock"/>.</summary>
+    private void SignalDataOrEndUnlocked()
+    {
+        var signal = _dataSignal;
+        if (signal is not null)
+        {
+            _dataSignal = null;
+            signal.TrySetResult(true);
+        }
+    }
 
     public string SessionId { get; }
     public string RequestId { get; }
@@ -299,6 +366,7 @@ public sealed class TranslationStreamBuffer : IDisposable
             {
                 _state = TranslationStreamState.Aborted;
                 _abortReason = $"Hard limit exceeded (maxChars={MaxChars}, maxBytes={MaxBytes})";
+                SignalDataOrEndUnlocked();
                 return false;
             }
 
@@ -314,6 +382,7 @@ public sealed class TranslationStreamBuffer : IDisposable
             _deltaCount++;
             _charCount += chars.Length;
             _byteCount += byteCount;
+            SignalDataOrEndUnlocked();
             return true;
         }
     }
@@ -470,6 +539,7 @@ public sealed class TranslationStreamBuffer : IDisposable
             if (_state == TranslationStreamState.Active)
             {
                 _state = TranslationStreamState.Completed;
+                SignalDataOrEndUnlocked();
                 return true;
             }
 
@@ -489,6 +559,7 @@ public sealed class TranslationStreamBuffer : IDisposable
             {
                 _state = TranslationStreamState.Aborted;
                 _abortReason = reason ?? "Stream aborted";
+                SignalDataOrEndUnlocked();
                 return true;
             }
 
@@ -509,6 +580,10 @@ public sealed class TranslationStreamBuffer : IDisposable
                 return;
             }
 
+            // A waiter parked on the previous session must wake: its text is
+            // gone and it needs to re-evaluate. (It will find nothing pending
+            // and the state Active again, and simply park on a fresh signal.)
+            SignalDataOrEndUnlocked();
             _state = TranslationStreamState.Active;
             _abortReason = null;
             _pendingBuilder.Clear();
@@ -536,6 +611,7 @@ public sealed class TranslationStreamBuffer : IDisposable
             }
 
             _state = TranslationStreamState.Disposed;
+            SignalDataOrEndUnlocked();
             _pendingBuilder.Clear();
             _accumulatedBuilder.Clear();
             _accumulatedCache = null;

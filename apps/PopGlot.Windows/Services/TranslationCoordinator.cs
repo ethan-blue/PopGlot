@@ -2249,11 +2249,36 @@ internal sealed partial class TranslationCoordinator
 
         var prefixLen = textPrefix.Length;
 
+        // Wave 1B: event-driven pump. The buffer wakes us the moment a delta
+        // lands (WaitForDataOrEndAsync) instead of a fixed 40 ms poll, so the
+        // first visible delta is reported with ZERO artificial delay. After
+        // an emission, later chunks are held for one 60 Hz frame so a burst
+        // of tiny deltas renders as one update instead of ten.
+        var coalesceFrame = TimeSpan.FromMilliseconds(16);
+        long lastEmitTimestamp = 0;
+
         try
         {
             while (!completion.IsCompleted)
             {
                 if (cancellationToken.IsCancellationRequested) break;
+
+                // Coalescing gate: never emit twice within one frame. The first
+                // emission (lastEmitTimestamp == 0) passes straight through.
+                if (lastEmitTimestamp != 0)
+                {
+                    var sinceLastEmit = Stopwatch.GetElapsedTime(lastEmitTimestamp, Stopwatch.GetTimestamp());
+                    if (sinceLastEmit < coalesceFrame)
+                    {
+                        var frameWait = Task.Delay(coalesceFrame - sinceLastEmit, cancellationToken);
+                        if (await Task.WhenAny(completion, frameWait) == completion)
+                        {
+                            break;
+                        }
+                        if (cancellationToken.IsCancellationRequested) break;
+                    }
+                }
+
                 if (buffer.TryDrainIncremental(out var delta, out var startOffset, out var totalChars) && !string.IsNullOrEmpty(delta))
                 {
                     if (session.Stage != TranslationSessionStage.Streaming)
@@ -2283,12 +2308,29 @@ internal sealed partial class TranslationCoordinator
                         snapshotFactory: () => textPrefix + buffer.GetAccumulatedPrefix(totalChars),
                         ttft: buffer.GetTtft(startTimestampTicks),
                         isPartial: true));
+                    lastEmitTimestamp = Stopwatch.GetTimestamp();
+                    continue;
                 }
 
-                var delayTask = Task.Delay(40, cancellationToken);
-                var finished = await Task.WhenAny(completion, delayTask);
-                if (finished == completion)
+                // Nothing pending: park until the buffer signals (data arrived or
+                // it left Active), the executor publishes the final response, or
+                // the caller cancels. No polling, no lost wake-ups: a delta that
+                // lands between the drain above and this call is seen by the
+                // buffer's pending-check and returns synchronously.
+                if (buffer.IsActive)
                 {
+                    var dataOrEnd = buffer.WaitForDataOrEndAsync(cancellationToken);
+                    if (await Task.WhenAny(completion, dataOrEnd) == completion)
+                    {
+                        break;
+                    }
+                }
+                else
+                {
+                    // Buffer ended (abort / hard limit) before the executor
+                    // published its response: nothing left to drain, so wait
+                    // for it (or cancellation) rather than spin.
+                    await Task.WhenAny(completion, Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken));
                     break;
                 }
                 if (cancellationToken.IsCancellationRequested) break;
