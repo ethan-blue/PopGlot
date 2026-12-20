@@ -12,18 +12,18 @@ Select text, double-press `Ctrl+C` (`Ctrl+C+C`), and the translation appears nex
 
 两个包都自带 .NET 10 运行时，Windows 10 / 11 x64 可直接运行。
 
-[![下载安装包](docs/badges/download-setup.svg)](https://github.com/ethan-blue/PopGlot/releases/download/v0.2.3/PopGlot-v0.2.3-win-x64-setup.exe)
-[![下载便携包](docs/badges/download-portable.svg)](https://github.com/ethan-blue/PopGlot/releases/download/v0.2.3/PopGlot-v0.2.3-win-x64.zip)
+[![下载安装包](docs/badges/download-setup.svg)](https://github.com/ethan-blue/PopGlot/releases/download/v0.2.4/PopGlot-v0.2.4-win-x64-setup.exe)
+[![下载便携包](docs/badges/download-portable.svg)](https://github.com/ethan-blue/PopGlot/releases/download/v0.2.4/PopGlot-v0.2.4-win-x64.zip)
 
 | 形态 | 文件 | 说明 |
 | --- | --- | --- |
-| 安装包 | `PopGlot-v0.2.3-win-x64-setup.exe` | 安装向导、开始菜单和卸载入口。升级时直接运行新安装包，会原地覆盖旧版本。 |
-| 便携 zip | `PopGlot-v0.2.3-win-x64.zip` | 解压后运行 `PopGlot.exe`，不写注册表。 |
+| 安装包 | `PopGlot-v0.2.4-win-x64-setup.exe` | 安装向导、开始菜单和卸载入口。升级时直接运行新安装包，会原地覆盖旧版本。 |
+| 便携 zip | `PopGlot-v0.2.4-win-x64.zip` | 解压后运行 `PopGlot.exe`，不写注册表。 |
 
 安装包没有数字签名，首次运行会出现 SmartScreen 提示，点「更多信息」→「仍要运行」。文件大小和 SHA256 以发布页为准，可以用下面的命令核对：
 
 ```powershell
-(Get-FileHash .\PopGlot-v0.2.3-win-x64-setup.exe -Algorithm SHA256).Hash.ToLower()
+(Get-FileHash .\PopGlot-v0.2.4-win-x64-setup.exe -Algorithm SHA256).Hash.ToLower()
 ```
 
 结果和发布页同名的 `.sha256` 文件比对。历史版本见 [Releases](https://github.com/ethan-blue/PopGlot/releases)。
@@ -33,7 +33,7 @@ Select text, double-press `Ctrl+C` (`Ctrl+C+C`), and the translation appears nex
 | | |
 | --- | --- |
 | 划词翻译 | 任意程序里选中文字后双击 `Ctrl+C`（`Ctrl+C+C`，默认开启；备用快捷键 `Ctrl+Alt+Shift+D`）。 |
-| 截图翻译 | `Ctrl+Alt+Shift+S` 框选屏幕。默认用 Windows 自带 OCR 在本机识别，图片不出本机。 |
+| 截图翻译 | `Ctrl+Alt+Shift+S` 框选屏幕。默认用内置 PP-OCRv6 中英双语引擎在本机直接识别，免装语言包，图片不出本机。 |
 | 固定区域截图 | `Ctrl+Alt+Shift+F` 直接截取之前框好的固定区域（最多 8 个预设），适合字幕、固定提示框。 |
 | 工作台 | `Ctrl+Alt+Shift+O`。上方输入原文，下方看译文，可以同时对照最多 6 个引擎。 |
 | 极速查词 | `Ctrl+Alt+Shift+Q`。边输边译，紧凑小窗和完整窗口之间切换。 |
@@ -49,11 +49,11 @@ Select text, double-press `Ctrl+C` (`Ctrl+C+C`), and the translation appears nex
 
 ## 截图识别
 
-本机 OCR 用的是 Windows 自带引擎，效果取决于系统装了哪些语言包：
+本机默认使用内置的纯 .NET SIMD 离线中英双语 OCR（PP-OCRv6），无需安装任何 Windows OCR 语言包：
 
-- 中文版 Windows 默认只有中文包，英文小字号识别会差一些。从 0.1.36 起，小字号截图会先放大再识别，空结果会自动重试一次。
-- 识别不好时，到「Windows 设置 → 时间和语言 → 语言和区域」，给目标语言加装「光学字符识别」可选功能。
-- 想要更好的效果，配置一个视觉模型，并在「设置 → 隐私与数据」里允许上传截图（默认关闭）。
+- 开箱同时支持简体中文、繁体中文、英文、日文、拉丁字母、数字标点及中英混排，选区位图直接在内存中识别，不落盘、不经二次 PNG 编解码。
+- 首次截图时懒加载模型，平时不占额外启动时间；显式指定韩/俄/阿等语种时自动优先调用已装的 Windows OCR 语言包。
+- 想要更好的复杂排版/公式效果，可配置视觉模型，并在「设置 → 隐私与数据」里允许上传截图（默认关闭）。
 
 ## 数据与隐私
 
@@ -96,11 +96,11 @@ Select text, double-press `Ctrl+C` (`Ctrl+C+C`), and the translation appears nex
 4. 想要更好的质量：到「引擎 → + 添加」选服务商预设，填地址和 Key，测试通过后保存。
 5. 想彻底断网：打开「安全离线模式」，本机的 Ollama / LM Studio 照常可用。
 
-## 0.2.3 的变化
+## 0.2.4 的变化
 
-- **内置离线中英双语 OCR（免装语言包）**：内嵌纯 .NET 10 SIMD PP-OCRv6 轻量模型，默认开箱同时支持中文、英文、日文、数字与中英混排以及暗色/小字号截图，热识别约 12–36 ms，不再受 Windows OCR 语言包限制，且仅在首次截图时懒加载不影响启动速度。
-- **根治 AI 翻译频繁截断**：自适应输出上限下限提升至 4,096 tokens，并为各类思考/混合思考模型（Gemini 2.5/3、GPT-5、o1/o3、Claude、Qwen3、豆包 Seed、Kimi K2.5、DeepSeek-R1 及中转别名）补足思考预算；空正文截断自动扩容重试一次。
-- **更干净可靠的译文呈现**：正文已完整但仅尾部元数据截断时不再误判「译文未完整」；全面过滤「未返回补充说明，译文已保留。」等内部协议噪音，译文是什么就干净显示什么。
+- **快捷键呼出零闪烁与热路径提速**：划词浮窗与极速查词启用 DWM Cloak 隐身渲染、后台错峰预热与静态外壳缓存，消除呼出闪白与尺寸跳变；引入 UIA 优先划词取字、单线程常驻剪贴板工作器、独立低级钩子线程、`ShellSettings`/`Credential`/`Glossary` 零磁盘 I/O 缓存、直接内存位图 OCR 以及事件驱动 0 ms 首字流式输出。
+- **AI 传输层稳定性升级与原生协议栈瘦身**：移除 `vendor/genai` 源码快照并改为原生四协议 JSON 构建（净删减 33,000+ 行代码）；启用 HTTP/2 多路复用与保活、修复僵尸连接 `is_request()` 及空流早断/Cloudflare `520–524` 重试、流式显式禁用代理压缩缓冲（`Accept-Encoding: identity`）、优化系统提示词前缀缓存命中率，并在耗时悬浮提示中拆解响应头与首字耗时。
+- **隐私与可靠性加固**：修复位图 OCR 切语种时的隐私策略判断与句柄释放，为历史与生词损坏隔离增加 SHA-256 去重并兼容 UTF-16 BOM。
 
 详细条目见 [CHANGELOG.md](CHANGELOG.md)。
 

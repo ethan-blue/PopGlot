@@ -1,7 +1,7 @@
 #Requires -Version 7.0
 # Run with PowerShell 7: pwsh -File scripts/verify-release-candidate.ps1 -Version <x.y.z>
 [CmdletBinding()]
-param([string]$Version = '0.2.3')
+param([string]$Version = '0.2.4')
 $ErrorActionPreference = 'Stop'
 if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw 'Expected a numeric release version.' }
 $root = Split-Path -Parent $PSScriptRoot
@@ -43,7 +43,7 @@ $manifestPath = Join-Path $publish 'candidate-manifest.json'
 $files = @(Get-ChildItem $publish -Recurse -File | Where-Object { $_.FullName -ne $manifestPath } | ForEach-Object {
     @{ path = [IO.Path]::GetRelativePath($publish, $_.FullName); sha256 = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
 })
-$sourceInputs = @(git ls-files --cached --others --exclude-standard apps crates vendor tests scripts docs/help Cargo.toml Cargo.lock Directory.Build.props global.json rust-toolchain.toml | Sort-Object -Unique | ForEach-Object {
+$sourceInputs = @(git ls-files --cached --others --exclude-standard apps crates tests scripts docs/help Cargo.toml Cargo.lock Directory.Build.props global.json rust-toolchain.toml | Sort-Object -Unique | ForEach-Object {
     if (Test-Path -LiteralPath $_ -PathType Leaf) { @{ path = $_; sha256 = (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash.ToLowerInvariant() } }
 })
 $manifest = @{ version = $Version; sourceHead = (git rev-parse HEAD); sourceInputs = $sourceInputs; status = 'candidate-not-publicly-released'; files = $files }

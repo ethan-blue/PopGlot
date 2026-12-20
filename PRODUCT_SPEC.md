@@ -150,7 +150,7 @@ Vision Direct 提示词要求先准确转录，并禁止翻译或改写代码元
 - Gemini GenerateContent：`x-goog-api-key`、`alt=sse` 流式事件与 `inline_data`
 
 配置包含类型、Base URL、文本/视觉 Endpoint、模型、非敏感附加请求头与显式能力。Transport 支持取消、总超时、流式事件 256 KiB 限制与 4 MiB 响应上限。采用 **Text-first + 随机 Trailer 分隔符** 协议实现首 Token 极速直出与流尾结构化解析。
-请求体构造固定使用 genai 0.7.1 的最小 vendor 快照；仅开放同步 payload 构造入口，不接管认证、网络或响应解析。未配置的 cache/reasoning 字段不得由 SDK 根据模型名擅自注入。
+请求体构造由 `provider_sdk.rs` 原生生成（覆盖 OpenAI Chat、OpenAI Responses、Anthropic Messages 与 Gemini GenerateContent 四协议），零外部 SDK 依赖，不接管认证、网络或响应解析；未配置的 cache/reasoning 字段不得按模型名擅自注入。
 
 ## 隐私与回退
 
