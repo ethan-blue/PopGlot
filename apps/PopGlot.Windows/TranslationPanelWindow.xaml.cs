@@ -620,6 +620,32 @@ public partial class TranslationPanelWindow : Window
         UpdateReadingBudget();
     }
 
+    private bool HasScreenshotSource => (_screenshot is { Length: > 0 }) || _screenshotBitmap is not null;
+
+    private void ClearScreenshotSources()
+    {
+        _screenshot = null;
+        _screenshotBitmap?.Dispose();
+        _screenshotBitmap = null;
+    }
+
+    private void SetScreenshotBytes(byte[]? image)
+    {
+        _screenshotBitmap?.Dispose();
+        _screenshotBitmap = null;
+        _screenshot = image;
+    }
+
+    private void SetScreenshotBitmap(Drawing.Bitmap bitmap)
+    {
+        _screenshot = null;
+        if (!ReferenceEquals(_screenshotBitmap, bitmap))
+        {
+            _screenshotBitmap?.Dispose();
+            _screenshotBitmap = bitmap;
+        }
+    }
+
     internal async Task StartSelectionAsync(
         ClipboardSelectionService selectionService,
         nint targetWindow = 0,
@@ -629,7 +655,7 @@ public partial class TranslationPanelWindow : Window
         _sourceKind = "划词";
         SetSourceKindLabel("· 划词");
         SetFixedRegionBanner(null);
-        _screenshot = null;
+        ClearScreenshotSources();
         _userEditedRecognizedSource = false;
         _adHocComparisonSettings = null;
         DeactivateLocalOcrSourceUi();
@@ -669,7 +695,7 @@ public partial class TranslationPanelWindow : Window
         _sourceKind = "截图";
         SetSourceKindLabel("· 截图");
         SetFixedRegionBanner(null);
-        _screenshot = image;
+        SetScreenshotBytes(image);
         _userEditedRecognizedSource = false;
         _adHocComparisonSettings = null;
         DeactivateLocalOcrSourceUi();
@@ -692,7 +718,7 @@ public partial class TranslationPanelWindow : Window
         _sourceKind = "固定区域";
         SetSourceKindLabel("· 固定区域");
         SetFixedRegionBanner(region, wasClamped);
-        _screenshot = image;
+        SetScreenshotBytes(image);
         _userEditedRecognizedSource = false;
         _adHocComparisonSettings = null;
         DeactivateLocalOcrSourceUi();
@@ -712,26 +738,37 @@ public partial class TranslationPanelWindow : Window
         _sourceKind = "取字";
         SetSourceKindLabel("· 本机 OCR 取字");
         SetFixedRegionBanner(null);
-        _screenshot = null;
-        _screenshotBitmap?.Dispose();
-        _screenshotBitmap = bitmap;
+        SetScreenshotBitmap(bitmap);
         _userEditedRecognizedSource = false;
         _adHocComparisonSettings = null;
         ActivateLocalOcrSourceUi(null);
         SourceLabel.Text = "画面提取文字";
         AllowKeyboardInteraction();
-        _retry = (token, ep) => RecognizeOcrCoreAsync(
-            () => WindowsOcrService.RecognizeBitmapAsync(bitmap, SourceLanguage, token),
-            ep);
-        await RunOperationAsync((cancellation, epoch) => RecognizeOcrCoreAsync(
-            () => WindowsOcrService.RecognizeBitmapAsync(bitmap, SourceLanguage, cancellation),
-            epoch,
-            trace));
+        _retry = (token, ep) => RecognizeOcrBitmapAsync(bitmap, token, ep);
+        await RunOperationAsync((cancellation, epoch) => RecognizeOcrBitmapAsync(bitmap, cancellation, epoch, trace));
         if (trace is not null)
         {
             trace.SetOutcome("ocr-only");
             Services.InteractionTraceCollector.Publish(trace);
         }
+    }
+
+    private Task RecognizeOcrBitmapAsync(Drawing.Bitmap bitmap, CancellationToken cancellationToken, long epoch, Services.InteractionTrace? trace = null)
+    {
+        // Clone synchronously on the UI thread while _screenshotBitmap is guaranteed
+        // alive so a subsequent PrepareForReuse/OnClosed Dispose() can never cause
+        // a GDI+ use-after-free while the background OCR Task.Run is still reading.
+        var workingCopy = (Drawing.Bitmap)bitmap.Clone();
+        return RecognizeOcrCoreAsync(
+            async () =>
+            {
+                using (workingCopy)
+                {
+                    return await WindowsOcrService.RecognizeBitmapAsync(workingCopy, SourceLanguage, cancellationToken);
+                }
+            },
+            epoch,
+            trace);
     }
 
     internal async Task StartScreenshotOcrAsync(byte[] image, Services.InteractionTrace? trace = null)
@@ -740,9 +777,7 @@ public partial class TranslationPanelWindow : Window
         _sourceKind = "取字";
         SetSourceKindLabel("· 本机 OCR 取字");
         SetFixedRegionBanner(null);
-        _screenshot = image;
-        _screenshotBitmap?.Dispose();
-        _screenshotBitmap = null;
+        SetScreenshotBytes(image);
         _userEditedRecognizedSource = false;
         _adHocComparisonSettings = null;
         ActivateLocalOcrSourceUi(null);
@@ -815,7 +850,7 @@ public partial class TranslationPanelWindow : Window
         DeactivateLocalOcrSourceUi();
         WriteSourceText(text ?? string.Empty);
         FitInitialHeightToSource(text);
-        _screenshot = null;
+        ClearScreenshotSources();
         AllowKeyboardInteraction();
 
         if (string.IsNullOrWhiteSpace(text))
@@ -2536,7 +2571,7 @@ public partial class TranslationPanelWindow : Window
         SourceInputBox.Clear();
         SetTranslationContent(string.Empty);
         _retry = null;
-        _screenshot = null;
+        ClearScreenshotSources();
         _userEditedRecognizedSource = false;
         DeactivateLocalOcrSourceUi();
         SourceLabel.Text = "原文";
@@ -2870,7 +2905,12 @@ public partial class TranslationPanelWindow : Window
                 CancelComparisonWork(collapseTabs: true);
                 StatusText.Text = "已切换模型";
                 PostWebUiToast("已切换模型");
-                if (_screenshot is { Length: > 0 } screenshot && !_userEditedRecognizedSource)
+                if (_screenshotBitmap is { } bitmap && _sourceKind == "取字" && !_userEditedRecognizedSource)
+                {
+                    _retry = (token, ep) => RecognizeOcrBitmapAsync(bitmap, token, ep);
+                    _ = RunOperationAsync((cancellation, ep) => RecognizeOcrBitmapAsync(bitmap, cancellation, ep));
+                }
+                else if (_screenshot is { Length: > 0 } screenshot && !_userEditedRecognizedSource)
                 {
                     if (_sourceKind == "取字")
                     {
@@ -2987,6 +3027,12 @@ public partial class TranslationPanelWindow : Window
 
     private async Task RetranslateCurrentTextAsync(bool forceRefresh)
     {
+        if (_screenshotBitmap is { } bitmap && _sourceKind == "取字" && !_userEditedRecognizedSource)
+        {
+            _retry = (token, ep) => RecognizeOcrBitmapAsync(bitmap, token, ep);
+            await RunOperationAsync((cancellation, ep) => RecognizeOcrBitmapAsync(bitmap, cancellation, ep));
+            return;
+        }
         if (_screenshot is { Length: > 0 } screenshot && !_userEditedRecognizedSource)
         {
             if (_sourceKind == "取字")
@@ -3003,7 +3049,7 @@ public partial class TranslationPanelWindow : Window
         }
         var text = SourceInputBox.Text?.Trim();
         if (string.IsNullOrWhiteSpace(text) || text == "（模型未回传识别文本）") return;
-        _screenshot = null;
+        ClearScreenshotSources();
         _retry = (token, ep) => TranslateTextAsync(text, token, ep, forceRefresh: true);
         var styleNotice = NotifyStyleBeforeTranslate();
         await RunOperationAsync((cancellation, ep) => TranslateTextAsync(text, cancellation, ep, forceRefresh: forceRefresh), styleNotice);
@@ -3057,7 +3103,7 @@ public partial class TranslationPanelWindow : Window
         }
         ClearResultForLanguageChange(preserveScreenshot: false);
         _gate.ResetToIdle();
-        _screenshot = null;
+        ClearScreenshotSources();
         if (!_isLocalOcrSession)
         {
             _sourceKind = "输入";
@@ -3102,7 +3148,7 @@ public partial class TranslationPanelWindow : Window
             return;
         }
         _sourceKind = _sourceKind is "截图" or "固定区域" ? _sourceKind : "输入";
-        _screenshot = null;
+        ClearScreenshotSources();
         _userEditedRecognizedSource = true;
         _retry = (token, ep) => TranslateTextAsync(text, token, ep, forceRefresh: true);
         var styleNotice = NotifyStyleBeforeTranslate();
@@ -3116,7 +3162,7 @@ public partial class TranslationPanelWindow : Window
             return;
         }
         PersistLanguagePair();
-        var keepScreenshot = _screenshot is { Length: > 0 } && !_userEditedRecognizedSource;
+        var keepScreenshot = HasScreenshotSource && !_userEditedRecognizedSource;
         if (_operation is not null)
         {
             CancelOperation();
@@ -3151,7 +3197,7 @@ public partial class TranslationPanelWindow : Window
         {
             WriteSourceText(swapped);
             SetTranslationContent(string.Empty);
-            _screenshot = null;
+            ClearScreenshotSources();
             _userEditedRecognizedSource = true;
             DeactivateLocalOcrSourceUi();
             _sourceKind = "输入";
@@ -3169,7 +3215,7 @@ public partial class TranslationPanelWindow : Window
         }
         PersistLanguagePair();
 
-        var keepScreenshot = _screenshot is { Length: > 0 } && !_userEditedRecognizedSource;
+        var keepScreenshot = HasScreenshotSource && !_userEditedRecognizedSource;
         if (_operation is not null)
         {
             CancelOperation();
@@ -3230,7 +3276,7 @@ public partial class TranslationPanelWindow : Window
         PhoneticText.Visibility = Visibility.Collapsed;
         if (!preserveScreenshot)
         {
-            _screenshot = null;
+            ClearScreenshotSources();
         }
         _retry = null;
         UpdateReadingBudget();

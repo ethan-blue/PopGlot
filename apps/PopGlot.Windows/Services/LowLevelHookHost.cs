@@ -43,6 +43,7 @@ internal sealed partial class LowLevelHookHost : IDisposable
 
     private const uint WmQuit = 0x0012;
     private const uint WmAppApplyState = 0x8000 + 0x4C; // WM_APP + 'L'
+    private const uint PmNoRemove = 0x0000;
 
     private const int WmKeyDown = 0x0100;
     private const int WmKeyUp = 0x0101;
@@ -194,6 +195,11 @@ internal sealed partial class LowLevelHookHost : IDisposable
             // Low-level hook callbacks are time-critical system-wide: keep the
             // pumping thread ahead of normal-priority UI and worker threads.
             Thread.CurrentThread.Priority = System.Threading.ThreadPriority.AboveNormal;
+            // Force Win32 to materialize this thread's message queue BEFORE
+            // signalling _threadReady; otherwise an immediate PostThreadMessageW
+            // from the caller can race ahead of GetMessageW and fail with
+            // ERROR_INVALID_THREAD_ID.
+            _ = NativeMethods.PeekMessageW(out _, 0, 0, 0, PmNoRemove);
             Volatile.Write(ref _threadId, NativeMethods.GetCurrentThreadId());
             _mouseProc = LowLevelMouseCallback;
             _keyboardProc = LowLevelKeyboardCallback;
@@ -446,6 +452,10 @@ internal sealed partial class LowLevelHookHost : IDisposable
 
         [DllImport("user32.dll", EntryPoint = "GetMessageW", CharSet = CharSet.Unicode, SetLastError = true)]
         internal static extern int GetMessageW(out NativeMessage lpMsg, nint hWnd, uint wMsgFilterMin, uint wMsgFilterMax);
+
+        [DllImport("user32.dll", EntryPoint = "PeekMessageW", CharSet = CharSet.Unicode)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static extern bool PeekMessageW(out NativeMessage lpMsg, nint hWnd, uint wMsgFilterMin, uint wMsgFilterMax, uint wRemoveMsg);
 
         [DllImport("user32.dll", EntryPoint = "DispatchMessageW", CharSet = CharSet.Unicode)]
         internal static extern nint DispatchMessageW(in NativeMessage lpMsg);

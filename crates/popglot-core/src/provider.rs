@@ -1363,6 +1363,9 @@ impl ProviderClient {
             .post(url)
             .headers(headers)
             .header(reqwest::header::CONTENT_TYPE, "application/json")
+            // Prevent reverse proxies / CDNs from gzip/brotli-compressing SSE
+            // streams and buffering 4-8 KiB before flushing tokens.
+            .header(reqwest::header::ACCEPT_ENCODING, "identity")
             .body(body);
         let builder = apply_auth_header(builder, prepared.provider_type, api_key);
         // Bound the HTTP response-headers wait so a stale socket or stalled proxy

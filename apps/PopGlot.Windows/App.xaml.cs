@@ -2371,32 +2371,44 @@ public partial class App : Application
                     }
                 }
 
-                var panel = CreatePanel(capture.PixelBounds, trace);
-                panel.Show();
-                trace?.Mark(TracePoint.ShowRequested);
-                if (capture.IsOcrOnly)
+                var bitmapTransferred = false;
+                try
                 {
-                    if (capture.Bitmap is { } directBitmap)
+                    var panel = CreatePanel(capture.PixelBounds, trace);
+                    panel.Show();
+                    trace?.Mark(TracePoint.ShowRequested);
+                    if (capture.IsOcrOnly)
                     {
-                        await panel.StartScreenshotOcrBitmapAsync(directBitmap, trace);
+                        if (capture.Bitmap is { } directBitmap)
+                        {
+                            bitmapTransferred = true;
+                            await panel.StartScreenshotOcrBitmapAsync(directBitmap, trace);
+                        }
+                        else
+                        {
+                            await panel.StartScreenshotOcrAsync(capture.Png, trace);
+                        }
+                    }
+                    else if (savedFixedRegion is not null)
+                    {
+                        await panel.StartFixedRegionScreenshotAsync(
+                            capture.Png,
+                            savedFixedRegion,
+                            wasClamped: false,
+                            stealFocus: true,
+                            trace: trace);
                     }
                     else
                     {
-                        await panel.StartScreenshotOcrAsync(capture.Png, trace);
+                        await panel.StartScreenshotAsync(capture.Png, trace);
                     }
                 }
-                else if (savedFixedRegion is not null)
+                finally
                 {
-                    await panel.StartFixedRegionScreenshotAsync(
-                        capture.Png,
-                        savedFixedRegion,
-                        wasClamped: false,
-                        stealFocus: true,
-                        trace: trace);
-                }
-                else
-                {
-                    await panel.StartScreenshotAsync(capture.Png, trace);
+                    if (!bitmapTransferred)
+                    {
+                        capture.Bitmap?.Dispose();
+                    }
                 }
             };
             overlay.Failed += (_, message) =>

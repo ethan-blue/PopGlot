@@ -54,7 +54,9 @@ internal sealed partial class CredentialStore : ICredentialVault
     // directly always see the vault's truth.
     private readonly record struct CachedCredential(bool Present, string? Value);
 
+    private static readonly Lock CacheMutationGate = new();
     private static readonly ConcurrentDictionary<string, CachedCredential> ReadCache = new(StringComparer.Ordinal);
+    private static long _mutationVersion;
 
     private static readonly CachedCredential Absent = new(Present: false, Value: null);
     private static readonly CachedCredential PresentUnloaded = new(Present: true, Value: null);
@@ -64,7 +66,42 @@ internal sealed partial class CredentialStore : ICredentialVault
 
     private static long _cacheHitCount;
 
-    internal static void ClearCacheForTests() => ReadCache.Clear();
+    internal static void ClearCacheForTests()
+    {
+        lock (CacheMutationGate)
+        {
+            Interlocked.Increment(ref _mutationVersion);
+            ReadCache.Clear();
+        }
+    }
+
+    private static void PublishMutation(string targetName, CachedCredential entry)
+    {
+        lock (CacheMutationGate)
+        {
+            Interlocked.Increment(ref _mutationVersion);
+            ReadCache[targetName] = entry;
+        }
+    }
+
+    private static void TryPublishReadThrough(string targetName, CachedCredential entry, long versionBeforeRead, bool upgradePresentUnloaded = false)
+    {
+        lock (CacheMutationGate)
+        {
+            if (Volatile.Read(ref _mutationVersion) != versionBeforeRead)
+            {
+                return;
+            }
+            if (upgradePresentUnloaded)
+            {
+                ReadCache[targetName] = entry;
+            }
+            else
+            {
+                ReadCache.TryAdd(targetName, entry);
+            }
+        }
+    }
 
     public static void SaveApiKey(string apiKey, string targetName = DefaultTargetName)
     {
@@ -118,7 +155,7 @@ internal sealed partial class CredentialStore : ICredentialVault
         // Only after CredWrite succeeded. The stored value is exactly the
         // string handed to us: LoadApiKey re-reads it as UTF-16 and trims
         // trailing NULs, which Encoding.Unicode.GetBytes never emits.
-        ReadCache[targetName] = new CachedCredential(Present: true, Value: apiKey);
+        PublishMutation(targetName, new CachedCredential(Present: true, Value: apiKey));
     }
 
     public static bool HasApiKey(string targetName = DefaultTargetName)
@@ -136,10 +173,11 @@ internal sealed partial class CredentialStore : ICredentialVault
             Interlocked.Increment(ref _cacheHitCount);
             return cached.Present;
         }
+        var versionBeforeRead = Volatile.Read(ref _mutationVersion);
         if (ReadThroughOverrideForTest is { } readOverride)
         {
             var found = readOverride(targetName) is not null;
-            ReadCache.TryAdd(targetName, found ? PresentUnloaded : Absent);
+            TryPublishReadThrough(targetName, found ? PresentUnloaded : Absent, versionBeforeRead);
             return found;
         }
         if (!CredRead(targetName, CredTypeGeneric, 0, out var credentialPointer))
@@ -147,7 +185,7 @@ internal sealed partial class CredentialStore : ICredentialVault
             var error = Marshal.GetLastWin32Error();
             if (error == ErrorNotFound)
             {
-                ReadCache.TryAdd(targetName, Absent);
+                TryPublishReadThrough(targetName, Absent, versionBeforeRead);
                 return false;
             }
             throw new Win32Exception(error, "无法读取 API Key 状态。");
@@ -155,7 +193,7 @@ internal sealed partial class CredentialStore : ICredentialVault
         CredFree(credentialPointer);
         // Present, blob not decoded: remember "present" so the next HasApiKey
         // is free; the first LoadApiKey fills in the value.
-        ReadCache.TryAdd(targetName, PresentUnloaded);
+        TryPublishReadThrough(targetName, PresentUnloaded, versionBeforeRead);
         return true;
     }
 
@@ -185,10 +223,15 @@ internal sealed partial class CredentialStore : ICredentialVault
             }
             // Present but never decoded: fall through to the store once.
         }
+        var versionBeforeRead = Volatile.Read(ref _mutationVersion);
         if (ReadThroughOverrideForTest is { } readOverride)
         {
             var overridden = readOverride(targetName);
-            ReadCache[targetName] = overridden is null ? Absent : new CachedCredential(Present: true, Value: overridden);
+            TryPublishReadThrough(
+                targetName,
+                overridden is null ? Absent : new CachedCredential(Present: true, Value: overridden),
+                versionBeforeRead,
+                upgradePresentUnloaded: true);
             return overridden;
         }
         if (!CredRead(targetName, CredTypeGeneric, 0, out var credentialPointer))
@@ -196,7 +239,7 @@ internal sealed partial class CredentialStore : ICredentialVault
             var error = Marshal.GetLastWin32Error();
             if (error == ErrorNotFound)
             {
-                ReadCache.TryAdd(targetName, Absent);
+                TryPublishReadThrough(targetName, Absent, versionBeforeRead);
                 return null;
             }
             throw new Win32Exception(error, "无法读取 API Key。");
@@ -207,7 +250,7 @@ internal sealed partial class CredentialStore : ICredentialVault
             var credential = Marshal.PtrToStructure<NativeCredential>(credentialPointer);
             if (credential.CredentialBlob == 0 || credential.CredentialBlobSize == 0)
             {
-                ReadCache.TryAdd(targetName, Absent);
+                TryPublishReadThrough(targetName, Absent, versionBeforeRead);
                 return null;
             }
             if (credential.CredentialBlobSize > MaxKeyCharacters * sizeof(char))
@@ -223,7 +266,11 @@ internal sealed partial class CredentialStore : ICredentialVault
                 // 读取路径同样登记：升级后第一次读到旧密钥，日志与导出也
                 // 必须知道要抹掉它。
                 SecretRedactor.Register(apiKey);
-                ReadCache[targetName] = new CachedCredential(Present: true, Value: apiKey);
+                TryPublishReadThrough(
+                    targetName,
+                    new CachedCredential(Present: true, Value: apiKey),
+                    versionBeforeRead,
+                    upgradePresentUnloaded: true);
                 return apiKey;
             }
             finally
@@ -258,7 +305,7 @@ internal sealed partial class CredentialStore : ICredentialVault
         }
         // Deleted (or already absent): the next read must answer "not found"
         // without a Win32 round trip, and must never resurrect the old value.
-        ReadCache[targetName] = Absent;
+        PublishMutation(targetName, Absent);
     }
 
     // ICredentialVault implementation
