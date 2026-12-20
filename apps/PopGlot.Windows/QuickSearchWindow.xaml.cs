@@ -175,30 +175,20 @@ public partial class QuickSearchWindow : Window
 
     public new void Show()
     {
+        if (_webUiEnabled && !App.SuppressStartupForTests)
+        {
+            _reveal.Begin(this, height =>
+            {
+                var target = height > 0 && _windowMode == QuickSearchWindowMode.Compact
+                    ? CompactLayoutHeight(height) : Height;
+                CenterOnCurrentMonitor(target);
+            }, OnWebUiFocusRequested);
+        }
         SyncWindowModeFromSettings();
-        // Position and flush state BEFORE showing so the window never flashes
-        // at a stale position/size and then visibly jumps to center.
         CenterOnCurrentMonitor();
-        if (_webUiSnapshotQueued)
-        {
-            FlushQueuedWebUiSnapshot();
-        }
-        var preLeft = Left;
-        var preTop = Top;
         base.Show();
-        if (!double.IsFinite(preLeft) || !double.IsFinite(preTop))
-        {
-            CenterOnCurrentMonitor();
-        }
-        FocusSearchBox();
-    }
-
-    public new bool Activate()
-    {
-        CenterOnCurrentMonitor();
-        var result = base.Activate();
-        FocusSearchBox();
-        return result;
+        PushWebUiSnapshot();
+        if (!_reveal.Pending) FocusSearchBox();
     }
 
     public new void Hide()
@@ -221,8 +211,11 @@ public partial class QuickSearchWindow : Window
     protected override void OnActivated(EventArgs e)
     {
         base.OnActivated(e);
-        FocusSearchBox();
-        RefreshRouteSelection();
+        if (!IsPrewarming && !_reveal.Pending)
+        {
+            FocusSearchBox();
+            RefreshRouteSelection();
+        }
     }
 
     protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
@@ -245,7 +238,7 @@ public partial class QuickSearchWindow : Window
             {
                 return; // a newer DPI change owns the reposition
             }
-            CenterOnCurrentMonitor();
+            if (!_reveal.Pending && !IsPrewarming && IsVisible) CenterOnCurrentMonitor();
             _settledDpiGeneration = _dpiGeneration;
         }));
     }
@@ -322,11 +315,13 @@ public partial class QuickSearchWindow : Window
 
         TtsService.SpeakingStateChanged += OnTtsSpeakingStateChanged;
 
-        SourceInitialized += (_, _) => CenterOnCurrentMonitor();
         Loaded += (_, _) =>
         {
-            CenterOnCurrentMonitor();
-            FocusSearchBox();
+            if (IsPrewarming)
+            {
+                OnWebUiLoaded();
+                return;
+            }
             SyncUiWithState();
             UpdateEmptyStateVisuals();
             UpdateStatusDot();
@@ -336,6 +331,7 @@ public partial class QuickSearchWindow : Window
         // (and therefore style support) may have changed.
         IsVisibleChanged += (_, _) =>
         {
+            if (IsPrewarming) return;
             OnWebUiVisibilityChanged(IsVisible);
             if (IsVisible)
             {
@@ -343,9 +339,6 @@ public partial class QuickSearchWindow : Window
                 ShellSettingsStore.Changed -= OnShellSettingsChanged;
                 ShellSettingsStore.Changed += OnShellSettingsChanged;
                 if (_shellSettingsLoader is not null) _liveSettingsTimer.Start();
-                SyncWindowModeFromSettings();
-                CenterOnCurrentMonitor();
-                FocusSearchBox();
                 // The persisted language pair may have changed on another
                 // surface while this window was hidden — the badge must not
                 // go stale on a re-show.
@@ -368,7 +361,7 @@ public partial class QuickSearchWindow : Window
         // transition-driven resizes must not re-clamp with the stale scale.
         SizeChanged += (_, _) =>
         {
-            if (IsInDpiTransition) return;
+            if (IsInDpiTransition || IsPrewarming || _reveal.Pending || !IsVisible) return;
             if (_windowMode == QuickSearchWindowMode.Expanded && IsLoaded && !_applyingWindowMode)
             {
                 ScheduleExpandedSizeSave();
@@ -387,7 +380,7 @@ public partial class QuickSearchWindow : Window
 
     internal void FocusSearchBox()
     {
-        if (_isClosed || SearchBox is null) return;
+        if (_isClosed || SearchBox is null || IsPrewarming || _reveal.Pending) return;
         if (IsWebUiActive)
         {
             OnWebUiFocusRequested();
@@ -426,7 +419,7 @@ public partial class QuickSearchWindow : Window
     protected override void OnPropertyChanged(DependencyPropertyChangedEventArgs e)
     {
         base.OnPropertyChanged(e);
-        if (IsInDpiTransition)
+        if (IsInDpiTransition || _reveal is { Pending: true } or { Prewarming: true })
         {
             // A DPI transition owns the size: its own Height churn must not
             // trigger work-area clamps computed from the stale scale.
@@ -450,11 +443,13 @@ public partial class QuickSearchWindow : Window
         }
     }
 
-    internal void CenterOnCurrentMonitor()
+    internal void CenterOnCurrentMonitor() => CenterOnCurrentMonitor(null);
+
+    private void CenterOnCurrentMonitor(double? revealHeight)
     {
         if (_isClosed) return;
 
-        UpdateLayout();
+        if (!_reveal.Pending) UpdateLayout();
 
         var cursor = ScreenGeometry.CursorPixels();
         var workArea = ScreenGeometry.WorkAreaForPixel(cursor);
@@ -475,8 +470,8 @@ public partial class QuickSearchWindow : Window
         var defaultWidth = _windowMode == QuickSearchWindowMode.Compact
             ? CompactWindowWidth
             : ShellSettings.DefaultQuickSearchExpandedWidth;
-        var widthDip = ActualWidth > 0 ? ActualWidth : (double.IsFinite(Width) ? Width : defaultWidth);
-        var heightDip = ActualHeight > 0 ? ActualHeight : (double.IsFinite(Height) ? Height : 100);
+        var widthDip = !_reveal.Pending && ActualWidth > 0 ? ActualWidth : Width > 0 ? Width : defaultWidth;
+        var heightDip = revealHeight ?? (!_reveal.Pending && ActualHeight > 0 ? ActualHeight : Height > 0 ? Height : 100);
         if (heightDip > maxAllowedHeight)
         {
             heightDip = maxAllowedHeight;
@@ -489,6 +484,7 @@ public partial class QuickSearchWindow : Window
 
         if (_userMoved && IsLoaded)
         {
+            if (revealHeight.HasValue) Height = heightDip;
             ClampToWorkArea();
             return;
         }
@@ -508,7 +504,10 @@ public partial class QuickSearchWindow : Window
             Top = yDip;
             return;
         }
-        ScreenGeometry.MoveToPixels(this, new Point(xDip * scaleX, yDip * scaleY));
+        if (revealHeight.HasValue)
+            ScreenGeometry.ResizeToPixels(this, new Rect(_initialCenterPointPixels.Value, new Size(widthDip * scaleX, heightDip * scaleY)));
+        else
+            ScreenGeometry.MoveToPixels(this, _initialCenterPointPixels.Value);
     }
 
     private void ScheduleThrottledClamp()
@@ -1122,23 +1121,27 @@ public partial class QuickSearchWindow : Window
             {
                 _lastStreamRenderTicks = 0;
                 _streamFlushTimer.Stop();
-                SyncUiWithState();
+                if (IsWebUiActive) PushWebUiSnapshot();
+                else SyncUiWithState();
                 return;
             }
 
-            // PERF-LIST-01: 60ms throttle on intermediate stream deltas to avoid layout thrashing.
-            var now = Stopwatch.GetTimestamp();
-            var elapsedMs = Stopwatch.GetElapsedTime(_lastStreamRenderTicks, now).TotalMilliseconds;
-            if (_lastStreamRenderTicks != 0 && elapsedMs < 60)
+            // Chromium batches text writes at rAF. Only the legacy control needs a pump timer.
+            if (!IsWebUiActive)
             {
-                if (!_streamFlushTimer.IsEnabled)
+                var now = Stopwatch.GetTimestamp();
+                var elapsedMs = Stopwatch.GetElapsedTime(_lastStreamRenderTicks, now).TotalMilliseconds;
+                if (_lastStreamRenderTicks != 0 && elapsedMs < 60)
                 {
-                    _streamFlushTimer.Start();
+                    if (!_streamFlushTimer.IsEnabled)
+                    {
+                        _streamFlushTimer.Start();
+                    }
+                    return;
                 }
-                return;
+                _lastStreamRenderTicks = now;
+                _streamFlushTimer.Stop();
             }
-            _lastStreamRenderTicks = now;
-            _streamFlushTimer.Stop();
             if (update.Kind == TranslationStreamUpdateKind.Delta &&
                 !string.IsNullOrEmpty(update.Delta) &&
                 queryTrace is not null &&
@@ -1147,6 +1150,18 @@ public partial class QuickSearchWindow : Window
                 queryTrace.Mark(Services.TracePoint.FirstVisibleDeltaApplied);
                 Services.InteractionTraceWindow.MarkAtNextRenderCallback(
                     queryTrace, Services.TracePoint.FirstDeltaRenderCallback);
+            }
+            if (IsWebUiActive)
+            {
+                var retireNotice = _pendingStyleNotice is not null;
+                _pendingStyleNotice = null;
+                if (!_webUiStreamLayerActive || retireNotice)
+                {
+                    // Replace the previous live result before sending incremental text.
+                    PushWebUiSnapshot();
+                }
+                PushWebUiStreamDelta(_state.AccumulatedText);
+                return;
             }
             SyncUiWithState();
         });
@@ -1234,26 +1249,19 @@ public partial class QuickSearchWindow : Window
                         session.PipelineLabel, session.PromptTemplateName);
                 }
                 _richRenderFailed = false;
-                if (_state.IsRichBoxVisible && !string.IsNullOrWhiteSpace(_state.FinalRenderedText))
+                if (!IsWebUiActive && _state.IsRichBoxVisible && !string.IsNullOrWhiteSpace(_state.FinalRenderedText))
                 {
-                    if (IsWebUiActive)
+                    try
                     {
-                        ResultRichBox.Document.Blocks.Clear();
+                        MarkdownPresenter.RenderToFlowDocument(
+                            ResultRichBox.Document,
+                            _state.FinalRenderedText,
+                            Application.Current?.Resources ?? Resources,
+                            resultActionsEnabled: _state.CanCopy);
                     }
-                    else
+                    catch
                     {
-                        try
-                        {
-                            MarkdownPresenter.RenderToFlowDocument(
-                                ResultRichBox.Document,
-                                _state.FinalRenderedText,
-                                Application.Current?.Resources ?? Resources,
-                                resultActionsEnabled: _state.CanCopy);
-                        }
-                        catch
-                        {
-                            _richRenderFailed = true;
-                        }
+                        _richRenderFailed = true;
                     }
                 }
                 SyncUiWithState();
@@ -1300,20 +1308,8 @@ public partial class QuickSearchWindow : Window
         }
     }
 
-    private void SyncUiWithState()
+    private void RenderLegacyResult()
     {
-        if (_isClosed) return;
-
-        if (_windowMode == QuickSearchWindowMode.Compact &&
-            !IsWebUiActive &&
-            !_suppressWebUiHeightAdjust &&
-            !_state.IsStreamLayerVisible &&
-            SizeToContent != SizeToContent.Height)
-        {
-            SizeToContent = SizeToContent.Height;
-            ClearValue(HeightProperty);
-        }
-
         EmptyStateContainer.Visibility = _state.IsResultVisible ? Visibility.Collapsed : Visibility.Visible;
         ResultContainer.Visibility = _state.IsResultVisible ? Visibility.Visible : Visibility.Collapsed;
         ResultContainer.Opacity = _state.IsDimmingPreviousResult ? 0.55 : 1.0;
@@ -1391,6 +1387,23 @@ public partial class QuickSearchWindow : Window
         SpeakButton.IsEnabled = _state.CanSpeak && HasCurrentResultIdentity;
         StarButton.IsEnabled = _state.CanStar && HasCurrentResultIdentity;
         ResultRichBox.IsDocumentEnabled = HasCurrentResultIdentity;
+    }
+
+    private void SyncUiWithState()
+    {
+        if (_isClosed) return;
+
+        if (_windowMode == QuickSearchWindowMode.Compact &&
+            (!_webUiEnabled || _webUiFailed) &&
+            !_suppressWebUiHeightAdjust &&
+            !_state.IsStreamLayerVisible &&
+            SizeToContent != SizeToContent.Height)
+        {
+            SizeToContent = SizeToContent.Height;
+            ClearValue(HeightProperty);
+        }
+
+        if (!IsWebUiActive) RenderLegacyResult();
 
         // 免费引擎预提示在其待决期间压过「正在生成…」这类准备态：一旦真实
         // 文本开始到达或终态（完成/失败/取消）落地，立即让位给真实状态。
@@ -1511,20 +1524,7 @@ public partial class QuickSearchWindow : Window
         UpdateEmptyStateVisuals();
         UpdateStatusDot();
         UpdateAiLivePromptVisibility();
-        if (IsWebUiActive &&
-            _webUiStreamLayerActive &&
-            _state.IsResultVisible &&
-            !_state.IsDimmingPreviousResult &&
-            _state.IsStreamLayerVisible &&
-            _state.Stage == QuickSearchUiStage.Streaming &&
-            !string.IsNullOrEmpty(_state.AccumulatedText))
-        {
-            PushWebUiStreamDelta(_state.AccumulatedText);
-        }
-        else
-        {
-            PushWebUiSnapshot();
-        }
+        PushWebUiSnapshot();
     }
 
     private void UpdateDictionaryModeBadge()
@@ -1874,7 +1874,7 @@ public partial class QuickSearchWindow : Window
                 RefreshStyleSelector();
             }
 
-            if (!isInitial && IsLoaded && !IsInDpiTransition)
+            if (!isInitial && IsLoaded && IsVisible && !IsInDpiTransition && !_reveal.Pending)
             {
                 UpdateLayout();
                 if (_userMoved)
@@ -2722,7 +2722,7 @@ public partial class QuickSearchWindow : Window
         // same-process surface (IME, context menu, drop-down) is not a real
         // leave at all; a window with a draft, a running task or a result
         // stays visible; only a fresh, empty window hides.
-        if (_isClosed || PinToggle?.IsChecked == true)
+        if (_isClosed || IsPrewarming || PinToggle?.IsChecked == true)
         {
             return;
         }

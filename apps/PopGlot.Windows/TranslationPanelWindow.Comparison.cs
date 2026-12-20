@@ -1818,7 +1818,7 @@ public partial class TranslationPanelWindow
                 return;
             }
             var prevStage = tab.Stage;
-            var prevRenderedText = tab.BodyStreamBox.Text;
+            var wasEmpty = string.IsNullOrEmpty(tab.StreamedText);
             tab.Stage = update.Stage;
             if (update.StreamUpdate is { } stream)
             {
@@ -1827,33 +1827,31 @@ public partial class TranslationPanelWindow
                     _webUiEditedTranslations.Remove(update.SlotIndex);
                     tab.StreamedText = string.Empty;
                     tab.LastStreamRenderTicks = 0;
-                    tab.BodyStreamBox.Text = string.Empty;
+                    if (!IsWebUiActive) tab.BodyStreamBox.Text = string.Empty;
                 }
                 else if (stream.Kind == TranslationStreamUpdateKind.Delta)
                 {
                     tab.StreamedText = stream.AccumulatedText ?? string.Empty;
                 }
             }
+            if (IsWebUiActive)
+            {
+                if (prevStage != tab.Stage || wasEmpty != string.IsNullOrEmpty(tab.StreamedText))
+                {
+                    UpdateComparisonFooterStatus();
+                    PushWebUiSnapshot();
+                }
+                else if (tab.Stage == ComparisonSlotStage.Streaming &&
+                         update.StreamUpdate?.Kind == TranslationStreamUpdateKind.Delta)
+                {
+                    PushWebUiStreamDelta(tab.Index, tab.StreamedText, "翻译中…");
+                }
+                return;
+            }
             RenderCardStreaming(tab);
             UpdateCardVisuals(tab);
             UpdateComparisonFooterStatus();
             RestoreCardFocusIfPending(tab);
-            if (IsWebUiActive)
-            {
-                var hasRenderedNow = !string.IsNullOrEmpty(tab.BodyStreamBox.Text);
-                var hadRenderedBefore = !string.IsNullOrEmpty(prevRenderedText);
-                if (tab.Stage == ComparisonSlotStage.Streaming && prevStage == ComparisonSlotStage.Streaming && hadRenderedBefore && hasRenderedNow)
-                {
-                    if (!string.Equals(prevRenderedText, tab.BodyStreamBox.Text, StringComparison.Ordinal))
-                    {
-                        PushWebUiStreamDelta(tab.Index, tab.BodyStreamBox.Text, "翻译中…");
-                    }
-                }
-                else if (prevStage != tab.Stage || hadRenderedBefore != hasRenderedNow)
-                {
-                    PushWebUiSnapshot();
-                }
-            }
             return;
         }
 
@@ -1901,6 +1899,7 @@ public partial class TranslationPanelWindow
 
     private void RenderCardStreaming(ComparisonTabState tab)
     {
+        if (IsWebUiActive) return;
         var text = tab.StreamedText ?? string.Empty;
         tab.BodyRichBox.Visibility = Visibility.Collapsed;
         tab.BodyExplanation.Visibility = Visibility.Collapsed;
@@ -2008,14 +2007,8 @@ public partial class TranslationPanelWindow
 
     private void RenderCardMarkdownBody(ComparisonTabState tab, string markdown)
     {
+        if (IsWebUiActive) return;
         tab.BodyStreamBox.Text = markdown;
-        if (IsWebUiActive)
-        {
-            tab.BodyRichBox.Document.Blocks.Clear();
-            tab.BodyRichBox.Visibility = Visibility.Visible;
-            tab.BodyStreamBox.Visibility = Visibility.Collapsed;
-            return;
-        }
         try
         {
             MarkdownPresenter.RenderToFlowDocument(

@@ -48,6 +48,32 @@
   });
 
   let currentSnapshot = null;
+  let revealFrame = 0;
+
+  function receiveSnapshot(msg) {
+    // Only chrome survives omission. Session fields (including cleared errors)
+    // belong exclusively to this snapshot.
+    const snap = {
+      routeMenu: currentSnapshot?.routeMenu,
+      styleMenu: currentSnapshot?.styleMenu,
+      languageMenu: currentSnapshot?.languageMenu,
+      hotkeys: currentSnapshot?.hotkeys,
+      ...msg,
+    };
+    renderSnapshot(snap);
+    if (msg.revealSeq != null) {
+      if (revealFrame) cancelAnimationFrame(revealFrame);
+      const height = Math.ceil(rootEl.getBoundingClientRect().height);
+      revealFrame = requestAnimationFrame(() => {
+        revealFrame = 0;
+        UI.postToHost({ type: 'revealReady', seq: msg.revealSeq, height });
+        // A timeout can beat this acknowledgement. Let ordinary layout recover
+        // the measured height even if an earlier report was ignored while cloaked.
+        lastReportedHeight = 0;
+        scheduleLayoutHeight();
+      });
+    }
+  }
   let lastBodyContentKey = '';
   let bodyActionRefs = null;
 
@@ -692,7 +718,7 @@
           streamDeltaRafId = 0;
         }
         pendingStreamText = null;
-        renderSnapshot(msg);
+        receiveSnapshot(msg);
       } else if (msg.type === 'streamDelta') {
         applyStreamDelta(msg);
       } else if (msg.type === 'toast' && msg.message) {

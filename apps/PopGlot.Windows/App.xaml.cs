@@ -1408,6 +1408,20 @@ public partial class App : Application
                     return Task.CompletedTask;
                 });
 
+                if (!CompactWebUiHost.IsDisabledByEnvironment())
+                {
+                    ScheduleCompactPrewarm(450, () =>
+                    {
+                        if (_activePanel is null)
+                            CreatePanelWindow(CursorAnchorPixels(), 0).BeginBackgroundPrewarm();
+                    });
+                    ScheduleCompactPrewarm(800, () =>
+                    {
+                        if (_activeQuickSearch is null)
+                            CreateQuickSearchWindow().BeginBackgroundPrewarm();
+                    });
+                }
+
                 if (!CompactWebUiHost.IsDisabledByEnvironment() &&
                     !e.Args.Contains("--settings", StringComparer.OrdinalIgnoreCase) &&
                     !e.Args.Contains("--v3-ui", StringComparer.OrdinalIgnoreCase))
@@ -2312,14 +2326,14 @@ public partial class App : Application
             var hadFloatingTrigger = _activeFloatingTrigger is { IsVisible: true };
             DismissFloatingTrigger(immediate: true);
             var hadOwnVisibleWindow = hadFloatingTrigger ||
-                (_activePanel is not null && _activePanel.IsVisible) ||
+                (_activePanel is { IsVisible: true, IsPrewarming: false }) ||
                 (_activeOverlay is not null && _activeOverlay.IsVisible) ||
                 (_activeHighlight is not null) ||
-                (_activeQuickSearch is not null && _activeQuickSearch.IsVisible);
+                (_activeQuickSearch is { IsVisible: true, IsPrewarming: false });
             CloseActivePanel();
             CloseActiveOverlay();
             DismissActiveHighlight();
-            if (_activeQuickSearch is { IsVisible: true } quickSearch)
+            if (_activeQuickSearch is { IsVisible: true, IsPrewarming: false } quickSearch)
             {
                 quickSearch.Hide();
             }
@@ -2499,14 +2513,14 @@ public partial class App : Application
 
             var hidOverlappingPanel = false;
             var hidOverlappingQuickSearch = false;
-            if (_activePanel is { IsVisible: true } openPanel &&
+            if (_activePanel is { IsVisible: true, IsPrewarming: false } openPanel &&
                 ScreenGeometry.TryGetWindowRectPixels(openPanel, out var panelRect) &&
                 FixedRegionResolver.OverlapsWindow(resolved.PixelRect, panelRect))
             {
                 openPanel.Hide();
                 hidOverlappingPanel = true;
             }
-            if (_activeQuickSearch is { IsVisible: true } openQuickSearch &&
+            if (_activeQuickSearch is { IsVisible: true, IsPrewarming: false } openQuickSearch &&
                 ScreenGeometry.TryGetWindowRectPixels(openQuickSearch, out var quickSearchRect) &&
                 FixedRegionResolver.OverlapsWindow(resolved.PixelRect, quickSearchRect))
             {
@@ -2595,15 +2609,15 @@ public partial class App : Application
             var restoreWorkbench = restoreSettingsAfter && _webWorkbench is { IsVisible: true };
             var hadOwnVisibleWindow =
                 restoreWorkbench ||
-                (_activePanel is not null && _activePanel.IsVisible) ||
+                (_activePanel is { IsVisible: true, IsPrewarming: false }) ||
                 (_activeOverlay is not null && _activeOverlay.IsVisible) ||
                 (_activeHighlight is not null) ||
-                (_activeQuickSearch is not null && _activeQuickSearch.IsVisible);
+                (_activeQuickSearch is { IsVisible: true, IsPrewarming: false });
 
             CloseActivePanel();
             CloseActiveOverlay();
             DismissActiveHighlight();
-            if (_activeQuickSearch is { IsVisible: true } quickSearch)
+            if (_activeQuickSearch is { IsVisible: true, IsPrewarming: false } quickSearch)
             {
                 quickSearch.Hide();
             }
@@ -2796,6 +2810,23 @@ public partial class App : Application
         _activePanel?.RefreshRouteSelection();
     }
 
+    private void ScheduleCompactPrewarm(int delayMs, Action warm)
+    {
+        var timer = new System.Windows.Threading.DispatcherTimer(
+            System.Windows.Threading.DispatcherPriority.Background, Dispatcher)
+        {
+            Interval = TimeSpan.FromMilliseconds(delayMs),
+        };
+        timer.Tick += (_, _) =>
+        {
+            timer.Stop();
+            if (_exitInProgress || SuppressStartupForTests || CompactWebUiHost.IsDisabledByEnvironment()) return;
+            try { warm(); }
+            catch (Exception ex) { DiagnosticsLog.Log(ex, DiagnosticsLog.DiagnosticsStage.Startup); }
+        };
+        timer.Start();
+    }
+
     private TranslationPanelWindow CreatePanel(Rect anchorPixels, InteractionTrace? trace = null)
     {
         DismissFloatingTrigger(immediate: true);
@@ -2820,6 +2851,13 @@ public partial class App : Application
 
         DestroyActivePanel();
         trace?.Mark(TracePoint.WindowConstructionStarted);
+        var panel = CreatePanelWindow(anchorPixels, sourceWindowForPanel);
+        trace?.Mark(TracePoint.WindowConstructionEnded);
+        return panel;
+    }
+
+    private TranslationPanelWindow CreatePanelWindow(Rect anchorPixels, nint sourceWindowForPanel)
+    {
         var panel = new TranslationPanelWindow(
             anchorPixels,
             _history.Value,
@@ -2834,7 +2872,6 @@ public partial class App : Application
             OpenComparisonInMainRequested = OpenComparisonInMainWindow,
             ReplaceInSourceWindowRequested = text => ReplaceInSourceWindowAsync(sourceWindowForPanel, text),
         };
-        trace?.Mark(TracePoint.WindowConstructionEnded);
         _activePanel = panel;
         panel.Closed += (_, _) =>
         {
@@ -2899,55 +2936,50 @@ public partial class App : Application
         return ClipboardSelectionService.WriteTextBackToWindowAsync(targetWindow, text);
     }
 
+    private QuickSearchWindow CreateQuickSearchWindow()
+    {
+        var window = new QuickSearchWindow(_history.Value, _vocabulary.Value, page => ShowSettings(page: page))
+        {
+            RouteChanged = RefreshAllRouteSurfaces,
+        };
+        _activeQuickSearch = window;
+        window.Closed += (_, _) =>
+        {
+            if (ReferenceEquals(_activeQuickSearch, window)) _activeQuickSearch = null;
+        };
+        return window;
+    }
+
     private void ShowQuickSearch(InteractionTrace? trace = null)
     {
         Dispatcher.Invoke(() =>
         {
-            if (_activeQuickSearch is not null && _activeQuickSearch.IsLoaded)
+            var window = _activeQuickSearch;
+            var created = window is null;
+            if (window is null)
             {
-                // C05: the instance may be hidden (X/Esc/focus-loss); Show
-                // restores it with its previous session intact.
-                trace?.Mark(TracePoint.ShowRequested);
-                _activeQuickSearch.RefreshRouteSelection();
-                _activeQuickSearch.Show();
-
-                _activeQuickSearch.Activate();
-                _activeQuickSearch.Focus();
-                _quickSearchLastUsedUtc = DateTime.UtcNow;
-                if (trace is not null)
-                {
-                    InteractionTraceWindow.MarkNextRenderCallback(trace);
-                    InteractionTraceWindow.MarkInteractiveReadyAfterShow(
-                        trace, _activeQuickSearch, onReady: static t => InteractionTraceCollector.Publish(t));
-                }
-                return;
+                trace?.Mark(TracePoint.WindowConstructionStarted);
+                window = CreateQuickSearchWindow();
+                trace?.Mark(TracePoint.WindowConstructionEnded);
             }
             _quickSearchLastUsedUtc = DateTime.UtcNow;
-            // QuickSearch opens settings in the shared WebView2 workbench.
-            trace?.Mark(TracePoint.WindowConstructionStarted);
-            _activeQuickSearch = new QuickSearchWindow(_history.Value, _vocabulary.Value, page => ShowSettings(page: page))
-            {
-                RouteChanged = RefreshAllRouteSurfaces,
-            };
-            trace?.Mark(TracePoint.WindowConstructionEnded);
-            _activeQuickSearch.Closed += (_, _) => _activeQuickSearch = null;
             trace?.Mark(TracePoint.ShowRequested);
-            _activeQuickSearch.Show();
-            _activeQuickSearch.Activate();
-            _activeQuickSearch.Focus();
+            window.Show();
+            window.Activate();
+            window.Focus();
             if (trace is not null)
             {
-                InteractionTraceWindow.ObserveFirstLoad(trace, _activeQuickSearch);
+                if (created) InteractionTraceWindow.ObserveFirstLoad(trace, window);
                 InteractionTraceWindow.MarkNextRenderCallback(trace);
                 InteractionTraceWindow.MarkInteractiveReadyAfterShow(
-                    trace, _activeQuickSearch, onReady: static t => InteractionTraceCollector.Publish(t));
+                    trace, window, onReady: static t => InteractionTraceCollector.Publish(t));
             }
         });
     }
 
     private void CloseActivePanel()
     {
-        if (_activePanel is { IsVisible: true } panel)
+        if (_activePanel is { IsVisible: true, IsPrewarming: false } panel)
         {
             var session = panel.CreateSessionSnapshot();
             if (session is not null && !SharedSessionStore.TryStore(session, out var rejection))
@@ -2961,9 +2993,7 @@ public partial class App : Application
         {
             return;
         }
-        // P03: hide-time working-set trim stays ON by default — the A/B on
-        // the reference machine found no wake penalty and a ~10x lower
-        // resting footprint. POPGLOT_TRIM_ON_HIDE=0 disables it for A/B.
+        // Opt in only on machines where reducing the resident working set matters more than wake latency.
         if (TrimOnHideEnabled)
         {
             TrimWorkingSet();
@@ -3002,8 +3032,8 @@ public partial class App : Application
     /// </summary>
     private void RestoreRecentSurface()
     {
-        var panelUsable = _activePanel is { IsLoaded: true };
-        var quickUsable = _activeQuickSearch is { IsLoaded: true };
+        var panelUsable = _panelLastUsedUtc != DateTime.MinValue && _activePanel is { IsLoaded: true };
+        var quickUsable = _quickSearchLastUsedUtc != DateTime.MinValue && _activeQuickSearch is { IsLoaded: true };
         if (panelUsable || quickUsable)
         {
             var restorePanel = panelUsable &&
@@ -3357,7 +3387,7 @@ public partial class App : Application
             _ = panel.StartTextAsync(trimmed);
             return;
         }
-        if (_activePanel is { IsLoaded: true } existing)
+        if (_panelLastUsedUtc != DateTime.MinValue && _activePanel is { IsLoaded: true } existing)
         {
             existing.RefreshRouteSelection();
             existing.Show();
@@ -4350,22 +4380,8 @@ public partial class App : Application
         return false;
     }
 
-    /// <summary>
-    /// 把进程工作集交还给系统（-1,-1 语义）。不改变已分配内存，只把暂不
-    /// 使用的页换出；常驻托盘、面板关闭后调用可显著降低任务管理器里的
-    /// 内存读数，需要时系统会自动把页调回。
-    /// </summary>
-    /// <summary>
-    /// P03 A/B experiment gate. The measured hypothesis "hide-time working
-    /// set trimming causes slow re-shows" was NOT supported on the reference
-    /// machine (wake P95 within noise at 1/30/300 s idle; the trimmed build
-    /// rests at ~14-19 MB vs ~152 MB): production therefore KEEPS the
-    /// original trim-on-hide behaviour, and this switch only disables it for
-    /// A/B runs (POPGLOT_TRIM_ON_HIDE=0) — e.g. on an older machine where
-    /// page-in cost may differ. A measurement switch, never a user setting.
-    /// </summary>
     internal static bool TrimOnHideEnabled =>
-        Environment.GetEnvironmentVariable("POPGLOT_TRIM_ON_HIDE") != "0";
+        Environment.GetEnvironmentVariable("POPGLOT_TRIM_ON_HIDE") == "1";
 
     internal static void TrimWorkingSet()
     {

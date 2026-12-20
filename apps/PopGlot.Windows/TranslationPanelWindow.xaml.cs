@@ -119,6 +119,8 @@ public partial class TranslationPanelWindow : Window
     /// cancel-request mark. Cleared when a new operation begins.</summary>
     private Services.InteractionTrace? _operationTrace;
     private long _lastStreamRenderTicks;
+    private bool _translationIsMarkdown;
+    private bool _resetGeometryOnShow;
     // 风格预提示（免费引擎或截图视觉直译）：随本次操作传入或于截图操作
     // 起点就地设置，准备态状态文本不得瞬间覆盖它；真实流式文本或终态
     // 一旦落地即让位。
@@ -200,12 +202,12 @@ public partial class TranslationPanelWindow : Window
         ThemeService.ApplyWindowChrome(this);
         ThemeService.ThemeChanged += _themeChangedHandler;
 
-        SourceInitialized += (_, _) => PositionNearAnchor();
         Activated += (_, _) => _readyForKeyboard = true;
         Loaded += OnLoaded;
         SizeChanged += (_, _) =>
         {
-            UpdateReadingBudget();
+            if (_reveal.Pending || IsPrewarming || !IsVisible) return;
+            if (!IsWebUiActive) UpdateReadingBudget();
             PositionNearAnchor();
         };
         Closed += (_, _) =>
@@ -231,6 +233,7 @@ public partial class TranslationPanelWindow : Window
     /// </summary>
     internal void PrepareForReuse(Rect anchorPixels, Func<string, Task<bool>>? replaceInSourceWindow)
     {
+        _reveal.FinishPrewarm();
         CancelOperation();
         CancelSummary();
         ClearComparisonState();
@@ -283,14 +286,14 @@ public partial class TranslationPanelWindow : Window
         WriteSourceText(string.Empty);
         SetSourceExpanded(false);
         UpdateSourcePreviewText();
-        RefreshRouteSelection();
-        RefreshStyleSelector();
-        RefreshSummaryCapability();
+        if (IsVisible || !_webUiEnabled)
+        {
+            RefreshStyleSelector();
+            RefreshSummaryCapability();
+        }
 
-        ResetWebUiFloatingGeometryForReuse();
-        PositionNearAnchor();
+        _resetGeometryOnShow = true;
         RenderIdle();
-        FlushWebUiSnapshotNow();
     }
 
 
@@ -335,6 +338,7 @@ public partial class TranslationPanelWindow : Window
     // translation row keeps the remaining `*` share.
     private void UpdateReadingBudget()
     {
+        if (IsWebUiActive) return;
         var height = ActualHeight > 0 ? ActualHeight : Height;
         var spare = Math.Max(0, height - 380);
         var sourceMax = _isLocalOcrSession
@@ -1415,12 +1419,15 @@ public partial class TranslationPanelWindow : Window
             _translation = string.Empty;
             _webUiEditedTranslations.Remove(0);
             _reading.CaptureTranslation(_translation, _translationNote);
-            TranslationTextBox.Text = string.Empty;
-            ResultSkeleton.Visibility = Visibility.Visible;
-            TranslationTextBox.Visibility = Visibility.Collapsed;
-            TranslationRichBox.Visibility = Visibility.Collapsed;
-            StreamIndicator.Visibility = Visibility.Collapsed;
-            SetResultActionsEnabled(false);
+            if (!IsWebUiActive)
+            {
+                TranslationTextBox.Text = string.Empty;
+                ResultSkeleton.Visibility = Visibility.Visible;
+                TranslationTextBox.Visibility = Visibility.Collapsed;
+                TranslationRichBox.Visibility = Visibility.Collapsed;
+                StreamIndicator.Visibility = Visibility.Collapsed;
+                SetResultActionsEnabled(false);
+            }
             PushWebUiSnapshot();
             return;
         }
@@ -1437,20 +1444,11 @@ public partial class TranslationPanelWindow : Window
                 _streamBuilder.Clear();
                 _streamBuilder.Append(update.AccumulatedText ?? string.Empty);
             }
-            var wasShowingSkeleton = ResultSkeleton.Visibility == Visibility.Visible;
-            if (wasShowingSkeleton)
-            {
-                ResultSkeleton.Visibility = Visibility.Collapsed;
-                TranslationTextBox.Visibility = Visibility.Visible;
-                TranslationRichBox.Visibility = Visibility.Collapsed;
-            }
-            StreamIndicator.Visibility = Visibility.Visible;
-
-            // PERF-LIST-01: 60ms throttle on intermediate text pumps to avoid layout thrashing.
-            // When the final completion signal arrives, HandleSessionResultAsync forces a full final render.
+            // Preserve the first delta, then coalesce intermediate updates to one per frame.
+            var firstDelta = _lastStreamRenderTicks == 0;
             var now = Stopwatch.GetTimestamp();
             var elapsedMs = Stopwatch.GetElapsedTime(_lastStreamRenderTicks, now).TotalMilliseconds;
-            if (_lastStreamRenderTicks != 0 && elapsedMs < 60)
+            if (!firstDelta && elapsedMs < 16)
             {
                 return;
             }
@@ -1466,6 +1464,30 @@ public partial class TranslationPanelWindow : Window
                 Services.InteractionTraceWindow.MarkAtNextRenderCallback(
                     trace, Services.TracePoint.FirstDeltaRenderCallback);
             }
+
+            _pendingStyleNotice = null;
+            if (IsWebUiActive)
+            {
+                if (firstDelta)
+                {
+                    // Replace the waiting skeleton with the streaming card immediately.
+                    PushWebUiSnapshot();
+                    FlushQueuedWebUiSnapshot();
+                }
+                else
+                {
+                    PushWebUiStreamDelta(0, _translation, "正在生成…");
+                }
+                return;
+            }
+
+            if (ResultSkeleton.Visibility == Visibility.Visible)
+            {
+                ResultSkeleton.Visibility = Visibility.Collapsed;
+                TranslationTextBox.Visibility = Visibility.Visible;
+                TranslationRichBox.Visibility = Visibility.Collapsed;
+            }
+            StreamIndicator.Visibility = Visibility.Visible;
 
             // Stick-to-bottom: follow the stream only while the reader sits at
             // the bottom, so scrolling up to re-read is never overridden.
@@ -1486,17 +1508,8 @@ public partial class TranslationPanelWindow : Window
                 TranslationTextBox.ScrollToEnd();
             }
             SetResultActionsEnabled(false);
-            // 真实文本已到达：预提示完成使命，恢复常规生成状态。
-            _pendingStyleNotice = null;
             StatusText.Text = "正在生成…";
-            if (!wasShowingSkeleton && IsWebUiActive)
-            {
-                PushWebUiStreamDelta(0, _translation, "正在生成…");
-            }
-            else
-            {
-                PushWebUiSnapshot();
-            }
+            PushWebUiSnapshot();
         }
     }
 
@@ -1513,23 +1526,23 @@ public partial class TranslationPanelWindow : Window
                 _pendingStyleNotice = null;
                 ActivateLocalOcrSourceUi(null);
                 StatusText.Text = "正在识别画面文字";
-                StreamIndicator.Visibility = Visibility.Collapsed;
+                if (!IsWebUiActive) StreamIndicator.Visibility = Visibility.Collapsed;
                 break;
             case TranslationSessionStage.Routing:
                 StatusText.Text = _pendingStyleNotice ?? "正在选择最佳模型";
-                StreamIndicator.Visibility = Visibility.Collapsed;
+                if (!IsWebUiActive) StreamIndicator.Visibility = Visibility.Collapsed;
                 break;
             case TranslationSessionStage.Translating:
                 StatusText.Text = _pendingStyleNotice ?? "正在翻译";
-                StreamIndicator.Visibility = Visibility.Collapsed;
+                if (!IsWebUiActive) StreamIndicator.Visibility = Visibility.Collapsed;
                 break;
             case TranslationSessionStage.Streaming:
                 StatusText.Text = _pendingStyleNotice ?? "正在生成…";
-                StreamIndicator.Visibility = Visibility.Visible;
+                if (!IsWebUiActive) StreamIndicator.Visibility = Visibility.Visible;
                 break;
             case TranslationSessionStage.Finalizing:
                 StatusText.Text = _pendingStyleNotice ?? "正在整理译文…";
-                StreamIndicator.Visibility = Visibility.Collapsed;
+                if (!IsWebUiActive) StreamIndicator.Visibility = Visibility.Collapsed;
                 break;
         }
         PushWebUiSnapshot();
@@ -1629,19 +1642,26 @@ public partial class TranslationPanelWindow : Window
     {
         SetSummaryStatusDetail(null);
         _lastStreamRenderTicks = 0;
-        // T9.28：新请求复位结果滚动，长译文滚到底后再译短文也能看到开头。
-        Ui.FindScrollViewer(TranslationTextBox)?.ScrollToTop();
-        Ui.FindScrollViewer(TranslationRichBox)?.ScrollToTop();
+        _streamBuilder.Clear();
+        if (!IsWebUiActive)
+        {
+            // T9.28：新请求复位结果滚动，长译文滚到底后再译短文也能看到开头。
+            Ui.FindScrollViewer(TranslationTextBox)?.ScrollToTop();
+            Ui.FindScrollViewer(TranslationRichBox)?.ScrollToTop();
+        }
         _reading.ShowTranslation();
         ShowTranslationChoice.IsChecked = true;
         // 预提示待决时压过「正在翻译/正在识别画面文字」等准备态。
         StatusText.Text = _pendingStyleNotice ?? status;
         Progress.Visibility = Visibility.Visible;
-        ResultSkeleton.Visibility = Visibility.Visible;
-        TranslationTextBox.SetResourceReference(Control.ForegroundProperty, "CpFgBrush");
-        TranslationTextBox.Visibility = Visibility.Collapsed;
-        TranslationRichBox.Visibility = Visibility.Collapsed;
-        StreamIndicator.Visibility = Visibility.Collapsed;
+        if (!IsWebUiActive)
+        {
+            ResultSkeleton.Visibility = Visibility.Visible;
+            TranslationTextBox.SetResourceReference(Control.ForegroundProperty, "CpFgBrush");
+            TranslationTextBox.Visibility = Visibility.Collapsed;
+            TranslationRichBox.Visibility = Visibility.Collapsed;
+            StreamIndicator.Visibility = Visibility.Collapsed;
+        }
         ExplanationBox.Visibility = Visibility.Collapsed;
         WarningBox.Visibility = Visibility.Collapsed;
         TermsList.Visibility = Visibility.Collapsed;
@@ -1661,12 +1681,15 @@ public partial class TranslationPanelWindow : Window
         _translation = partialText;
         _reading.CaptureTranslation(_translation, _translationNote);
         Progress.Visibility = Visibility.Collapsed;
-        ResultSkeleton.Visibility = Visibility.Collapsed;
-        TranslationRichBox.Visibility = Visibility.Collapsed;
-        TranslationTextBox.Visibility = Visibility.Visible;
-        TranslationTextBox.SetResourceReference(Control.ForegroundProperty, "TextPrimaryBrush");
-        TranslationTextBox.Text = partialText;
-        StreamIndicator.Visibility = Visibility.Collapsed;
+        if (!IsWebUiActive)
+        {
+            ResultSkeleton.Visibility = Visibility.Collapsed;
+            TranslationRichBox.Visibility = Visibility.Collapsed;
+            TranslationTextBox.Visibility = Visibility.Visible;
+            TranslationTextBox.SetResourceReference(Control.ForegroundProperty, "TextPrimaryBrush");
+            TranslationTextBox.Text = partialText;
+            StreamIndicator.Visibility = Visibility.Collapsed;
+        }
         SetResultActionsEnabled(false);
         ResultCopyBtn.IsEnabled = !string.IsNullOrWhiteSpace(partialText);
 
@@ -1692,13 +1715,16 @@ public partial class TranslationPanelWindow : Window
         _translation = string.Empty;
         _reading.CaptureTranslation(_translation, _translationNote);
         Progress.Visibility = Visibility.Collapsed;
-        ResultSkeleton.Visibility = Visibility.Collapsed;
-        TranslationRichBox.Visibility = Visibility.Collapsed;
-        // 无 partial 的取消收起空结果区：空框与“译文将显示在这里”占位符是
-        // 对一次没有发生的翻译的空承诺；终态只保留在徽标与状态行上。
-        TranslationTextBox.Visibility = Visibility.Collapsed;
-        TranslationTextBox.Text = string.Empty;
-        StreamIndicator.Visibility = Visibility.Collapsed;
+        if (!IsWebUiActive)
+        {
+            ResultSkeleton.Visibility = Visibility.Collapsed;
+            TranslationRichBox.Visibility = Visibility.Collapsed;
+            // 无 partial 的取消收起空结果区：空框与“译文将显示在这里”占位符是
+            // 对一次没有发生的翻译的空承诺；终态只保留在徽标与状态行上。
+            TranslationTextBox.Visibility = Visibility.Collapsed;
+            TranslationTextBox.Text = string.Empty;
+            StreamIndicator.Visibility = Visibility.Collapsed;
+        }
         SetResultActionsEnabled(false);
 
         WarningBox.Visibility = Visibility.Collapsed;
@@ -1731,12 +1757,15 @@ public partial class TranslationPanelWindow : Window
         statusCopy ??= TranslationStatusText.Resolve(
             TranslationSessionStage.Failed, !string.IsNullOrWhiteSpace(partialText), errorMessage, warnings: null);
         Progress.Visibility = Visibility.Collapsed;
-        ResultSkeleton.Visibility = Visibility.Collapsed;
-        TranslationRichBox.Visibility = Visibility.Collapsed;
-        TranslationTextBox.Visibility = Visibility.Visible;
-        TranslationTextBox.SetResourceReference(Control.ForegroundProperty, "TextPrimaryBrush");
-        TranslationTextBox.Text = partialText;
-        StreamIndicator.Visibility = Visibility.Collapsed;
+        if (!IsWebUiActive)
+        {
+            ResultSkeleton.Visibility = Visibility.Collapsed;
+            TranslationRichBox.Visibility = Visibility.Collapsed;
+            TranslationTextBox.Visibility = Visibility.Visible;
+            TranslationTextBox.SetResourceReference(Control.ForegroundProperty, "TextPrimaryBrush");
+            TranslationTextBox.Text = partialText;
+            StreamIndicator.Visibility = Visibility.Collapsed;
+        }
         SetResultActionsEnabled(false);
         ResultCopyBtn.IsEnabled = !string.IsNullOrWhiteSpace(partialText);
 
@@ -1771,13 +1800,16 @@ public partial class TranslationPanelWindow : Window
         var retryHint = Services.InterfaceKeys.RetryHotkey.IsValid ? $" · {Services.InterfaceKeys.RetryHotkey.DisplayName} 重试" : string.Empty;
         SetRouteText($"Enter 换行{retryHint} · Esc 关闭", idleHint: true);
         StatusDot.SetResourceReference(Border.BackgroundProperty, "TextTertiaryBrush");
-        ResultSkeleton.Visibility = Visibility.Collapsed;
-        TranslationRichBox.Visibility = Visibility.Collapsed;
-        TranslationTextBox.SetResourceReference(Control.ForegroundProperty, "TextPrimaryBrush");
-        TranslationTextBox.Visibility = Visibility.Visible;
-        TranslationTextBox.Text = string.Empty;
-        StreamIndicator.Visibility = Visibility.Collapsed;
-        TranslationTextBox.SetValue(Ui.PlaceholderProperty, "译文将显示在这里…");
+        if (!IsWebUiActive)
+        {
+            ResultSkeleton.Visibility = Visibility.Collapsed;
+            TranslationRichBox.Visibility = Visibility.Collapsed;
+            TranslationTextBox.SetResourceReference(Control.ForegroundProperty, "TextPrimaryBrush");
+            TranslationTextBox.Visibility = Visibility.Visible;
+            TranslationTextBox.Text = string.Empty;
+            StreamIndicator.Visibility = Visibility.Collapsed;
+            TranslationTextBox.SetValue(Ui.PlaceholderProperty, "译文将显示在这里…");
+        }
         SetResultActionsEnabled(false);
         UpdateReadingBudget();
         PushWebUiSnapshot();
@@ -1793,15 +1825,18 @@ public partial class TranslationPanelWindow : Window
         Progress.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
         // The result area shows a skeleton instead of an empty promise while
         // the request is in flight.
-        ResultSkeleton.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
+        if (!IsWebUiActive) ResultSkeleton.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
         if (busy)
         {
-            // Never layer placeholder text or a previous result under the
-            // skeleton bars; that caused the visible strike-through/covered
-            // glyphs in the selection popup.
-            TranslationTextBox.Visibility = Visibility.Collapsed;
-            TranslationRichBox.Visibility = Visibility.Collapsed;
-            StreamIndicator.Visibility = Visibility.Collapsed;
+            if (!IsWebUiActive)
+            {
+                // Never layer placeholder text or a previous result under the
+                // skeleton bars; that caused the visible strike-through/covered
+                // glyphs in the selection popup.
+                TranslationTextBox.Visibility = Visibility.Collapsed;
+                TranslationRichBox.Visibility = Visibility.Collapsed;
+                StreamIndicator.Visibility = Visibility.Collapsed;
+            }
             // 流式/准备期间空闲快捷键提示必须让位（清空右槽）。
             SetRouteText(string.Empty);
         }
@@ -1823,6 +1858,8 @@ public partial class TranslationPanelWindow : Window
     private void SetTranslationContent(string text, bool isMarkdown = true)
     {
         _translation = text;
+        _translationIsMarkdown = isMarkdown;
+        if (IsWebUiActive) return;
         TranslationTextBox.Text = text;
         StreamIndicator.Visibility = Visibility.Collapsed;
         if (string.IsNullOrWhiteSpace(text))
@@ -1833,25 +1870,16 @@ public partial class TranslationPanelWindow : Window
         }
         else if (isMarkdown)
         {
-            if (IsWebUiActive)
+            try
             {
-                TranslationRichBox.Document.Blocks.Clear();
+                MarkdownPresenter.RenderToFlowDocument(TranslationRichBox.Document, text, Application.Current?.Resources ?? Resources);
                 TranslationRichBox.Visibility = Visibility.Visible;
                 TranslationTextBox.Visibility = Visibility.Collapsed;
             }
-            else
+            catch
             {
-                try
-                {
-                    MarkdownPresenter.RenderToFlowDocument(TranslationRichBox.Document, text, Application.Current?.Resources ?? Resources);
-                    TranslationRichBox.Visibility = Visibility.Visible;
-                    TranslationTextBox.Visibility = Visibility.Collapsed;
-                }
-                catch
-                {
-                    TranslationRichBox.Visibility = Visibility.Collapsed;
-                    TranslationTextBox.Visibility = Visibility.Visible;
-                }
+                TranslationRichBox.Visibility = Visibility.Collapsed;
+                TranslationTextBox.Visibility = Visibility.Visible;
             }
         }
         else
@@ -1908,24 +1936,22 @@ public partial class TranslationPanelWindow : Window
         // Only clean completions reach this method (HandleSessionResultAsync
         // routes everything else to the partial/failure renderers).
         _translation = session.TranslatedText;
+        _translationIsMarkdown = true;
         _translationNote = session.Explanation;
         _reading.CaptureTranslation(session.TranslatedText, session.Explanation);
         _reading.ShowTranslation();
         ShowTranslationChoice.IsChecked = true;
         Progress.Visibility = Visibility.Collapsed;
-        ResultSkeleton.Visibility = Visibility.Collapsed;
-        StreamIndicator.Visibility = Visibility.Collapsed;
-        TranslationTextBox.SetResourceReference(Control.ForegroundProperty, "CpFgBrush");
+        if (!IsWebUiActive)
+        {
+            ResultSkeleton.Visibility = Visibility.Collapsed;
+            StreamIndicator.Visibility = Visibility.Collapsed;
+            TranslationTextBox.SetResourceReference(Control.ForegroundProperty, "CpFgBrush");
+        }
         ExplanationText.SetResourceReference(Control.ForegroundProperty, "CpFgMutedBrush");
         ErrorSettingsButton.Visibility = Visibility.Collapsed;
 
-        if (IsWebUiActive)
-        {
-            TranslationRichBox.Document.Blocks.Clear();
-            TranslationRichBox.Visibility = Visibility.Visible;
-            TranslationTextBox.Visibility = Visibility.Collapsed;
-        }
-        else
+        if (!IsWebUiActive)
         {
             try
             {
@@ -3216,11 +3242,37 @@ public partial class TranslationPanelWindow : Window
 
     // ================= Window behaviour =================
 
+    public new void Show()
+    {
+        if (_webUiEnabled && !App.SuppressStartupForTests)
+        {
+            _reveal.Begin(this, height =>
+            {
+                var target = height > 0 ? FloatingLayoutHeight(height) : Height;
+                if (_userMoved) Height = target;
+                else PositionNearAnchor(target);
+            });
+        }
+        if (_resetGeometryOnShow)
+        {
+            ResetWebUiFloatingGeometryForReuse();
+            _resetGeometryOnShow = false;
+        }
+        if (_reveal.Pending)
+        {
+            EnsureFloatingWidthHealthy();
+            PositionNearAnchor();
+        }
+        base.Show();
+        // Coalesce the caller's synchronous Start* state with this summon.
+        PushWebUiSnapshot();
+    }
+
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
         // No window-level fade: animating the whole window's opacity breaks
         // ClearType on every glyph and makes text blur-then-sharpen.
-        PositionNearAnchor();
+        if (!_reveal.Pending && !IsPrewarming) PositionNearAnchor();
         OnWebUiLoaded();
     }
 
@@ -3229,6 +3281,7 @@ public partial class TranslationPanelWindow : Window
     private void OnIsVisibleChanged(object? sender, DependencyPropertyChangedEventArgs e)
     {
         var visible = e.NewValue is true;
+        if (IsPrewarming) return;
         _gate.WindowVisible = visible;
         OnWebUiVisibilityChanged(visible);
         if (visible)
@@ -3520,7 +3573,7 @@ public partial class TranslationPanelWindow : Window
         Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
         {
             _dpiRepositionPending = false;
-            if (_closing || _userMoved)
+            if (_closing || _userMoved || !IsVisible || _reveal.Pending || IsPrewarming)
             {
                 return;
             }
@@ -3575,7 +3628,7 @@ public partial class TranslationPanelWindow : Window
         DragMove();
     }
 
-    private void PositionNearAnchor()
+    private void PositionNearAnchor(double? revealHeight = null)
     {
         if (_userMoved)
         {
@@ -3586,18 +3639,19 @@ public partial class TranslationPanelWindow : Window
         var scale = ScreenGeometry.ScaleOfMonitorAtPixel(new Point(
             _anchorPixels.Left + (_anchorPixels.Width / 2),
             _anchorPixels.Top + (_anchorPixels.Height / 2)));
-        var widthDip = ActualWidth > 0 ? ActualWidth : (Width > 0 ? Width : 460);
-        var heightDip = !double.IsNaN(Height) && Height > 0
-            ? Math.Max(ActualHeight, Height)
-            : (ActualHeight > 0 ? ActualHeight : MinHeight);
+        var widthDip = !_reveal.Pending && ActualWidth > 0 ? ActualWidth : Width > 0 ? Width : 460;
+        var heightDip = revealHeight ?? (Height > 0 ? Height : ActualHeight > 0 ? ActualHeight : MinHeight);
         var sizePixels = new Size(widthDip * scale.X, heightDip * scale.Y);
         var workArea = ScreenGeometry.WorkAreaForAnchor(_anchorPixels);
 
-        if (_lockedTopLeftPixels is null)
+        if (_lockedTopLeftPixels is null || revealHeight.HasValue)
         {
             var topLeft = WindowPositioner.NearAnchor(_anchorPixels, sizePixels, workArea);
             _lockedTopLeftPixels = topLeft;
-            ScreenGeometry.MoveToPixels(this, topLeft);
+            if (revealHeight.HasValue)
+                ScreenGeometry.ResizeToPixels(this, new Rect(topLeft, sizePixels));
+            else
+                ScreenGeometry.MoveToPixels(this, topLeft);
             return;
         }
 
@@ -3824,8 +3878,11 @@ public partial class TranslationPanelWindow : Window
         }
 
         Progress.Visibility = Visibility.Collapsed;
-        ResultSkeleton.Visibility = Visibility.Collapsed;
-        StreamIndicator.Visibility = Visibility.Collapsed;
+        if (!IsWebUiActive)
+        {
+            ResultSkeleton.Visibility = Visibility.Collapsed;
+            StreamIndicator.Visibility = Visibility.Collapsed;
+        }
 
         if (!string.IsNullOrEmpty(session.ResultText))
         {
