@@ -10,7 +10,14 @@ public partial class QuickSearchWindow
 {
     private const double WebUiCompactWidth = 468.0;
     private WebView2? _webView;
-    private CompactWebUiHost.WebViewIdleSuspender? _webUiIdleSuspender;
+    private readonly CompactWebUiHost.CompactReveal _reveal = new();
+    private readonly CompactWebUiHost.ChromeCache _chrome = new();
+    internal bool IsPrewarming => _reveal.Prewarming;
+
+    internal void BeginBackgroundPrewarm()
+    {
+        if (_webUiEnabled && !App.SuppressStartupForTests) _reveal.Prewarm(this);
+    }
     private CancellationTokenSource? _webUiCts;
     private readonly bool _webUiEnabled = CompactWebUiHost.ShouldAutoEnableByDefault();
     private bool _webUiInitializing;
@@ -88,7 +95,7 @@ public partial class QuickSearchWindow
 
     private void OnWebUiFocusRequested()
     {
-        if (!IsWebUiActive || _webView is null || !IsVisible)
+        if (!IsWebUiActive || _webView is null || !IsVisible || IsPrewarming || _reveal.Pending)
         {
             return;
         }
@@ -105,14 +112,13 @@ public partial class QuickSearchWindow
         }
         if (!isVisible)
         {
+            _reveal.Cancel();
             SetWebUiPopoverOpen(false);
             if (_webUiPageReady && _webView is not null)
             {
                 CompactWebUiHost.PostSnapshot(_webView, new { type = "closePopover" });
             }
         }
-        _webUiIdleSuspender ??= new CompactWebUiHost.WebViewIdleSuspender(this, () => _webView);
-        _webUiIdleSuspender.OnVisibilityChanged(isVisible);
     }
 
     private void DisposeWebUi()
@@ -120,8 +126,7 @@ public partial class QuickSearchWindow
         SetWebUiPopoverOpen(false);
         _webUiPageReady = false;
         _webUiReady = false;
-        _webUiIdleSuspender?.Dispose();
-        _webUiIdleSuspender = null;
+        _reveal.Cancel();
         var cts = _webUiCts;
         _webUiCts = null;
         if (cts is not null)
@@ -255,6 +260,7 @@ public partial class QuickSearchWindow
 
     private void ShowWebUiFailure()
     {
+        _reveal.FinishPrewarm();
         _webUiFailed = true;
         _webUiReady = false;
         _webUiPageReady = false;
@@ -302,7 +308,10 @@ public partial class QuickSearchWindow
         {
             return;
         }
-        CompactWebUiHost.PostSnapshot(_webView, BuildWebUiSnapshot());
+        if (!CompactWebUiHost.PostSnapshot(_webView, BuildWebUiSnapshot()))
+        {
+            _chrome.Invalidate();
+        }
     }
 
     private void PushWebUiStreamDelta(string text)
@@ -428,24 +437,23 @@ public partial class QuickSearchWindow
                     _ => "dim",
                 };
 
-        var routeMenu = CompactWebUiHost.BuildRouteMenuSnapshot(includeComparison: false);
-        var styleMenu = CompactWebUiHost.BuildStyleMenuSnapshot(hasAiComparisonRoute: false);
-        var languageMenu = CompactWebUiHost.BuildLanguageMenuSnapshot();
+        var sendChrome = _chrome.Refresh(null, isHighContrast);
 
         return new
         {
             type = "snapshot",
+            revealSeq = _reveal.Sequence,
             theme = ThemeService.IsDark ? "dark" : "light",
             highContrast = isHighContrast,
             mode = _windowMode == QuickSearchWindowMode.Expanded ? "expanded" : "compact",
             pinned = PinToggle?.IsChecked == true,
-            engineBrandKey = CompactWebUiHost.MapCompactBrandKey(TranslationPanelWindow.ResolveCurrentSingleBrandKey()),
+            engineBrandKey = _chrome.BrandKey,
             engineLabel = RouteSelectorLabel?.Text ?? "选择模型",
             engineTooltip = RouteSelectorButton?.ToolTip as string,
             routeBusy = _switchingRoute,
-            routeMenu,
-            styleMenu,
-            languageMenu,
+            routeMenu = sendChrome ? CompactWebUiHost.BuildRouteMenuSnapshot(false) : null,
+            styleMenu = sendChrome ? CompactWebUiHost.BuildStyleMenuSnapshot(_chrome.HasAiComparisonRoute) : null,
+            languageMenu = sendChrome ? CompactWebUiHost.BuildLanguageMenuSnapshot() : null,
             query = queryText,
             sourceLang = new
             {
@@ -491,26 +499,20 @@ public partial class QuickSearchWindow
             glossaryHits = CompactWebUiHost.ResolveGlossaryHits(_state.CurrentQuery),
             footer = new
             {
-                statusText = FooterStatus?.Text ?? _state.StatusText,
+                statusText = _state.Stage == QuickSearchUiStage.Streaming
+                    ? _state.PendingNotice ?? _pendingStyleNotice ?? _state.StatusText
+                    : FooterStatus?.Text ?? _state.StatusText,
                 statusTone,
                 showEnableAiLivePrompt = EnableAiLiveButton?.Visibility == Visibility.Visible,
                 latencyText = RouteLatencyBadge?.Visibility == Visibility.Visible ? RouteLatencyText?.Text : null,
                 latencyTooltip = RouteLatencyBadge?.ToolTip as string,
             },
-            hotkeys = CompactWebUiHost.BuildHotkeysSnapshot(),
+            hotkeys = sendChrome ? CompactWebUiHost.BuildHotkeysSnapshot() : null,
         };
     }
 
-    private void ApplyWebUiCompactLayoutHeight(double contentHeightDip)
+    private double CompactLayoutHeight(double contentHeightDip)
     {
-        if (_isClosed || !IsWebUiActive || _windowMode != QuickSearchWindowMode.Compact || IsInDpiTransition)
-        {
-            return;
-        }
-        if (!double.IsFinite(contentHeightDip) || contentHeightDip <= 0)
-        {
-            return;
-        }
         _lastWebUiCompactContentHeight = contentHeightDip;
         var cursor = ScreenGeometry.CursorPixels();
         var workArea = ScreenGeometry.WorkAreaForPixel(cursor);
@@ -518,7 +520,14 @@ public partial class QuickSearchWindow
         var scaleY = scale.Y > 0 ? scale.Y : 1.0;
         var workAreaHeightDip = workArea.Height / scaleY;
         var maxAllowed = Math.Min(CompactWindowMaxHeight, Math.Max(110, workAreaHeightDip - 40));
-        var targetHeight = Math.Clamp(Math.Ceiling(contentHeightDip) + 2.0, 82.0, maxAllowed);
+        return Math.Clamp(Math.Ceiling(contentHeightDip) + 2.0, 82.0, maxAllowed);
+    }
+
+    private void ApplyWebUiCompactLayoutHeight(double contentHeightDip)
+    {
+        if (_isClosed || !IsWebUiActive || _windowMode != QuickSearchWindowMode.Compact ||
+            IsInDpiTransition || !double.IsFinite(contentHeightDip) || contentHeightDip <= 0) return;
+        var targetHeight = CompactLayoutHeight(contentHeightDip);
         if (SizeToContent == SizeToContent.Manual && Math.Abs(Height - targetHeight) < 1.0)
         {
             return;
@@ -576,11 +585,23 @@ public partial class QuickSearchWindow
                 {
                     SetCompactWindowWidth(WebUiCompactWidth);
                 }
+                _chrome.Invalidate();
                 PushWebUiSnapshot();
+                if (IsPrewarming)
+                {
+                    FlushQueuedWebUiSnapshot();
+                    _reveal.FinishPrewarm();
+                    break;
+                }
                 OnWebUiFocusRequested();
                 break;
 
+            case "revealReady":
+                _reveal.Acknowledge(root);
+                break;
+
             case "layoutHeight":
+                if (!IsVisible || IsPrewarming || _reveal.Pending) break;
                 if (root.TryGetProperty("height", out var hEl) && hEl.TryGetDouble(out var hVal))
                 {
                     ApplyWebUiCompactLayoutHeight(hVal);

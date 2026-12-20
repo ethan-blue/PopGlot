@@ -52,6 +52,7 @@ internal static partial class CompactWebUiHost
     private static readonly JsonSerializerOptions BridgeJsonOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull,
     };
 
     internal static bool IsDisabledByEnvironment() =>
@@ -311,11 +312,11 @@ internal static partial class CompactWebUiHost
         }
     }
 
-    internal static void PostSnapshot<T>(WebView2? view, T snapshot)
+    internal static bool PostSnapshot<T>(WebView2? view, T snapshot)
     {
         if (view?.CoreWebView2 is not { } core)
         {
-            return;
+            return false;
         }
         try
         {
@@ -325,102 +326,150 @@ internal static partial class CompactWebUiHost
             }
             var json = JsonSerializer.Serialize(snapshot, BridgeJsonOptions);
             core.PostWebMessageAsJson(json);
+            return true;
         }
         catch
         {
             // Ignore transient disposal races on window teardown.
+            return false;
         }
     }
 
-    /// <summary>
-    /// Suspends a hidden WebView2 renderer process after an idle delay to reclaim
-    /// resting RAM, and resumes it immediately when the host window becomes visible.
-    /// </summary>
-    internal sealed class WebViewIdleSuspender(Window owner, Func<WebView2?> webViewAccessor, TimeSpan? delay = null) : IDisposable
+    // Owned by one compact window. A hidden window may still receive a queued
+    // acknowledgement from its previous lifetime, so never recycle sequence IDs.
+    internal sealed class CompactReveal
     {
-        private readonly Window _owner = owner;
-        private readonly Func<WebView2?> _webViewAccessor = webViewAccessor;
-        private readonly TimeSpan _delay = delay ?? TimeSpan.FromMinutes(30);
-        private CancellationTokenSource? _idleCts;
-        private bool _disposed;
+        private readonly System.Windows.Threading.DispatcherTimer _timer =
+            new(System.Windows.Threading.DispatcherPriority.Render);
+        private Window? _owner;
+        private Action<double>? _place;
+        private Action? _onRevealed;
+        private long _sequence;
+        private bool _showActivated;
 
-        internal void OnVisibilityChanged(bool isVisible)
+        internal CompactReveal() => _timer.Tick += (_, _) => Complete(0);
+
+        internal bool Prewarming { get; private set; }
+        internal bool Pending => _place is not null;
+        internal long? Sequence => Pending ? _sequence : null;
+
+        internal void Prewarm(Window owner)
         {
-            if (_disposed) return;
-            CancelTimer();
-
-            if (isVisible)
+            _showActivated = owner.ShowActivated;
+            owner.ShowActivated = false;
+            owner.ShowInTaskbar = false;
+            new WindowInteropHelper(owner).EnsureHandle();
+            if (!SetWindowCloaked(owner, true))
             {
-                try
-                {
-                    var core = _webViewAccessor()?.CoreWebView2;
-                    if (core is { IsSuspended: true })
-                    {
-                        core.Resume();
-                    }
-                }
-                catch
-                {
-                }
-                return;
+                owner.ShowActivated = _showActivated;
+                return; // Never risk showing a background window on an unsupported desktop.
             }
-
-            if (App.SuppressStartupForTests)
-            {
-                return;
-            }
-
-            var cts = new CancellationTokenSource();
-            _idleCts = cts;
-            _ = SuspendAfterDelayAsync(cts.Token);
+            Prewarming = true;
+            _owner = owner;
+            _timer.Interval = TimeSpan.FromSeconds(10);
+            _timer.Start();
+            owner.Show();
         }
 
-        private async Task SuspendAfterDelayAsync(CancellationToken token)
+        internal void FinishPrewarm()
         {
+            if (!Prewarming || _owner is not { } owner) return;
+            _timer.Stop();
+            owner.Hide(); // Keep the HWND cloaked until a real summon.
+            owner.ShowActivated = _showActivated;
+            Prewarming = false;
+            _owner = null;
+        }
+
+        internal void Begin(Window owner, Action<double> place, Action? onRevealed = null)
+        {
+            FinishPrewarm();
+            Cancel();
+            new WindowInteropHelper(owner).EnsureHandle();
+            SetWindowCloaked(owner, true);
+            _owner = owner;
+            _place = place;
+            _onRevealed = onRevealed;
+            ++_sequence;
+            _timer.Interval = TimeSpan.FromMilliseconds(60);
+            _timer.Start();
+        }
+
+        internal void Acknowledge(JsonElement message)
+        {
+            if (Pending && message.TryGetProperty("seq", out var token) &&
+                token.TryGetInt64(out var seq) && seq == _sequence &&
+                message.TryGetProperty("height", out var value) &&
+                value.TryGetDouble(out var height) && double.IsFinite(height) && height > 0)
+            {
+                Complete(height);
+            }
+        }
+
+        private void Complete(double height)
+        {
+            if (Prewarming)
+            {
+                FinishPrewarm();
+                return;
+            }
+            if (_owner is not { } owner || _place is null) return;
+            var onRevealed = _onRevealed;
             try
             {
-                await Task.Delay(_delay, token).ConfigureAwait(false);
-                if (token.IsCancellationRequested || _disposed) return;
-
-                await _owner.Dispatcher.InvokeAsync(async () =>
-                {
-                    if (token.IsCancellationRequested || _disposed || _owner.IsVisible) return;
-                    try
-                    {
-                        var core = _webViewAccessor()?.CoreWebView2;
-                        if (core is { IsSuspended: false })
-                        {
-                            _ = await core.TrySuspendAsync();
-                        }
-                    }
-                    catch
-                    {
-                        // Older runtimes or transient teardown states: ignore cleanly.
-                    }
-                });
+                if (owner.IsVisible) _place(height);
             }
-            catch (OperationCanceledException)
+            finally
             {
+                Cancel();
+                SetWindowCloaked(owner, false);
             }
-            catch
-            {
-            }
+            if (owner.IsVisible && owner.IsActive) onRevealed?.Invoke();
         }
 
-        private void CancelTimer()
+        internal void Cancel()
         {
-            var prev = Interlocked.Exchange(ref _idleCts, null);
-            if (prev is not null)
-            {
-                try { prev.Cancel(); } catch { }
-                prev.Dispose();
-            }
+            _timer.Stop();
+            _place = null;
+            _onRevealed = null;
+            _owner = null;
+            Prewarming = false;
         }
+    }
 
-        public void Dispose()
+    internal sealed class ChromeCache
+    {
+        private static int _shellRevision;
+        private readonly record struct Stamp(int Profiles, int Glossary, int Shell, int Custom,
+            string? Style, string Comparison, bool Dark, bool HighContrast);
+        private Stamp? _sent;
+
+        static ChromeCache() => ShellSettingsStore.Changed += () => Interlocked.Increment(ref _shellRevision);
+
+        internal string BrandKey { get; private set; } = "";
+        internal string RouteLabel { get; private set; } = "";
+        internal string ModelTag { get; private set; } = "";
+        internal bool HasAiComparisonRoute { get; private set; }
+
+        internal void Invalidate() => _sent = null;
+
+        internal bool Refresh(ComparisonSettings? comparison, bool highContrast)
         {
-            _disposed = true;
-            CancelTimer();
+            var key = comparison?.Engines is { } engines
+                ? string.Join("\u001f", engines.Select(e => e.CanonicalKey)) : "";
+            var stamp = new Stamp(ProfileManager.Revision, GlossaryStore.Revision,
+                Volatile.Read(ref _shellRevision), CustomTranslationApi.Revision,
+                TranslationStyleMenu.ActiveIdentity(), key, ThemeService.IsDark, highContrast);
+            if (_sent == stamp) return false;
+
+            HasAiComparisonRoute = HasAnyAiComparisonRoute(comparison);
+            BrandKey = MapCompactBrandKey(TranslationPanelWindow.ResolveCurrentSingleBrandKey());
+            var route = TextRouteMenu.ReadCurrent();
+            RouteLabel = route.Label;
+            var model = route.Profile is { } p ? TextRouteMenu.CompactModelName(TextRouteMenu.ModelName(p)) : "";
+            ModelTag = string.Equals(model, route.Label, StringComparison.OrdinalIgnoreCase) ? "" : model;
+            _sent = stamp;
+            return true;
         }
     }
 
@@ -1232,17 +1281,18 @@ internal static partial class CompactWebUiHost
     private static WebUiHotkeySpec ToSpec(HotkeyBinding binding) =>
         binding.IsValid ? new(binding.Modifiers, binding.VirtualKey) : new(0, 0);
 
-    internal static void SetWindowCloaked(Window window, bool cloaked)
+    internal static bool SetWindowCloaked(Window window, bool cloaked)
     {
         try
         {
             var hwnd = new WindowInteropHelper(window).Handle;
-            if (hwnd == nint.Zero) return;
+            if (hwnd == nint.Zero) return false;
             var value = cloaked ? 1 : 0;
-            _ = NativeMethods.DwmSetWindowAttribute(hwnd, NativeMethods.DwmwaCloak, ref value, sizeof(int));
+            return NativeMethods.DwmSetWindowAttribute(hwnd, NativeMethods.DwmwaCloak, ref value, sizeof(int)) >= 0;
         }
         catch
         {
+            return false;
         }
     }
 

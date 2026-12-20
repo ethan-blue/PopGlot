@@ -10,7 +10,14 @@ namespace PopGlot.Windows;
 public partial class TranslationPanelWindow
 {
     private WebView2? _webView;
-    private CompactWebUiHost.WebViewIdleSuspender? _webUiIdleSuspender;
+    private readonly CompactWebUiHost.CompactReveal _reveal = new();
+    private readonly CompactWebUiHost.ChromeCache _chrome = new();
+    internal bool IsPrewarming => _reveal.Prewarming;
+
+    internal void BeginBackgroundPrewarm()
+    {
+        if (_webUiEnabled && !App.SuppressStartupForTests) _reveal.Prewarm(this);
+    }
     private CancellationTokenSource? _webUiCts;
     private readonly bool _webUiEnabled = CompactWebUiHost.ShouldAutoEnableByDefault();
     private bool _webUiInitializing;
@@ -111,34 +118,9 @@ public partial class TranslationPanelWindow
         {
             return;
         }
-        if (isVisible)
+        if (!isVisible)
         {
-            EnsureFloatingWidthHealthy();
-            if (_webUiPageReady && _webView is not null)
-            {
-                if (_webUiSnapshotQueued)
-                {
-                    FlushQueuedWebUiSnapshot();
-                }
-                WebUiHostContainer?.UpdateLayout();
-                CompactWebUiHost.PostSnapshot(_webView, new { type = "syncLayout" });
-            }
-            // Post-Show Render pass ensures the nested WebView2 HwndHost viewport
-            // snaps to the live DIP width after hidden reuse or cross-DPI moves.
-            _ = Dispatcher.BeginInvoke(DispatcherPriority.Render, new Action(() =>
-            {
-                if (_closing || !IsVisible) return;
-                EnsureFloatingWidthHealthy();
-                _webView?.InvalidateMeasure();
-                WebUiHostContainer?.UpdateLayout();
-                if (_webUiPageReady && _webView is not null)
-                {
-                    CompactWebUiHost.PostSnapshot(_webView, new { type = "syncLayout" });
-                }
-            }));
-        }
-        else
-        {
+            _reveal.Cancel();
             SetWebUiPopoverOpen(false);
             if (_webUiPageReady && _webView is not null)
             {
@@ -148,8 +130,6 @@ public partial class TranslationPanelWindow
                 CompactWebUiHost.PostSnapshot(_webView, new { type = "resetForHide" });
             }
         }
-        _webUiIdleSuspender ??= new CompactWebUiHost.WebViewIdleSuspender(this, () => _webView);
-        _webUiIdleSuspender.OnVisibilityChanged(isVisible);
     }
 
     private void DisposeWebUi()
@@ -157,8 +137,7 @@ public partial class TranslationPanelWindow
         SetWebUiPopoverOpen(false);
         _webUiPageReady = false;
         _webUiReady = false;
-        _webUiIdleSuspender?.Dispose();
-        _webUiIdleSuspender = null;
+        _reveal.Cancel();
         var cts = _webUiCts;
         _webUiCts = null;
         if (cts is not null)
@@ -279,6 +258,7 @@ public partial class TranslationPanelWindow
 
     private void ShowWebUiFailure()
     {
+        _reveal.FinishPrewarm();
         _webUiFailed = true;
         _webUiReady = false;
         _webUiPageReady = false;
@@ -321,16 +301,12 @@ public partial class TranslationPanelWindow
 
     private void ResetWebUiFloatingGeometryForReuse()
     {
-        if (IsWebUiActive)
+        if (_webUiEnabled && !_webUiFailed)
         {
             MinWidth = MinFloatingWidthDip;
             Width = DefaultFloatingWidthDip;
             if (MinHeight > 112) MinHeight = 112;
             Height = Math.Max(MinHeight, ReuseInitialHeightDip);
-            if (_webView is not null && _webUiPageReady)
-            {
-                CompactWebUiHost.PostSnapshot(_webView, new { type = "syncLayout" });
-            }
         }
         else
         {
@@ -350,35 +326,26 @@ public partial class TranslationPanelWindow
         if (MinHeight > 112) MinHeight = 112;
     }
 
-    private void ApplyWebUiFloatingLayoutHeight(double contentHeightDip)
+    private double FloatingLayoutHeight(double contentHeightDip)
     {
-        if (_closing || !IsWebUiActive || !double.IsFinite(contentHeightDip) || contentHeightDip <= 0)
-        {
-            return;
-        }
-        var cursor = ScreenGeometry.CursorPixels();
-        var workArea = ScreenGeometry.WorkAreaForPixel(cursor);
-        var scale = ScreenGeometry.ScaleOfMonitorAtPixel(cursor);
+        var workArea = ScreenGeometry.WorkAreaForAnchor(_anchorPixels);
+        var scale = ScreenGeometry.ScaleOfMonitorAtPixel(new Point(_anchorPixels.Left, _anchorPixels.Top));
         var scaleY = scale.Y > 0 ? scale.Y : 1.0;
         var workAreaHeightDip = workArea.Height / scaleY;
         var maxAllowed = Math.Min(520.0, Math.Max(160.0, workAreaHeightDip - 48.0));
-        var targetHeight = Math.Clamp(Math.Ceiling(contentHeightDip) + 2.0, 114.0, maxAllowed);
+        return Math.Clamp(Math.Ceiling(contentHeightDip) + 2.0, 114.0, maxAllowed);
+    }
+
+    private void ApplyWebUiFloatingLayoutHeight(double contentHeightDip)
+    {
+        if (_closing || !IsWebUiActive || !double.IsFinite(contentHeightDip) || contentHeightDip <= 0) return;
+        var targetHeight = FloatingLayoutHeight(contentHeightDip);
         if (Math.Abs(Height - targetHeight) >= 1.0)
         {
             Height = targetHeight;
         }
     }
 
-
-    private void FlushWebUiSnapshotNow()
-    {
-        _webUiSnapshotQueued = false;
-        if (_closing || !_webUiEnabled || !_webUiPageReady || _webView is null)
-        {
-            return;
-        }
-        CompactWebUiHost.PostSnapshot(_webView, BuildWebUiSnapshot());
-    }
 
     private void PushWebUiSnapshot()
     {
@@ -405,7 +372,10 @@ public partial class TranslationPanelWindow
         {
             return;
         }
-        CompactWebUiHost.PostSnapshot(_webView, BuildWebUiSnapshot());
+        if (!CompactWebUiHost.PostSnapshot(_webView, BuildWebUiSnapshot()))
+        {
+            _chrome.Invalidate();
+        }
     }
 
     private void PushWebUiStreamDelta(int cardIndex, string text, string? statusText = null)
@@ -451,6 +421,8 @@ public partial class TranslationPanelWindow
         }
         var glossaryHits = CompactWebUiHost.ResolveGlossaryHits(sourceText);
 
+        var effectiveComparison = GetEffectiveComparisonSettings();
+        var sendChrome = _chrome.Refresh(effectiveComparison, isHighContrast);
         var cards = _comparisonActive && _comparisonTabs.Count > 0
             ? BuildComparisonWebCards(glossaryHits)
             : [BuildSingleWebCard(glossaryHits)];
@@ -470,16 +442,12 @@ public partial class TranslationPanelWindow
         var statusTone = ResolveFooterStatusTone();
         var routeLabel = RouteSelectorLabel?.Text ?? "模型";
         var styleLabel = StyleSelectorLabel?.Text ?? "准确";
-        var effectiveComparison = GetEffectiveComparisonSettings();
-        var hasAiComparisonRoute = CompactWebUiHost.HasAnyAiComparisonRoute(effectiveComparison);
-        var routeMenu = CompactWebUiHost.BuildRouteMenuSnapshot(includeComparison: true, effectiveComparison: effectiveComparison);
-        var styleMenu = CompactWebUiHost.BuildStyleMenuSnapshot(hasAiComparisonRoute: hasAiComparisonRoute);
-        var languageMenu = CompactWebUiHost.BuildLanguageMenuSnapshot();
-        var styleEnabled = StyleSelectorButton?.IsEnabled == true || hasAiComparisonRoute;
+        var styleEnabled = StyleSelectorButton?.IsEnabled == true || _chrome.HasAiComparisonRoute;
 
         return new
         {
             type = "snapshot",
+            revealSeq = _reveal.Sequence,
             theme = ThemeService.IsDark ? "dark" : "light",
             highContrast = isHighContrast,
             pinned = PinToggle?.IsChecked == true,
@@ -511,12 +479,13 @@ public partial class TranslationPanelWindow
             batchBanner,
             cards,
             translateKeyName = InterfaceKeys.TranslateKeyName,
-            routeMenu,
-            styleMenu,
-            languageMenu,
+            routeMenu = sendChrome ? CompactWebUiHost.BuildRouteMenuSnapshot(true, effectiveComparison) : null,
+            styleMenu = sendChrome ? CompactWebUiHost.BuildStyleMenuSnapshot(_chrome.HasAiComparisonRoute) : null,
+            languageMenu = sendChrome ? CompactWebUiHost.BuildLanguageMenuSnapshot() : null,
             footer = new
             {
-                statusText = StatusText?.Text ?? string.Empty,
+                statusText = !_comparisonActive && _gate.Stage == TranslationPanelStage.Streaming && _lastStreamRenderTicks != 0
+                    ? "正在生成…" : StatusText?.Text ?? string.Empty,
                 statusTone,
                 routeText = RouteText?.Text ?? string.Empty,
                 routeTooltip = RouteText?.ToolTip as string,
@@ -529,7 +498,7 @@ public partial class TranslationPanelWindow
                 routeBusy = _switchingRoute,
             },
             speaking = TtsService.IsSpeaking,
-            hotkeys = CompactWebUiHost.BuildHotkeysSnapshot(),
+            hotkeys = sendChrome ? CompactWebUiHost.BuildHotkeysSnapshot() : null,
         };
     }
 
@@ -560,15 +529,8 @@ public partial class TranslationPanelWindow
 
     private object BuildSingleWebCard(WebUiGlossaryHit[] glossaryHits)
     {
-        var brandKey = CompactWebUiHost.MapCompactBrandKey(ResolveCurrentSingleBrandKey());
-        var route = TextRouteMenu.ReadCurrent();
-        var modelTag = route.Profile is { } p
-            ? TextRouteMenu.CompactModelName(TextRouteMenu.ModelName(p))
-            : string.Empty;
-        if (string.Equals(modelTag, route.Label, StringComparison.OrdinalIgnoreCase))
-        {
-            modelTag = string.Empty;
-        }
+        var brandKey = _chrome.BrandKey;
+        var modelTag = _chrome.ModelTag;
 
         var stage = _gate.Stage switch
         {
@@ -604,7 +566,7 @@ public partial class TranslationPanelWindow
         var hasEdit = _webUiEditedTranslations.TryGetValue(0, out var singleEdited);
         var cardText = hasEdit ? singleEdited! : (_translation ?? string.Empty);
         var hasUsableText = !string.IsNullOrWhiteSpace(cardText);
-        var isMarkdown = stage == "completed" && TranslationRichBox?.Visibility == Visibility.Visible && !hasEdit;
+        var isMarkdown = stage == "completed" && _translationIsMarkdown && !hasEdit;
         var explanationText = ExplanationBox?.Visibility == Visibility.Visible ? ExplanationText?.Text : null;
         var warningText = WarningBox?.Visibility == Visibility.Visible ? WarningText?.Text : null;
         var protectedTerms = TermsList?.Visibility == Visibility.Visible && TermsList.ItemsSource is IEnumerable<string> terms
@@ -620,7 +582,7 @@ public partial class TranslationPanelWindow
             index = 0,
             selected = true,
             brandKey,
-            displayName = string.IsNullOrWhiteSpace(EngineBadge?.Text) ? route.Label : EngineBadge.Text,
+            displayName = string.IsNullOrWhiteSpace(EngineBadge?.Text) ? _chrome.RouteLabel : EngineBadge.Text,
             modelTag,
             stage,
             expanded = true,
@@ -708,7 +670,7 @@ public partial class TranslationPanelWindow
             var hasBaseWriteBack = hasBaseActions && ReplaceInSourceWindowRequested is not null;
             var canEdit = tab.Stage is ComparisonSlotStage.Completed or ComparisonSlotStage.Partial or ComparisonSlotStage.Cancelled &&
                 (hasBaseCopy || hasEdit);
-            var isMarkdown = tab.Stage == ComparisonSlotStage.Completed && tab.BodyRichBox.Visibility == Visibility.Visible && !hasEdit;
+            var isMarkdown = tab.Stage == ComparisonSlotStage.Completed && !hasEdit;
             var explanation = tab.BodyExplanation.Visibility == Visibility.Visible
                 ? tab.BodyExplanation.Text
                 : (tab.BodyErrorRow.Visibility == Visibility.Visible ? tab.BodyErrorHint.Text : null);
@@ -725,7 +687,12 @@ public partial class TranslationPanelWindow
                 modelTag,
                 stage,
                 expanded = tab.IsExpanded,
-                statusText = tab.StatusLabel.Text ?? string.Empty,
+                statusText = tab.Stage switch
+                {
+                    ComparisonSlotStage.Waiting => "等待中",
+                    ComparisonSlotStage.Streaming => "翻译中…",
+                    _ => tab.StatusLabel.Text ?? string.Empty,
+                },
                 statusTooltip = tab.StatusLabel.ToolTip as string,
                 statusTone = tone,
                 copied = tab.WasAutoCopied || _copiedComparisonCardIndex == tab.Index,
@@ -825,7 +792,14 @@ public partial class TranslationPanelWindow
                     WebUiHostContainer.Visibility = Visibility.Visible;
                 }
                 ApplyWebUiFloatingDimensions();
+                _chrome.Invalidate();
                 PushWebUiSnapshot();
+                if (IsPrewarming)
+                {
+                    FlushQueuedWebUiSnapshot();
+                    _reveal.FinishPrewarm();
+                    break;
+                }
                 if (_readyForKeyboard && _webView is not null && IsActive)
                 {
                     _webView.Focusable = true;
@@ -833,7 +807,12 @@ public partial class TranslationPanelWindow
                 }
                 break;
 
+            case "revealReady":
+                _reveal.Acknowledge(root);
+                break;
+
             case "layoutHeight":
+                if (!IsVisible || IsPrewarming || _reveal.Pending) break;
                 if (root.TryGetProperty("height", out var hEl) && hEl.TryGetDouble(out var hVal))
                 {
                     ApplyWebUiFloatingLayoutHeight(hVal);

@@ -141,6 +141,55 @@ internal static class CompactPopoverUiTests
         }
     }
 
+    private static void CheckWarmReveal(Window window, Action warm, Action show,
+        Func<bool> ready, Func<CoreWebView2?> getCore)
+    {
+        Pump(); // Drain Application.Startup while startup suppression is still set.
+        var suppressed = App.SuppressStartupForTests;
+        try
+        {
+            App.SuppressStartupForTests = false;
+            warm();
+            PumpUntil(() => ready() && !window.IsVisible, "Prewarm must hide the ready surface");
+            Assert(!window.IsActive && !window.ShowInTaskbar, "Prewarm must not activate or add a taskbar tab");
+            var core = getCore()!;
+            long acknowledged = 0;
+            core.WebMessageReceived += (_, args) =>
+            {
+                using var json = System.Text.Json.JsonDocument.Parse(args.WebMessageAsJson);
+                var message = json.RootElement;
+                if (message.TryGetProperty("type", out var type) && type.GetString() == "revealReady" &&
+                    message.GetProperty("height").GetDouble() > 0)
+                {
+                    acknowledged = message.GetProperty("seq").GetInt64();
+                }
+            };
+            Eval(core, """
+                window.chrome.webview.addEventListener('message', ({data}) => {
+                    if (data.type === 'snapshot' && data.revealSeq) {
+                        window.lastReveal = data.revealSeq;
+                        window.resentChrome = ['routeMenu', 'styleMenu', 'languageMenu', 'hotkeys']
+                            .some(key => key in data);
+                    }
+                })
+                """);
+            show();
+            WaitDom(core, "window.lastReveal > 0", "Warm summon must send a reveal sequence");
+            Assert(Eval(core, "window.resentChrome") == "false", "Warm session must reuse static chrome");
+            Eval(core, "window.previousReveal = window.lastReveal");
+            window.Hide();
+            show();
+            WaitDom(core, "window.lastReveal > window.previousReveal", "Re-show must advance the reveal sequence");
+            var sequence = long.Parse(Eval(core, "window.lastReveal"), System.Globalization.CultureInfo.InvariantCulture);
+            PumpUntil(() => acknowledged == sequence, "Renderer must acknowledge the current measured frame");
+            Assert(ReferenceEquals(core, getCore()), "Re-show must keep the same renderer");
+        }
+        finally
+        {
+            App.SuppressStartupForTests = suppressed;
+        }
+    }
+
     private static void VerifyFloatingPanelPopovers(string root, string profileId)
     {
         var dir = Path.Combine(root, $"fp-pop-{Guid.NewGuid():N}");
@@ -160,9 +209,8 @@ internal static class CompactPopoverUiTests
 
         try
         {
-            panel.Show();
-            PumpUntil(() => panel.IsWebUiActive && panel.WebViewForTest?.CoreWebView2 is not null,
-                "Floating panel WebView2 surface did not become ready");
+            CheckWarmReveal(panel, panel.BeginBackgroundPrewarm, panel.Show,
+                () => panel.IsWebUiActive, () => panel.WebViewForTest?.CoreWebView2);
             var core = panel.WebViewForTest!.CoreWebView2!;
 
             // 1. Click route button -> opens unified WebUI route popover (not legacy WPF menu)
@@ -250,9 +298,8 @@ internal static class CompactPopoverUiTests
 
         try
         {
-            qs.Show();
-            PumpUntil(() => qs.IsWebUiActive && qs.WebViewForTest?.CoreWebView2 is not null,
-                "QuickSearch WebView2 surface did not become ready");
+            CheckWarmReveal(qs, qs.BeginBackgroundPrewarm, qs.Show,
+                () => qs.IsWebUiActive, () => qs.WebViewForTest?.CoreWebView2);
             var core = qs.WebViewForTest!.CoreWebView2!;
 
             // 1. Compact mode route popover opens and expands height cleanly
