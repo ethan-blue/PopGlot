@@ -63,6 +63,29 @@ internal static partial class CoreBridge
     }
 
     /// <summary>
+    /// Releases idle Rust HTTP transport clients (both the global draft pool
+    /// and the active AppCore client) when the host shell parks in the tray.
+    /// Best-effort: never throws.
+    /// </summary>
+    internal static void TrimIdleResources()
+    {
+        try
+        {
+            _ = NativeMethods.TrimIdleResources();
+        }
+        catch (Exception)
+        {
+            // Idle trimming is best-effort and must never disrupt the host shell.
+        }
+    }
+
+    private static partial class NativeMethods
+    {
+        [LibraryImport(LibraryName, EntryPoint = "popglot_trim_idle_resources")]
+        internal static partial int TrimIdleResources();
+    }
+
+    /// <summary>
     /// Configures the Rust core's outbound HTTP/HTTPS/SOCKS5 proxy policy
     /// (<c>Direct</c> | <c>System</c> | <c>Custom</c>) and immediately evicts
     /// stale pooled clients so changes take effect without restarting.
@@ -165,7 +188,10 @@ internal static partial class CoreBridge
         {
             await Task.Run(() =>
             {
-                lock (SettingsGate) SaveSettings(update(GetSettings()));
+                // SaveQueue already serializes concurrent writers; avoid holding
+                // SettingsGate across SaveSettings so LanguagePairChanged never
+                // fires while SettingsGate is locked.
+                SaveSettings(update(GetSettings()));
             }).ConfigureAwait(false);
         }
         finally { SaveQueue.Release(); }
@@ -861,7 +887,8 @@ internal static partial class CoreBridge
         var reqId = requestId ?? Guid.NewGuid().ToString("N");
         var draftJson = JsonSerializer.Serialize(draftSettings, JsonOptions);
         var imageBase64 = Convert.ToBase64String(image);
-        var effectiveKey = string.IsNullOrWhiteSpace(visionApiKey) ? string.Empty : visionApiKey;
+        var effectiveTextKey = string.IsNullOrWhiteSpace(textApiKey) ? string.Empty : textApiKey;
+        var effectiveVisionKey = string.IsNullOrWhiteSpace(visionApiKey) ? string.Empty : visionApiKey;
         var activeBuffer = buffer ?? new TranslationStreamBuffer(
             sessionId ?? Guid.NewGuid().ToString("N"),
             reqId,
@@ -876,11 +903,11 @@ internal static partial class CoreBridge
                 activeBuffer,
                 (cb, userData) => hasPreference
                     ? NativeMethods.TranslateVisionDraftStreamV2(
-                        effectiveKey, effectiveKey, draftJson, "image/png", imageBase64,
+                        effectiveTextKey, effectiveVisionKey, draftJson, "image/png", imageBase64,
                         sourceLang, targetLang, reqId,
                         style, promptTemplate, preferenceNote, cb, userData)
                     : NativeMethods.TranslateVisionDraftStreamV1(
-                        effectiveKey, effectiveKey, draftJson, "image/png", imageBase64,
+                        effectiveTextKey, effectiveVisionKey, draftJson, "image/png", imageBase64,
                         sourceLang, targetLang, reqId, cb, userData),
                 reqId,
                 cancellationToken);

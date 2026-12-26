@@ -12,18 +12,18 @@ Select text, double-press `Ctrl+C` (`Ctrl+C+C`), and the translation appears nex
 
 两个包都自带 .NET 10 运行时，Windows 10 / 11 x64 可直接运行。
 
-[![下载安装包](docs/badges/download-setup.svg)](https://github.com/ethan-blue/PopGlot/releases/download/v0.2.4/PopGlot-v0.2.4-win-x64-setup.exe)
-[![下载便携包](docs/badges/download-portable.svg)](https://github.com/ethan-blue/PopGlot/releases/download/v0.2.4/PopGlot-v0.2.4-win-x64.zip)
+[![下载安装包](docs/badges/download-setup.svg)](https://github.com/ethan-blue/PopGlot/releases/download/v0.2.5/PopGlot-v0.2.5-win-x64-setup.exe)
+[![下载便携包](docs/badges/download-portable.svg)](https://github.com/ethan-blue/PopGlot/releases/download/v0.2.5/PopGlot-v0.2.5-win-x64.zip)
 
 | 形态 | 文件 | 说明 |
 | --- | --- | --- |
-| 安装包 | `PopGlot-v0.2.4-win-x64-setup.exe` | 安装向导、开始菜单和卸载入口。升级时直接运行新安装包，会原地覆盖旧版本。 |
-| 便携 zip | `PopGlot-v0.2.4-win-x64.zip` | 解压后运行 `PopGlot.exe`，不写注册表。 |
+| 安装包 | `PopGlot-v0.2.5-win-x64-setup.exe` | 安装向导、开始菜单和卸载入口。升级时直接运行新安装包，会原地覆盖旧版本。 |
+| 便携 zip | `PopGlot-v0.2.5-win-x64.zip` | 解压后运行 `PopGlot.exe`，不写注册表。 |
 
 安装包没有数字签名，首次运行会出现 SmartScreen 提示，点「更多信息」→「仍要运行」。文件大小和 SHA256 以发布页为准，可以用下面的命令核对：
 
 ```powershell
-(Get-FileHash .\PopGlot-v0.2.4-win-x64-setup.exe -Algorithm SHA256).Hash.ToLower()
+(Get-FileHash .\PopGlot-v0.2.5-win-x64-setup.exe -Algorithm SHA256).Hash.ToLower()
 ```
 
 结果和发布页同名的 `.sha256` 文件比对。历史版本见 [Releases](https://github.com/ethan-blue/PopGlot/releases)。
@@ -96,11 +96,10 @@ Select text, double-press `Ctrl+C` (`Ctrl+C+C`), and the translation appears nex
 4. 想要更好的质量：到「引擎 → + 添加」选服务商预设，填地址和 Key，测试通过后保存。
 5. 想彻底断网：打开「安全离线模式」，本机的 Ollama / LM Studio 照常可用。
 
-## 0.2.4 的变化
+## 0.2.5 的变化
 
-- **快捷键呼出零闪烁与热路径提速**：划词浮窗与极速查词启用 DWM Cloak 隐身渲染、后台错峰预热与静态外壳缓存，消除呼出闪白与尺寸跳变；引入 UIA 优先划词取字、单线程常驻剪贴板工作器、独立低级钩子线程、`ShellSettings`/`Credential`/`Glossary` 零磁盘 I/O 缓存、直接内存位图 OCR 以及事件驱动 0 ms 首字流式输出。
-- **AI 传输层稳定性升级与原生协议栈瘦身**：移除 `vendor/genai` 源码快照并改为原生四协议 JSON 构建（净删减 33,000+ 行代码）；启用 HTTP/2 多路复用与保活、修复僵尸连接 `is_request()` 及空流早断/Cloudflare `520–524` 重试、流式显式禁用代理压缩缓冲（`Accept-Encoding: identity`）、优化系统提示词前缀缓存命中率，并在耗时悬浮提示中拆解响应头与首字耗时。
-- **隐私与可靠性加固**：修复位图 OCR 切语种时的隐私策略判断与句柄释放，为历史与生词损坏隔离增加 SHA-256 去重并兼容 UTF-16 BOM。
+- **超低常驻内存与低配机优化**：移除开机 4 路强制 WebView2 预热，三界面共用单个共享渲染进程，并引入两级空闲自动回收（25 秒挂起裁剪，60–120 秒深度释放回 **0 个 Chromium 进程**），托盘常驻工作集降低 **94%–97%**（~11–36 MB）、私有内存降低 **85%–90%**、空闲 CPU 降低 **85%**；同步优化 WPF 软渲染、`GC.ConserveMemory`、PaddleOCR 空闲卸载、单遍 UTF-8 词库加载（10k 词库加载快 3.8 倍）及 Rust FFI 线程池与 thin LTO 瘦身。
+- **24 项可靠性与核心 Bug 修复**：支持 WebView2 崩溃/被系统回收后自动自愈；防止文件锁或损坏 JSON 清空 AI 服务与术语配置；修复工作台折叠错误卡「重试」无效、复制快捷键无反应、设置页 4 个核心快捷键隐藏、`Ctrl+C+C` 翻译中锁死及剪贴板工具误触；补齐 TTS 与模型拉取超时自动回退、断屏防丢窗及 Rust SSE BOM / 空流重试错误传播。
 
 详细条目见 [CHANGELOG.md](CHANGELOG.md)。
 

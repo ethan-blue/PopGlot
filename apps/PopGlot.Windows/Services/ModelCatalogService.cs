@@ -139,7 +139,8 @@ internal static class ModelCatalogService
         ProviderSettings settings,
         string apiKey,
         CancellationToken cancellationToken = default,
-        HttpMessageHandler? testHandler = null)
+        HttpMessageHandler? testHandler = null,
+        TimeSpan? wholeRequestTimeout = null)
     {
         var endpointClass = ProviderSettings.ClassifyEndpoint(settings.ApiBaseUrl);
         if (endpointClass != EndpointClass.Loopback)
@@ -162,46 +163,66 @@ internal static class ModelCatalogService
         var (uri, request) = adapter.BuildRequest(settings, apiKey);
         using var ownedRequest = request;
         var stopwatch = Stopwatch.StartNew();
+        var timeout = wholeRequestTimeout ?? TimeSpan.FromSeconds(15);
         using var ownedClient = testHandler is not null
-            ? new HttpClient(testHandler) { Timeout = TimeSpan.FromSeconds(15) }
+            ? new HttpClient(testHandler) { Timeout = Timeout.InfiniteTimeSpan }
             : null;
         var httpClient = ownedClient ?? ProxyHttpClientFactory.GetClient(
             ProxyConfig.FromCurrentSettings(),
             TimeSpan.FromSeconds(5),
-            TimeSpan.FromSeconds(15));
-        // ResponseHeadersRead: the body (possibly gzip/brotli decompressed by
-        // the handler) must never be buffered wholesale by HttpClient — the
-        // 1 MiB cap is enforced below on the decoded stream itself, with or
-        // without a Content-Length header.
-        using var response = await httpClient.SendAsync(
-            ownedRequest,
-            HttpCompletionOption.ResponseHeadersRead,
-            cancellationToken);
+            timeout);
+        // Bound the ENTIRE exchange (headers + streamed body read) with one
+        // linked CTS so a server that stalls after sending HTTP 200 headers
+        // cannot pin ReadCappedAsync indefinitely.
+        using var wholeCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        wholeCts.CancelAfter(timeout);
+        var wholeToken = wholeCts.Token;
 
-        if (response.StatusCode == HttpStatusCode.Unauthorized)
+        string json;
+        try
         {
-            throw new InvalidOperationException("密钥无效或没有权限（HTTP 401），无法读取模型列表。");
-        }
-        if (response.StatusCode == HttpStatusCode.Forbidden)
-        {
-            throw new InvalidOperationException("服务拒绝了模型列表请求（HTTP 403）。");
-        }
-        if (response.StatusCode == HttpStatusCode.TooManyRequests)
-        {
-            throw new InvalidOperationException("模型列表请求被限流（HTTP 429），请稍后再试。");
-        }
-        response.EnsureSuccessStatusCode();
+            // ResponseHeadersRead: the body (possibly gzip/brotli decompressed by
+            // the handler) must never be buffered wholesale by HttpClient — the
+            // 1 MiB cap is enforced below on the decoded stream itself, with or
+            // without a Content-Length header.
+            using var response = await httpClient.SendAsync(
+                ownedRequest,
+                HttpCompletionOption.ResponseHeadersRead,
+                wholeToken).ConfigureAwait(false);
 
-        // Header-level fast rejection; a lying or absent Content-Length is
-        // still bounded by the streamed read below.
-        var contentLength = response.Content.Headers.ContentLength;
-        if (contentLength is > MaxResponseBytes)
+            if (response.StatusCode == HttpStatusCode.Unauthorized)
+            {
+                throw new InvalidOperationException("密钥无效或没有权限（HTTP 401），无法读取模型列表。");
+            }
+            if (response.StatusCode == HttpStatusCode.Forbidden)
+            {
+                throw new InvalidOperationException("服务拒绝了模型列表请求（HTTP 403）。");
+            }
+            if (response.StatusCode == HttpStatusCode.TooManyRequests)
+            {
+                throw new InvalidOperationException("模型列表请求被限流（HTTP 429），请稍后再试。");
+            }
+            response.EnsureSuccessStatusCode();
+
+            // Header-level fast rejection; a lying or absent Content-Length is
+            // still bounded by the streamed read below.
+            var contentLength = response.Content.Headers.ContentLength;
+            if (contentLength is > MaxResponseBytes)
+            {
+                throw new InvalidOperationException("模型列表响应超过 1 MiB 上限，已拒绝处理。");
+            }
+
+            await using var stream = await response.Content.ReadAsStreamAsync(wholeToken).ConfigureAwait(false);
+            json = await ReadCappedAsync(stream, MaxResponseBytes, wholeToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested &&
+                                                    (wholeCts.IsCancellationRequested || ex.InnerException is TimeoutException))
         {
-            throw new InvalidOperationException("模型列表响应超过 1 MiB 上限，已拒绝处理。");
+            throw new TimeoutException(
+                $"读取模型列表超时（{Math.Max(1, (int)Math.Ceiling(timeout.TotalSeconds))} 秒），请检查网络或代理设置。",
+                ex);
         }
 
-        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
-        var json = await ReadCappedAsync(stream, MaxResponseBytes, cancellationToken);
         stopwatch.Stop();
 
         var models = adapter.Parse(json);

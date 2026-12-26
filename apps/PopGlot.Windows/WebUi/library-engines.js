@@ -3817,7 +3817,7 @@
       const hks = Array.isArray(d.hotkeys) ? d.hotkeys : [];
       const ifHks = Array.isArray(d.interfaceHotkeys) ? d.interfaceHotkeys : [];
       const fr = d.fixedRegion || {};
-      const CORE_SLOTS = new Set(['Screenshot', 'FixedRegion', 'QuickSearch', 'ShowWindow']);
+      const CORE_SLOTS = new Set(['screenshot', 'fixedRegion', 'quickSearch', 'showWindow']);
       const coreHks = hks.filter((h) => CORE_SLOTS.has(h.slot));
       const extraGlobalHks = hks.filter((h) => !CORE_SLOTS.has(h.slot));
       const extraAllHks = [...extraGlobalHks, ...ifHks];
@@ -4271,6 +4271,44 @@
   function handleHostMessage(event) {
     const data = event?.data;
     if (!data || typeof data !== 'object' || typeof data.type !== 'string') return;
+    if (data.type === 'releaseIdleCaches') {
+      state.history = [];
+      state.vocab = [];
+      state.glossary = [];
+      state.historyById = new Map();
+      state.vocabById = new Map();
+      state.virtualRows = [];
+      state.virtualTab = null;
+      state.virtualRange = null;
+      state.lastRenderedLibTab = null;
+      state.lastRenderedFilter = null;
+      state.libraryLoaded = false;
+      state.tabMeta.history = { loaded: false, stale: true, hasMore: false, totalMatched: 0, serverPaged: false, query: '' };
+      state.tabMeta.vocab = { loaded: false, stale: true, hasMore: false, totalMatched: 0, serverPaged: false, query: '' };
+      state.tabMeta.glossary = { loaded: false, stale: true, hasMore: false, totalMatched: 0, serverPaged: false, query: '' };
+      state.helpArticleCache = {};
+      state.helpLoading = false;
+      const tableWrap = $('#libTableWrap');
+      if (tableWrap) tableWrap.replaceChildren();
+      const helpBody = $('#setHelpArticleBody');
+      if (helpBody) helpBody.replaceChildren();
+      return;
+    }
+    if (data.type === 'windowShown') {
+      if ($('#pane-library')?.classList.contains('active')) {
+        const meta = state.tabMeta[state.libTab];
+        if (!meta?.loaded || meta.stale) {
+          requestLibraryTab(state.libTab, { offset: 0, query: state.libFilter.trim() });
+        }
+      } else if ($('#pane-settings')?.classList.contains('active') && state.setTab === 'help') {
+        const file = state.helpArticleFile || 'index.md';
+        if (!state.helpArticleCache[file] && !state.helpLoading) {
+          state.helpLoading = true;
+          postToHost({ action: 'settings:loadHelpArticle', requestId: nextRequestId('set-help'), file });
+        }
+      }
+      return;
+    }
     if (!data.type.startsWith('library:') && !data.type.startsWith('engines:') && !data.type.startsWith('settings:')) return;
 
     switch (data.type) {

@@ -34,7 +34,7 @@ const MAX_ENTRIES: usize = 16;
 
 /// A pooled entry that has not been used for this long is swept on the next
 /// pool operation.
-const IDLE_EVICTION: Duration = Duration::from_secs(600);
+const IDLE_EVICTION: Duration = Duration::from_secs(120);
 
 /// Bumped whenever the client-construction behaviour itself changes (e.g. a
 /// new default policy or proxy configuration support), so old pool entries
@@ -207,10 +207,28 @@ impl ProviderClientPool {
         self.len() == 0
     }
 
+    /// Sweeps entries that have exceeded [`IDLE_EVICTION`] and returns the
+    /// number of evicted entries.
+    pub fn trim_idle(&self) -> usize {
+        let now = Instant::now();
+        let mut entries = self.lock();
+        let before = entries.len();
+        entries.retain(|_, entry| now.duration_since(entry.last_used) < IDLE_EVICTION);
+        before.saturating_sub(entries.len())
+    }
+
+    /// Evicts all pooled clients and returns the number of entries removed.
+    pub fn clear_all(&self) -> usize {
+        let mut entries = self.lock();
+        let count = entries.len();
+        entries.clear();
+        count
+    }
+
     /// Evicts all pooled clients so updated system/custom proxy settings take
     /// effect immediately on the next request.
     pub fn clear(&self) {
-        self.lock().clear();
+        let _ = self.clear_all();
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<TransportKey, PooledClient>> {

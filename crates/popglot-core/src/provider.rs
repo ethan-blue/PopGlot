@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fmt::{self, Write as _};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio_util::sync::CancellationToken;
 
@@ -786,7 +787,7 @@ pub fn generate_stream_delimiter() -> Result<String, ProviderError> {
 #[derive(Debug, Clone)]
 pub struct ProviderClient {
     client: reqwest::Client,
-    direct_client: Option<reqwest::Client>,
+    direct_client: Arc<OnceLock<reqwest::Client>>,
     limits: TransportLimits,
     proxy_mode: ProxyMode,
     bypass_local: bool,
@@ -835,11 +836,41 @@ impl ProviderClient {
         Self::new_with_proxy(limits, &NetworkProxyConfig::direct())
     }
 
+    /// Validates that a proxy policy can be translated into an HTTP client
+    /// transport without constructing the underlying TLS/connection pools.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProviderError`] when the proxy configuration or custom proxy
+    /// URL is invalid.
+    pub(crate) fn validate_proxy_transport(
+        proxy: &NetworkProxyConfig,
+    ) -> Result<(), ProviderError> {
+        let normalized = validate_proxy_config(proxy).map_err(|error| {
+            ProviderError::new(ProviderErrorKind::Configuration, error.to_string())
+        })?;
+        if normalized.mode == ProxyMode::Custom {
+            let proxy_url = normalized.proxy_url.as_deref().ok_or_else(|| {
+                ProviderError::new(
+                    ProviderErrorKind::Configuration,
+                    "已选择自定义代理，但未填写代理地址。",
+                )
+            })?;
+            let _ = reqwest::Proxy::all(proxy_url).map_err(|_| {
+                ProviderError::new(
+                    ProviderErrorKind::Configuration,
+                    "自定义代理地址无效，请检查协议、主机与端口。",
+                )
+            })?;
+        }
+        Ok(())
+    }
+
     /// Creates a reusable client configured with an explicit proxy policy.
     ///
     /// Localhost / loopback targets always bypass any configured proxy via a
-    /// dedicated `.no_proxy()` client; RFC1918 private targets bypass whenever
-    /// `proxy.bypass_local` is enabled.
+    /// dedicated `.no_proxy()` client built lazily on first local request;
+    /// RFC1918 private targets bypass whenever `proxy.bypass_local` is enabled.
     ///
     /// # Errors
     ///
@@ -853,17 +884,9 @@ impl ProviderClient {
             ProviderError::new(ProviderErrorKind::Configuration, error.to_string())
         })?;
         let client = Self::build_reqwest_client(&limits, &normalized)?;
-        let direct_client = if normalized.mode == ProxyMode::Direct {
-            None
-        } else {
-            Some(Self::build_reqwest_client(
-                &limits,
-                &NetworkProxyConfig::direct(),
-            )?)
-        };
         Ok(Self {
             client,
-            direct_client,
+            direct_client: Arc::new(OnceLock::new()),
             limits,
             proxy_mode: normalized.mode,
             bypass_local: normalized.bypass_local,
@@ -874,20 +897,17 @@ impl ProviderClient {
         limits: &TransportLimits,
         proxy: &NetworkProxyConfig,
     ) -> Result<reqwest::Client, ProviderError> {
-        // HTTP/2 PING frames keep idle pooled connections alive through
-        // proxies, NATs and CDN edges that silently drop quiet sockets, so a
-        // reused connection does not surface as a stale-socket reset on the
-        // next translation. The keep-alive interval is well below the pool's
-        // idle timeout, so pings only ever run while a connection is parked.
+        // Keep HTTP/2 PING frames active only while streams are in flight so
+        // parked tray sockets do not wake the CPU during idle periods.
         let mut builder = reqwest::Client::builder()
             .connect_timeout(limits.connect_timeout)
             .pool_idle_timeout(Duration::from_secs(30))
-            .pool_max_idle_per_host(8)
+            .pool_max_idle_per_host(2)
             .tcp_keepalive(Some(Duration::from_secs(15)))
             .tcp_nodelay(true)
             .http2_keep_alive_interval(Duration::from_secs(20))
             .http2_keep_alive_timeout(Duration::from_secs(10))
-            .http2_keep_alive_while_idle(true)
+            .http2_keep_alive_while_idle(false)
             .redirect(same_origin_redirect_policy())
             .user_agent(concat!("PopGlot/", env!("CARGO_PKG_VERSION")));
         if limits.accept_invalid_certs {
@@ -926,13 +946,23 @@ impl ProviderClient {
     }
 
     fn client_for_base_url(&self, base_url: &str) -> &reqwest::Client {
-        let Some(direct) = &self.direct_client else {
+        if self.proxy_mode == ProxyMode::Direct {
             return &self.client;
+        }
+        let needs_direct = match classify_endpoint(base_url) {
+            EndpointClass::Loopback => true,
+            EndpointClass::PrivateNetwork => self.bypass_local,
+            EndpointClass::Internet => false,
         };
-        match classify_endpoint(base_url) {
-            EndpointClass::Loopback => direct,
-            EndpointClass::PrivateNetwork if self.bypass_local => direct,
-            EndpointClass::PrivateNetwork | EndpointClass::Internet => &self.client,
+        if !needs_direct {
+            return &self.client;
+        }
+        if let Some(direct) = self.direct_client.get() {
+            return direct;
+        }
+        match Self::build_reqwest_client(&self.limits, &NetworkProxyConfig::direct()) {
+            Ok(built) => self.direct_client.get_or_init(|| built),
+            Err(_) => &self.client,
         }
     }
 
@@ -1221,7 +1251,7 @@ impl ProviderClient {
                                     first_event_timeout,
                                     &mut on_delta,
                                 )
-                                .await
+                                .await?
                             {
                                 attempt = attempt.saturating_add(1);
                                 response = retry_response;
@@ -1291,28 +1321,31 @@ impl ProviderClient {
         started: Instant,
         first_event_timeout: Duration,
         on_delta: &mut F,
-    ) -> Option<(TranslationResponse, PreparedProviderRequest)>
+    ) -> Result<Option<(TranslationResponse, PreparedProviderRequest)>, ProviderError>
     where
         F: FnMut(&str),
     {
         let base_limit = output_token_limit(request, settings);
         let boosted_limit = base_limit.saturating_mul(2).clamp(16_384, 32_768);
         if boosted_limit <= base_limit {
-            return None;
+            return Ok(None);
         }
         let boosted_settings = ProviderSettings {
             output_tokens: boosted_limit,
             ..settings.clone()
         };
-        let boosted_prepared = provider
-            .prepare_stream(&boosted_settings, request, prompt)
-            .ok()?;
-        let boosted_body = serde_json::to_vec(&boosted_prepared.body).ok()?;
+        let Ok(boosted_prepared) = provider.prepare_stream(&boosted_settings, request, prompt)
+        else {
+            return Ok(None);
+        };
+        let Ok(boosted_body) = serde_json::to_vec(&boosted_prepared.body) else {
+            return Ok(None);
+        };
         if boosted_body.len() > MAX_REQUEST_BYTES {
-            return None;
+            return Ok(None);
         }
         let mut retry_emitted = false;
-        let retry_response = self
+        let retry_response = match self
             .execute_stream_once(
                 http_client,
                 provider,
@@ -1329,13 +1362,21 @@ impl ProviderClient {
                 &mut retry_emitted,
             )
             .await
-            .ok()?;
+        {
+            Ok(response) => response,
+            Err(failure) => {
+                if failure.error.kind == ProviderErrorKind::Cancelled || retry_emitted {
+                    return Err(failure.error);
+                }
+                return Ok(None);
+            }
+        };
         if !retry_response.result.is_partial
             || !retry_response.result.translated_text.trim().is_empty()
         {
-            Some((retry_response, boosted_prepared))
+            Ok(Some((retry_response, boosted_prepared)))
         } else {
-            None
+            Ok(None)
         }
     }
 
@@ -4677,5 +4718,147 @@ mod tests {
             extracted.as_deref(),
             Some("First block second block. Third block!")
         );
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn retry_truncated_empty_stream_propagates_cancellation_and_post_delta_errors() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        fn drain_http_request(stream: &mut std::net::TcpStream) {
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            let mut buf = Vec::new();
+            let mut chunk = [0_u8; 1024];
+            let mut header_end = None;
+            let mut content_len = 0_usize;
+            while let Ok(n) = stream.read(&mut chunk) {
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+                if header_end.is_none()
+                    && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+                {
+                    header_end = Some(pos + 4);
+                    let headers = String::from_utf8_lossy(&buf[..pos]);
+                    for line in headers.lines() {
+                        if let Some((k, v)) = line.split_once(':')
+                            && k.eq_ignore_ascii_case("content-length")
+                        {
+                            content_len = v.trim().parse().unwrap_or(0);
+                        }
+                    }
+                }
+                if let Some(end) = header_end
+                    && buf.len() >= end + content_len
+                {
+                    break;
+                }
+            }
+        }
+
+        // Case 1: first attempt returns empty length-truncated stream; retry emits a
+        // visible delta and then encounters an upstream SSE error -> must return Err.
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock listener");
+        let addr = listener.local_addr().expect("local addr");
+        let server = std::thread::spawn(move || {
+            for attempt in 0..2 {
+                let (mut stream, _) = listener.accept().expect("accept");
+                drain_http_request(&mut stream);
+                if attempt == 0 {
+                    let body = "data: {\"choices\":[{\"delta\":{\"content\":\"\"},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                } else {
+                    let body = concat!(
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"partial delta\"}}]}\n\n",
+                        "data: {\"error\":{\"message\":\"upstream crashed mid-retry\"}}\n\n"
+                    );
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+            }
+        });
+
+        let client = ProviderClient::new(TransportLimits::default()).expect("client");
+        let settings = ProviderSettings {
+            api_base_url: format!("http://{addr}/v1"),
+            text_model: "mock-model".to_owned(),
+            ..ProviderSettings::default()
+        };
+        let req = TranslationRequest::text("Hello", LanguagePair::new("en", "zh-CN"));
+        let cancel = CancellationToken::new();
+        let mut emitted = String::new();
+        let err = client
+            .execute_stream(
+                &OpenAiChatProvider,
+                &settings,
+                "test-key",
+                "retry-post-delta-err",
+                &req,
+                Some("PGMETA-TEST-DELIM-0001"),
+                &cancel,
+                |d| emitted.push_str(d),
+            )
+            .await
+            .expect_err("post-delta retry failure must propagate error");
+        assert_ne!(err.kind, ProviderErrorKind::Cancelled);
+        assert!(emitted.contains("partial delta"), "emitted={emitted}");
+        server.join().expect("server thread");
+
+        // Case 2: first attempt returns empty length-truncated stream; cancellation
+        // fires while retry is waiting -> must propagate Cancelled error.
+        let listener2 = TcpListener::bind("127.0.0.1:0").expect("bind mock listener 2");
+        let addr2 = listener2.local_addr().expect("local addr 2");
+        let cancel2 = CancellationToken::new();
+        let cancel2_trigger = cancel2.clone();
+        let server2 = std::thread::spawn(move || {
+            for attempt in 0..2 {
+                let (mut stream, _) = listener2.accept().expect("accept");
+                drain_http_request(&mut stream);
+                if attempt == 0 {
+                    let body = "data: {\"choices\":[{\"delta\":{\"content\":\"\"},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                } else {
+                    cancel2_trigger.cancel();
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+        });
+
+        let settings2 = ProviderSettings {
+            api_base_url: format!("http://{addr2}/v1"),
+            text_model: "mock-model".to_owned(),
+            ..ProviderSettings::default()
+        };
+        let err2 = client
+            .execute_stream(
+                &OpenAiChatProvider,
+                &settings2,
+                "test-key",
+                "retry-cancel-err",
+                &req,
+                Some("PGMETA-TEST-DELIM-0002"),
+                &cancel2,
+                |_| {},
+            )
+            .await
+            .expect_err("cancelled retry must propagate Cancelled");
+        assert_eq!(err2.kind, ProviderErrorKind::Cancelled);
+        server2.join().expect("server2 thread");
     }
 }

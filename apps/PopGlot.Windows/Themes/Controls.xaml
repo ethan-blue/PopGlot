@@ -26,34 +26,34 @@
     <CornerRadius x:Key="FloatingRadius">12</CornerRadius>     <!-- 新增：浮层窗体外框 -->
 
     <!-- ==================== Window Caption Icons ==================== -->
-    <Geometry x:Key="IconCaptionMin">M 0,5 H 10</Geometry>
-    <Geometry x:Key="IconCaptionMax">M 1,1 H 9 V 9 H 1 Z</Geometry>
-    <Geometry x:Key="IconCaptionRestore">M 3,1 H 9 V 7 H 7 M 1,3 H 7 V 9 H 1 Z</Geometry>
-    <Geometry x:Key="IconCaptionClose">M 1.5,1.5 L 8.5,8.5 M 8.5,1.5 L 1.5,8.5</Geometry>
+    <Geometry po:Freeze="True" x:Key="IconCaptionMin">M 0,5 H 10</Geometry>
+    <Geometry po:Freeze="True" x:Key="IconCaptionMax">M 1,1 H 9 V 9 H 1 Z</Geometry>
+    <Geometry po:Freeze="True" x:Key="IconCaptionRestore">M 3,1 H 9 V 7 H 7 M 1,3 H 7 V 9 H 1 Z</Geometry>
+    <Geometry po:Freeze="True" x:Key="IconCaptionClose">M 1.5,1.5 L 8.5,8.5 M 8.5,1.5 L 1.5,8.5</Geometry>
 
     <!-- ==================== Vector Icons ==================== -->
     <!-- Modern crisp translation icon: two overlapping conversation bubbles, avoiding nested shrink shadows. -->
-    <Geometry x:Key="IconTranslate">M 4,4 H 14 C 15.1,4 16,4.9 16,6 V 11 C 16,12.1 15.1,13 14,13 H 7 L 4,16 V 6 C 4,4.9 4.9,4 6,4 Z M 9,9 H 18 C 19.1,9 20,9.9 20,11 V 16 C 20,17.1 19.1,18 18,18 H 17 V 21 L 14,18 H 9 C 7.9,18 7,17.1 7,16 V 15 H 14 C 15.1,15 16,14.1 16,13 V 9 Z</Geometry>
-    <Geometry x:Key="IconProvider">M 19.5,11 C 19.5,8.2 17.3,6 14.5,6 C 12.3,6 10.4,7.4 9.7,9.5 C 9.2,9.2 8.6,9 8,9 C 6.1,9 4.5,10.6 4.5,12.5 C 4.5,12.8 4.5,13.1 4.6,13.4 C 3.1,14.3 2,15.8 2,17.5 C 2,20 4,22 6.5,22 H 18.5 C 21,22 23,20 23,17.5 C 23,15.2 21.4,13.2 19.2,12.6 C 19.4,12.1 19.5,11.6 19.5,11 Z M 18.5,20.4 H 6.5 C 4.9,20.4 3.6,19.1 3.6,17.5 C 3.6,16.1 4.6,14.9 6,14.6 L 6.8,14.5 L 6.6,13.8 C 6.3,13 6.1,12.3 6.1,12.5 C 6.1,11.5 6.9,10.6 8,10.6 C 8.6,10.6 9.1,10.9 9.5,11.4 L 10.2,12.2 L 10.4,11.2 C 10.9,8.8 12.5,7.6 14.5,7.6 C 16.4,7.6 17.9,9.1 17.9,11 C 17.9,11.6 17.7,12.1 17.4,12.6 L 16.9,13.4 L 17.8,13.6 C 19.8,14 21.4,15.6 21.4,17.5 C 21.4,19.1 20.1,20.4 18.5,20.4 Z M 8,15 H 16 V 16.6 H 8 Z</Geometry>
-    <Geometry x:Key="IconCopy">M 8.5,7 H 17.5 C 18.3,7 19,7.7 19,8.5 V 19.5 C 19,20.3 18.3,21 17.5,21 H 8.5 C 7.7,21 7,20.3 7,19.5 V 8.5 C 7,7.7 7.7,7 8.5,7 Z M 8.6,8.6 H 17.4 V 19.4 H 8.6 Z M 6.5,3 H 15.5 C 16.3,3 17,3.7 17,4.5 V 6 H 15.4 V 4.6 H 6.6 V 15.4 H 8 V 17 H 6.5 C 5.7,17 5,16.3 5,15.5 V 4.5 C 5,3.7 5.7,3 6.5,3 Z</Geometry>
-    <Geometry x:Key="IconSpeaker">M 3,8.5 H 7 L 12,4.5 V 19.5 L 7,15.5 H 3 Z M 15,8.5 C 16.5,10 16.5,14 15,15.5 L 16.2,16.7 C 18.3,14.6 18.3,9.4 16.2,7.3 Z M 18.5,5 C 21.5,8 21.5,16 18.5,19 L 19.7,20.2 C 23.3,16.6 23.3,7.4 19.7,3.8 Z</Geometry>
-    <Geometry x:Key="IconClear">M 18.5,6.75 L 17.25,5.5 L 12,10.75 L 6.75,5.5 L 5.5,6.75 L 10.75,12 L 5.5,17.25 L 6.75,18.5 L 12,13.25 L 17.25,18.5 L 18.5,17.25 L 13.25,12 Z</Geometry>
-    <Geometry x:Key="IconClose">M 18.5,6.75 L 17.25,5.5 L 12,10.75 L 6.75,5.5 L 5.5,6.75 L 10.75,12 L 5.5,17.25 L 6.75,18.5 L 12,13.25 L 17.25,18.5 L 18.5,17.25 L 13.25,12 Z</Geometry>
-    <Geometry x:Key="IconSettings">M 18.66,9.84 L 21.62,10.13 L 21.62,13.87 L 18.66,14.16 L 17.2,16.68 L 18.43,19.4 L 15.19,21.27 L 13.46,18.85 L 10.54,18.85 L 8.81,21.27 L 5.57,19.4 L 6.8,16.68 L 5.34,14.16 L 2.38,13.87 L 2.38,10.13 L 5.34,9.84 L 6.8,7.32 L 5.57,4.6 L 8.81,2.73 L 10.54,5.15 L 13.46,5.15 L 15.19,2.73 L 18.43,4.6 L 17.2,7.32 Z M 12,8.8 A 3.2,3.2 0 1 0 12,15.2 A 3.2,3.2 0 1 0 12,8.8 Z</Geometry>
-    <Geometry x:Key="IconSwap">M 4,7.5 H 15 V 4.5 L 20.5,8.5 L 15,12.5 V 9.5 H 4 Z M 20,16.5 H 9 V 19.5 L 3.5,15.5 L 9,11.5 V 14.5 H 20 Z</Geometry>
-    <Geometry x:Key="IconRetry">M 12,4.2 V 1.8 L 7.2,5.0 L 12,8.2 V 5.8 A 6.2,6.2 0 1 0 18.2,12 H 19.8 A 7.8,7.8 0 1 1 12,4.2 Z</Geometry>
-    <Geometry x:Key="IconCheck">M 9.5,17.5 L 4,12 L 5.25,10.75 L 9.5,15 L 18.75,5.75 L 20,7 Z</Geometry>
-    <Geometry x:Key="IconInfo">M 12,2 A 10,10 0 1 0 12,22 A 10,10 0 1 0 12,2 Z M 12,3.6 A 8.4,8.4 0 1 1 12,20.4 A 8.4,8.4 0 1 1 12,3.6 Z M 11.2,6.8 H 12.8 V 8.6 H 11.2 Z M 11.2,10.5 H 12.8 V 17.2 H 11.2 Z</Geometry>
-    <Geometry x:Key="IconExpand">M 3,3 H 9 V 4.75 H 4.75 V 9 H 3 Z M 21,3 V 9 H 19.25 V 4.75 H 15 V 3 Z M 3,21 V 15 H 4.75 V 19.25 H 9 V 21 Z M 21,21 H 15 V 19.25 H 19.25 V 15 H 21 Z</Geometry>
-    <Geometry x:Key="IconCollapse">M 7.25,3 H 9 V 9 H 3 V 7.25 H 7.25 Z M 15,3 H 16.75 V 7.25 H 21 V 9 H 15 Z M 3,15 H 9 V 21 H 7.25 V 16.75 H 3 Z M 15,15 H 21 V 16.75 H 16.75 V 21 H 15 Z</Geometry>
+    <Geometry po:Freeze="True" x:Key="IconTranslate">M 4,4 H 14 C 15.1,4 16,4.9 16,6 V 11 C 16,12.1 15.1,13 14,13 H 7 L 4,16 V 6 C 4,4.9 4.9,4 6,4 Z M 9,9 H 18 C 19.1,9 20,9.9 20,11 V 16 C 20,17.1 19.1,18 18,18 H 17 V 21 L 14,18 H 9 C 7.9,18 7,17.1 7,16 V 15 H 14 C 15.1,15 16,14.1 16,13 V 9 Z</Geometry>
+    <Geometry po:Freeze="True" x:Key="IconProvider">M 19.5,11 C 19.5,8.2 17.3,6 14.5,6 C 12.3,6 10.4,7.4 9.7,9.5 C 9.2,9.2 8.6,9 8,9 C 6.1,9 4.5,10.6 4.5,12.5 C 4.5,12.8 4.5,13.1 4.6,13.4 C 3.1,14.3 2,15.8 2,17.5 C 2,20 4,22 6.5,22 H 18.5 C 21,22 23,20 23,17.5 C 23,15.2 21.4,13.2 19.2,12.6 C 19.4,12.1 19.5,11.6 19.5,11 Z M 18.5,20.4 H 6.5 C 4.9,20.4 3.6,19.1 3.6,17.5 C 3.6,16.1 4.6,14.9 6,14.6 L 6.8,14.5 L 6.6,13.8 C 6.3,13 6.1,12.3 6.1,12.5 C 6.1,11.5 6.9,10.6 8,10.6 C 8.6,10.6 9.1,10.9 9.5,11.4 L 10.2,12.2 L 10.4,11.2 C 10.9,8.8 12.5,7.6 14.5,7.6 C 16.4,7.6 17.9,9.1 17.9,11 C 17.9,11.6 17.7,12.1 17.4,12.6 L 16.9,13.4 L 17.8,13.6 C 19.8,14 21.4,15.6 21.4,17.5 C 21.4,19.1 20.1,20.4 18.5,20.4 Z M 8,15 H 16 V 16.6 H 8 Z</Geometry>
+    <Geometry po:Freeze="True" x:Key="IconCopy">M 8.5,7 H 17.5 C 18.3,7 19,7.7 19,8.5 V 19.5 C 19,20.3 18.3,21 17.5,21 H 8.5 C 7.7,21 7,20.3 7,19.5 V 8.5 C 7,7.7 7.7,7 8.5,7 Z M 8.6,8.6 H 17.4 V 19.4 H 8.6 Z M 6.5,3 H 15.5 C 16.3,3 17,3.7 17,4.5 V 6 H 15.4 V 4.6 H 6.6 V 15.4 H 8 V 17 H 6.5 C 5.7,17 5,16.3 5,15.5 V 4.5 C 5,3.7 5.7,3 6.5,3 Z</Geometry>
+    <Geometry po:Freeze="True" x:Key="IconSpeaker">M 3,8.5 H 7 L 12,4.5 V 19.5 L 7,15.5 H 3 Z M 15,8.5 C 16.5,10 16.5,14 15,15.5 L 16.2,16.7 C 18.3,14.6 18.3,9.4 16.2,7.3 Z M 18.5,5 C 21.5,8 21.5,16 18.5,19 L 19.7,20.2 C 23.3,16.6 23.3,7.4 19.7,3.8 Z</Geometry>
+    <Geometry po:Freeze="True" x:Key="IconClear">M 18.5,6.75 L 17.25,5.5 L 12,10.75 L 6.75,5.5 L 5.5,6.75 L 10.75,12 L 5.5,17.25 L 6.75,18.5 L 12,13.25 L 17.25,18.5 L 18.5,17.25 L 13.25,12 Z</Geometry>
+    <Geometry po:Freeze="True" x:Key="IconClose">M 18.5,6.75 L 17.25,5.5 L 12,10.75 L 6.75,5.5 L 5.5,6.75 L 10.75,12 L 5.5,17.25 L 6.75,18.5 L 12,13.25 L 17.25,18.5 L 18.5,17.25 L 13.25,12 Z</Geometry>
+    <Geometry po:Freeze="True" x:Key="IconSettings">M 18.66,9.84 L 21.62,10.13 L 21.62,13.87 L 18.66,14.16 L 17.2,16.68 L 18.43,19.4 L 15.19,21.27 L 13.46,18.85 L 10.54,18.85 L 8.81,21.27 L 5.57,19.4 L 6.8,16.68 L 5.34,14.16 L 2.38,13.87 L 2.38,10.13 L 5.34,9.84 L 6.8,7.32 L 5.57,4.6 L 8.81,2.73 L 10.54,5.15 L 13.46,5.15 L 15.19,2.73 L 18.43,4.6 L 17.2,7.32 Z M 12,8.8 A 3.2,3.2 0 1 0 12,15.2 A 3.2,3.2 0 1 0 12,8.8 Z</Geometry>
+    <Geometry po:Freeze="True" x:Key="IconSwap">M 4,7.5 H 15 V 4.5 L 20.5,8.5 L 15,12.5 V 9.5 H 4 Z M 20,16.5 H 9 V 19.5 L 3.5,15.5 L 9,11.5 V 14.5 H 20 Z</Geometry>
+    <Geometry po:Freeze="True" x:Key="IconRetry">M 12,4.2 V 1.8 L 7.2,5.0 L 12,8.2 V 5.8 A 6.2,6.2 0 1 0 18.2,12 H 19.8 A 7.8,7.8 0 1 1 12,4.2 Z</Geometry>
+    <Geometry po:Freeze="True" x:Key="IconCheck">M 9.5,17.5 L 4,12 L 5.25,10.75 L 9.5,15 L 18.75,5.75 L 20,7 Z</Geometry>
+    <Geometry po:Freeze="True" x:Key="IconInfo">M 12,2 A 10,10 0 1 0 12,22 A 10,10 0 1 0 12,2 Z M 12,3.6 A 8.4,8.4 0 1 1 12,20.4 A 8.4,8.4 0 1 1 12,3.6 Z M 11.2,6.8 H 12.8 V 8.6 H 11.2 Z M 11.2,10.5 H 12.8 V 17.2 H 11.2 Z</Geometry>
+    <Geometry po:Freeze="True" x:Key="IconExpand">M 3,3 H 9 V 4.75 H 4.75 V 9 H 3 Z M 21,3 V 9 H 19.25 V 4.75 H 15 V 3 Z M 3,21 V 15 H 4.75 V 19.25 H 9 V 21 Z M 21,21 H 15 V 19.25 H 19.25 V 15 H 21 Z</Geometry>
+    <Geometry po:Freeze="True" x:Key="IconCollapse">M 7.25,3 H 9 V 9 H 3 V 7.25 H 7.25 Z M 15,3 H 16.75 V 7.25 H 21 V 9 H 15 Z M 3,15 H 9 V 21 H 7.25 V 16.75 H 3 Z M 15,15 H 21 V 16.75 H 16.75 V 21 H 15 Z</Geometry>
     <!-- Text lines: a writing preference, not a decorative mark. -->
-    <Geometry x:Key="IconStyle">M 4,6.2 H 20 V 7.8 H 4 Z M 4,11.2 H 15.5 V 12.8 H 4 Z M 4,16.2 H 11 V 17.8 H 4 Z</Geometry>
-    <Geometry x:Key="IconStar">M 12,2.8 L 14.3,8.8 L 20.8,9.1 L 15.5,13.0 L 17.4,20.0 L 12,16.2 L 6.6,20.0 L 8.5,13.0 L 3.2,9.1 L 9.7,8.8 Z M 12,5.21 L 13.66,9.53 L 18.34,9.74 L 14.52,12.55 L 15.89,17.59 L 12,14.86 L 8.11,17.59 L 9.48,12.55 L 5.66,9.74 L 10.34,9.53 Z</Geometry>
+    <Geometry po:Freeze="True" x:Key="IconStyle">M 4,6.2 H 20 V 7.8 H 4 Z M 4,11.2 H 15.5 V 12.8 H 4 Z M 4,16.2 H 11 V 17.8 H 4 Z</Geometry>
+    <Geometry po:Freeze="True" x:Key="IconStar">M 12,2.8 L 14.3,8.8 L 20.8,9.1 L 15.5,13.0 L 17.4,20.0 L 12,16.2 L 6.6,20.0 L 8.5,13.0 L 3.2,9.1 L 9.7,8.8 Z M 12,5.21 L 13.66,9.53 L 18.34,9.74 L 14.52,12.55 L 15.89,17.59 L 12,14.86 L 8.11,17.59 L 9.48,12.55 L 5.66,9.74 L 10.34,9.53 Z</Geometry>
     <!-- UI glyphs (PopGlot unified ~1.6px outline set on 24x24 viewbox, matching the original icons above). -->
-    <Geometry x:Key="IconAlert">M 12,3 L 2.5,20 H 21.5 Z M 12,6.2 L 5.2,18.4 H 18.8 Z M 11.2,9.5 H 12.8 V 14 H 11.2 Z M 11.2,15.5 H 12.8 V 17.1 H 11.2 Z</Geometry>
-    <Geometry x:Key="IconSparkle">M 12,2.5 L 14.3,9.7 L 21.5,12 L 14.3,14.3 L 12,21.5 L 9.7,14.3 L 2.5,12 L 9.7,9.7 Z M 12,6.4 L 10.7,10.7 L 6.4,12 L 10.7,13.3 L 12,17.6 L 13.3,13.3 L 17.6,12 L 13.3,10.7 Z</Geometry>
-    <Geometry x:Key="IconPlayCircle">M 12,2.5 A 9.5,9.5 0 1 0 12,21.5 A 9.5,9.5 0 1 0 12,2.5 Z M 12,4.1 A 7.9,7.9 0 1 1 12,19.9 A 7.9,7.9 0 1 1 12,4.1 Z M 9.5,7.8 L 16.5,12 L 9.5,16.2 Z M 11.1,10.6 V 13.4 L 13.4,12 Z</Geometry>
-    <Geometry x:Key="IconLayout">M 4.5,3 C 3.7,3 3,3.7 3,4.5 V 19.5 C 3,20.3 3.7,21 4.5,21 H 19.5 C 20.3,21 21,20.3 21,19.5 V 4.5 C 21,3.7 20.3,3 19.5,3 Z M 4.6,4.6 H 19.4 V 7.5 H 4.6 Z M 4.6,9.1 H 9.8 V 19.4 H 4.6 Z M 11.4,9.1 H 19.4 V 19.4 H 11.4 Z</Geometry>
+    <Geometry po:Freeze="True" x:Key="IconAlert">M 12,3 L 2.5,20 H 21.5 Z M 12,6.2 L 5.2,18.4 H 18.8 Z M 11.2,9.5 H 12.8 V 14 H 11.2 Z M 11.2,15.5 H 12.8 V 17.1 H 11.2 Z</Geometry>
+    <Geometry po:Freeze="True" x:Key="IconSparkle">M 12,2.5 L 14.3,9.7 L 21.5,12 L 14.3,14.3 L 12,21.5 L 9.7,14.3 L 2.5,12 L 9.7,9.7 Z M 12,6.4 L 10.7,10.7 L 6.4,12 L 10.7,13.3 L 12,17.6 L 13.3,13.3 L 17.6,12 L 13.3,10.7 Z</Geometry>
+    <Geometry po:Freeze="True" x:Key="IconPlayCircle">M 12,2.5 A 9.5,9.5 0 1 0 12,21.5 A 9.5,9.5 0 1 0 12,2.5 Z M 12,4.1 A 7.9,7.9 0 1 1 12,19.9 A 7.9,7.9 0 1 1 12,4.1 Z M 9.5,7.8 L 16.5,12 L 9.5,16.2 Z M 11.1,10.6 V 13.4 L 13.4,12 Z</Geometry>
+    <Geometry po:Freeze="True" x:Key="IconLayout">M 4.5,3 C 3.7,3 3,3.7 3,4.5 V 19.5 C 3,20.3 3.7,21 4.5,21 H 19.5 C 20.3,21 21,20.3 21,19.5 V 4.5 C 21,3.7 20.3,3 19.5,3 Z M 4.6,4.6 H 19.4 V 7.5 H 4.6 Z M 4.6,9.1 H 9.8 V 19.4 H 4.6 Z M 11.4,9.1 H 19.4 V 19.4 H 11.4 Z</Geometry>
     <Geometry po:Freeze="True" x:Key="IconWriteBack">M 4.5,4.5 C 3.7,4.5 3,5.2 3,6 V 18 C 3,18.8 3.7,19.5 4.5,19.5 H 16.5 C 17.3,19.5 18,18.8 18,18 V 12.5 H 16.4 V 17.9 H 4.6 V 6.1 H 10.5 V 4.5 Z M 19.8,3.8 L 11.4,12.2 H 15 V 13.8 H 8.8 V 7.6 H 10.4 V 11.1 L 18.7,2.7 Z</Geometry>
     <!-- Chevron: shared by the ComboBox toggle, the Expander header and the
          footer engine picker — one resource instead of three inline copies. -->

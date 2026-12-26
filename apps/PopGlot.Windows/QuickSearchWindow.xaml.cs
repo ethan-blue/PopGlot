@@ -2514,6 +2514,10 @@ public partial class QuickSearchWindow : Window
     {
         Dispatcher.BeginInvoke(() =>
         {
+            if (_isClosed)
+            {
+                return;
+            }
             if (isSpeaking)
             {
                 SpeakIcon.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "AccentBrush");

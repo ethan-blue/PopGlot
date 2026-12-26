@@ -47,9 +47,24 @@ internal sealed partial class WebWorkbenchWindow : Window
     internal bool ForceClose { get; set; }
     private bool _isClosed;
     private bool _ensuringCoreWebView;
+    private bool _viewDisposed;
+    private bool _disposeViewAfterEnsure;
     private bool _initializationFailedRaised;
     private bool _isDwmCloaked;
     private bool _isBackgroundPrewarming;
+    private bool _userRequestedShow;
+    private bool _hiddenToTrayNotified;
+    private bool _dirtyThemeWhileHidden;
+    private bool _dirtyHotkeysWhileHidden;
+    private bool _dirtyStateSyncWhileHidden;
+    private bool _dirtyShortcutConflictWhileHidden;
+    private bool _dirtySettingsWhileHidden;
+    private bool _dirtySurfaceWhileHidden;
+    private int _lastSentGlossaryRevision = -1;
+    private string _lastDraftSource = string.Empty;
+    private string _lastDraftFrom = LanguageCatalog.Auto;
+    private string _lastDraftTo = "zh-CN";
+    private string _lastActiveSurface = "workbench";
     private CancellationTokenSource? _cloakFailsafeCts;
     private string? _pendingSurface;
     private string? _pendingEnginesView;
@@ -83,7 +98,14 @@ internal sealed partial class WebWorkbenchWindow : Window
     {
         _shortcutConflict = message;
         if (_webReady && !_lifetime.IsCancellationRequested)
+        {
+            if (!IsVisible && !_isBackgroundPrewarming)
+            {
+                _dirtyShortcutConflictWhileHidden = true;
+                return;
+            }
             Send(new { type = "shortcutConflict", message }, _lifetime.Token);
+        }
     }
 
     internal WebWorkbenchWindow(TranslationCoordinator coordinator, Action<string> navigate)
@@ -144,9 +166,17 @@ internal sealed partial class WebWorkbenchWindow : Window
             if (_lifetime.IsCancellationRequested) return;
             _ = Dispatcher.BeginInvoke(() =>
             {
-                if (_lifetime.IsCancellationRequested) return;
+                if (_lifetime.IsCancellationRequested || _isClosed) return;
+                if (!IsVisible && !_isBackgroundPrewarming)
+                {
+                    _dirtyThemeWhileHidden = true;
+                    return;
+                }
                 ThemeService.ApplyWindowChrome(this);
-                CompactWebUiHost.SyncPreferredColorScheme(_view);
+                if (!_viewDisposed)
+                {
+                    CompactWebUiHost.SyncPreferredColorScheme(_view);
+                }
                 if (_webReady)
                 {
                     Send(new
@@ -166,7 +196,12 @@ internal sealed partial class WebWorkbenchWindow : Window
             {
                 _ = Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
                 {
-                    if (!_webReady || _lifetime.IsCancellationRequested) return;
+                    if (!_webReady || _lifetime.IsCancellationRequested || _isClosed) return;
+                    if (!IsVisible && !_isBackgroundPrewarming)
+                    {
+                        _dirtyHotkeysWhileHidden = true;
+                        return;
+                    }
                     var currentHotkeys = CompactWebUiHost.BuildHotkeysSnapshot();
                     if (!Equals(currentHotkeys, _lastSentHotkeys))
                     {
@@ -177,17 +212,20 @@ internal sealed partial class WebWorkbenchWindow : Window
             }
         };
         ShellSettingsStore.Changed += _shellSettingsChangedHandler;
-        // Keep the main renderer warm while the tray process is running.
-        // Floating surfaces retain their own idle suspension schedules.
         IsVisibleChanged += (_, e) =>
         {
             if (e.NewValue is false)
             {
                 SetHotkeysSuspendedCallback?.Invoke(false);
+                if (!_isBackgroundPrewarming)
+                {
+                    OnHiddenToTray();
+                }
             }
             else if (e.NewValue is true && !_isBackgroundPrewarming)
             {
                 CompactWebUiHost.SetTaskbarTabVisible(this, true);
+                ResumeFromIdleAndFlush();
             }
         };
 
@@ -228,11 +266,199 @@ internal sealed partial class WebWorkbenchWindow : Window
             CancelAllInFlight();
             _lifetime.Cancel();
             _rootGrid.Children.Remove(_view);
-            if (!_ensuringCoreWebView)
+            if (_ensuringCoreWebView)
             {
-                try { _view.Dispose(); } catch { }
+                _disposeViewAfterEnsure = true;
+            }
+            else
+            {
+                DisposeWebViewSafely();
             }
         };
+    }
+
+    private void DisposeWebViewSafely()
+    {
+        if (_viewDisposed) return;
+        _viewDisposed = true;
+        try { _view.Dispose(); } catch { }
+    }
+
+    private bool IsWebViewSuspended()
+    {
+        if (_viewDisposed) return false;
+        try
+        {
+            return _view.CoreWebView2?.IsSuspended == true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    internal void OnHiddenToTray()
+    {
+        if (_isClosed || _lifetime.IsCancellationRequested || _viewDisposed) return;
+        if (!Dispatcher.CheckAccess())
+        {
+            _ = Dispatcher.BeginInvoke(OnHiddenToTray);
+            return;
+        }
+        if (_isClosed || _lifetime.IsCancellationRequested || IsVisible || _isBackgroundPrewarming || _viewDisposed)
+        {
+            return;
+        }
+        CompactWebUiHost.SetMemoryUsageTargetLevel(_view, CoreWebView2MemoryUsageTargetLevel.Low);
+        if (_webReady && !_hiddenToTrayNotified)
+        {
+            _hiddenToTrayNotified = true;
+            PostWebMessage(JsonSerializer.Serialize(new { type = "releaseIdleCaches" }), _lifetime.Token, allowResume: false);
+        }
+    }
+
+    internal Task SuspendForIdleAsync() =>
+        CompactWebUiHost.TrySuspendViewForIdleAsync(
+            this,
+            _viewDisposed ? null : _view,
+            () => !_isClosed && !_lifetime.IsCancellationRequested && _webReady && IsUiReady && !_isBackgroundPrewarming && !_viewDisposed);
+
+    internal (string Source, string From, string To, string Surface)? CaptureIdleDraft()
+    {
+        if (!Dispatcher.CheckAccess())
+        {
+            return Dispatcher.Invoke(CaptureIdleDraft);
+        }
+        if (string.IsNullOrWhiteSpace(_lastDraftSource) &&
+            string.Equals(_lastActiveSurface, "workbench", StringComparison.Ordinal))
+        {
+            return null;
+        }
+        return (_lastDraftSource, _lastDraftFrom, _lastDraftTo, _lastActiveSurface);
+    }
+
+    internal void RestoreIdleDraft(string source, string from, string to, string surface)
+    {
+        if (_lifetime.IsCancellationRequested || _isClosed) return;
+        if (!Dispatcher.CheckAccess())
+        {
+            _ = Dispatcher.BeginInvoke(() => RestoreIdleDraft(source, from, to, surface));
+            return;
+        }
+        var normalizedSurface = NormalizeSurface(surface) ?? "workbench";
+        var resolvedFrom = string.IsNullOrWhiteSpace(from) ? LanguageCatalog.Auto : LanguageCatalog.ResolveSource(from).Tag;
+        var resolvedTo = string.IsNullOrWhiteSpace(to) ? "zh-CN" : LanguageCatalog.ResolveTarget(to).Tag;
+        _lastDraftSource = source ?? string.Empty;
+        _lastDraftFrom = resolvedFrom;
+        _lastDraftTo = resolvedTo;
+        _lastActiveSurface = normalizedSurface;
+
+        if (!string.IsNullOrEmpty(_lastDraftSource))
+        {
+            OpenWithText(_lastDraftSource, resolvedFrom, resolvedTo, translate: false);
+        }
+        if (!string.Equals(normalizedSurface, "workbench", StringComparison.Ordinal))
+        {
+            if (string.IsNullOrEmpty(_lastDraftSource))
+            {
+                ShowSurface(normalizedSurface);
+            }
+            else
+            {
+                _pendingSurface = normalizedSurface;
+                if (_webReady && !_lifetime.IsCancellationRequested && (!IsWebViewSuspended() || IsVisible))
+                {
+                    Send(new
+                    {
+                        type = "surface",
+                        surface = normalizedSurface,
+                        view = (string?)null,
+                        customApiDraft = (object?)null,
+                    }, _lifetime.Token);
+                }
+                else
+                {
+                    _dirtySurfaceWhileHidden = true;
+                }
+            }
+        }
+    }
+
+    private void ResumeFromIdleAndFlush()
+    {
+        if (_isClosed || _lifetime.IsCancellationRequested || _viewDisposed) return;
+        if (IsUiReady)
+        {
+            CompactWebUiHost.ResumeFromIdle(_view, makeVisible: true);
+        }
+        else if (_webReady)
+        {
+            CompactWebUiHost.ResumeFromIdle(_view, makeVisible: false);
+        }
+
+        if (!_webReady) return;
+
+        if (_dirtyThemeWhileHidden)
+        {
+            _dirtyThemeWhileHidden = false;
+            ThemeService.ApplyWindowChrome(this);
+            CompactWebUiHost.SyncPreferredColorScheme(_view);
+            Send(new
+            {
+                type = "theme",
+                theme = ThemeService.IsDark ? "dark" : "light",
+                highContrast = ThemeService.HighContrastTestOverride ?? SystemParameters.HighContrast,
+            }, _lifetime.Token);
+        }
+        if (_dirtyShortcutConflictWhileHidden)
+        {
+            _dirtyShortcutConflictWhileHidden = false;
+            Send(new { type = "shortcutConflict", message = _shortcutConflict }, _lifetime.Token);
+        }
+        if (_dirtyHotkeysWhileHidden)
+        {
+            _dirtyHotkeysWhileHidden = false;
+            var currentHotkeys = CompactWebUiHost.BuildHotkeysSnapshot();
+            if (!Equals(currentHotkeys, _lastSentHotkeys))
+            {
+                _lastSentHotkeys = currentHotkeys;
+                Send(new { type = "hotkeysSync", hotkeys = SerializeHotkeysSnapshot(currentHotkeys) }, _lifetime.Token);
+            }
+        }
+        if (_dirtyStateSyncWhileHidden)
+        {
+            _dirtyStateSyncWhileHidden = false;
+            _ = PushStateSyncAsync(retranslate: false, force: false);
+        }
+        if (_dirtySettingsWhileHidden)
+        {
+            _dirtySettingsWhileHidden = false;
+            RefreshSettingsState();
+        }
+        if (_pendingHandoff is { } handoff)
+        {
+            _pendingHandoff = null;
+            SendWorkbenchHandoff(handoff);
+        }
+        if (_dirtySurfaceWhileHidden && _pendingSurface is { } deferredSurface)
+        {
+            _dirtySurfaceWhileHidden = false;
+            Send(new
+            {
+                type = "surface",
+                surface = deferredSurface,
+                view = deferredSurface == "settings" ? _pendingSettingsTab : _pendingEnginesView,
+                customApiDraft = SerializeCustomApiDraft(_pendingCustomApiDraft),
+            }, _lifetime.Token);
+            _pendingEnginesView = null;
+            _pendingSettingsTab = null;
+            _pendingCustomApiDraft = null;
+        }
+        if (_hiddenToTrayNotified)
+        {
+            _hiddenToTrayNotified = false;
+            Send(new { type = "windowShown" }, _lifetime.Token);
+        }
     }
 
     internal void ShowSurface(string surface, string? view = null, CustomTranslationApiOptions? customApiDraft = null)
@@ -252,6 +478,7 @@ internal sealed partial class WebWorkbenchWindow : Window
             SetHotkeysSuspendedCallback?.Invoke(false);
         }
         _pendingSurface = normalized;
+        _lastActiveSurface = normalized;
         _pendingEnginesView = normalized == "engines" ? view : null;
         _pendingSettingsTab = normalized == "settings" ? view : null;
         _pendingCustomApiDraft = normalized == "engines" && view is not null && view.StartsWith("new-custom:", StringComparison.Ordinal)
@@ -263,6 +490,16 @@ internal sealed partial class WebWorkbenchWindow : Window
         }
         if (_webReady && !_lifetime.IsCancellationRequested)
         {
+            if (!IsVisible && !_isBackgroundPrewarming && IsWebViewSuspended())
+            {
+                _dirtySurfaceWhileHidden = true;
+                return;
+            }
+            if (IsVisible && !_isBackgroundPrewarming)
+            {
+                ResumeFromIdleAndFlush();
+            }
+            _dirtySurfaceWhileHidden = false;
             Send(new
             {
                 type = "surface",
@@ -300,6 +537,11 @@ internal sealed partial class WebWorkbenchWindow : Window
         }
         if (_webReady && !_lifetime.IsCancellationRequested)
         {
+            if (!IsVisible && !_isBackgroundPrewarming)
+            {
+                _dirtyStateSyncWhileHidden = true;
+                return;
+            }
             _ = PushStateSyncAsync(retranslate: false);
         }
     }
@@ -319,6 +561,10 @@ internal sealed partial class WebWorkbenchWindow : Window
             _ = Dispatcher.BeginInvoke(() => OpenWithText(source, from, to, translate, routes, carriedTranslation, carriedComparisonItems));
             return;
         }
+        _lastDraftSource = source ?? string.Empty;
+        if (!string.IsNullOrWhiteSpace(from)) _lastDraftFrom = LanguageCatalog.ResolveSource(from).Tag;
+        if (!string.IsNullOrWhiteSpace(to)) _lastDraftTo = LanguageCatalog.ResolveTarget(to).Tag;
+        _lastActiveSurface = "workbench";
         var handoff = new PendingWorkbenchHandoff(
             source ?? string.Empty,
             from,
@@ -327,8 +573,12 @@ internal sealed partial class WebWorkbenchWindow : Window
             routes,
             carriedTranslation,
             carriedComparisonItems);
-        if (_webReady && !_lifetime.IsCancellationRequested)
+        if (_webReady && !_lifetime.IsCancellationRequested && (!IsWebViewSuspended() || IsVisible))
         {
+            if (IsVisible && !_isBackgroundPrewarming)
+            {
+                ResumeFromIdleAndFlush();
+            }
             SendWorkbenchHandoff(handoff);
         }
         else
@@ -630,18 +880,28 @@ internal sealed partial class WebWorkbenchWindow : Window
             _ensuringCoreWebView = true;
             try
             {
-                await _view.EnsureCoreWebView2Async(environment);
+                try
+                {
+                    await _view.EnsureCoreWebView2Async(environment);
+                }
+                catch (Exception ex) when (ex is COMException or InvalidOperationException && !_isClosed && !_lifetime.IsCancellationRequested)
+                {
+                    CompactWebUiHost.EvictCurrentEnvironment(environment);
+                    environment = await CompactWebUiHost.GetEnvironmentAsync();
+                    if (_isClosed || _lifetime.IsCancellationRequested) return;
+                    await _view.EnsureCoreWebView2Async(environment);
+                }
                 StartupTrace?.Mark(TracePoint.WebViewControllerReady);
             }
             finally
             {
                 _ensuringCoreWebView = false;
-                if (_isClosed)
+                if (_isClosed || _disposeViewAfterEnsure)
                 {
-                    try { _view.Dispose(); } catch { }
+                    DisposeWebViewSafely();
                 }
             }
-            if (_isClosed || _lifetime.IsCancellationRequested) return;
+            if (_isClosed || _lifetime.IsCancellationRequested || _viewDisposed) return;
 
             var core = _view.CoreWebView2;
             core.Settings.AreDevToolsEnabled = false;
@@ -661,10 +921,14 @@ internal sealed partial class WebWorkbenchWindow : Window
                 navigation.Cancel = !string.Equals(navigation.Uri, Origin, StringComparison.Ordinal);
             core.NewWindowRequested += (_, request) => request.Handled = true;
             core.PermissionRequested += (_, request) => request.State = CoreWebView2PermissionState.Deny;
+            var boundEnvironment = environment;
             core.ProcessFailed += (_, failure) =>
             {
-                if (failure.ProcessFailedKind is CoreWebView2ProcessFailedKind.BrowserProcessExited
-                    or CoreWebView2ProcessFailedKind.RenderProcessExited)
+                if (failure.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited)
+                {
+                    CompactWebUiHost.EvictCurrentEnvironment(boundEnvironment);
+                }
+                if (CompactWebUiHost.IsSurfaceProcessFailure(failure.ProcessFailedKind))
                     _ = Dispatcher.BeginInvoke(() =>
                     {
                         if (!_lifetime.IsCancellationRequested)
@@ -759,6 +1023,7 @@ internal sealed partial class WebWorkbenchWindow : Window
     internal void BeginBackgroundPrewarm()
     {
         if (_isClosed || IsUiReady || IsVisible) return;
+        _userRequestedShow = false;
         _isBackgroundPrewarming = true;
         ShowActivated = false;
         Show();
@@ -768,6 +1033,7 @@ internal sealed partial class WebWorkbenchWindow : Window
     internal void EnsureRevealedForUser()
     {
         if (_isClosed) return;
+        _userRequestedShow = true;
         ShowActivated = true;
         if (_isBackgroundPrewarming)
         {
@@ -775,6 +1041,7 @@ internal sealed partial class WebWorkbenchWindow : Window
             CompactWebUiHost.SetTaskbarTabVisible(this, true);
             if (IsUiReady)
             {
+                ResumeFromIdleAndFlush();
                 UncloakNow();
             }
             else if (_isDwmCloaked)
@@ -783,9 +1050,13 @@ internal sealed partial class WebWorkbenchWindow : Window
             }
             return;
         }
-        if (IsUiReady && _isDwmCloaked)
+        if (IsUiReady)
         {
-            UncloakNow();
+            ResumeFromIdleAndFlush();
+            if (_isDwmCloaked)
+            {
+                UncloakNow();
+            }
         }
     }
 
@@ -793,6 +1064,7 @@ internal sealed partial class WebWorkbenchWindow : Window
     {
         if (_initializationFailedRaised) return;
         _initializationFailedRaised = true;
+        _webReady = false;
         var wasPrewarming = _isBackgroundPrewarming;
         _isBackgroundPrewarming = false;
         ShowActivated = true;
@@ -811,6 +1083,14 @@ internal sealed partial class WebWorkbenchWindow : Window
         Grid.SetRow(fallback, 0);
         _rootGrid.Children.Remove(_view);
         _rootGrid.Children.Remove(_loadingStatus);
+        if (_ensuringCoreWebView)
+        {
+            _disposeViewAfterEnsure = true;
+        }
+        else
+        {
+            DisposeWebViewSafely();
+        }
         _rootGrid.Children.Add(fallback);
         InitializationFailed?.Invoke(this, EventArgs.Empty);
     }
@@ -913,12 +1193,12 @@ internal sealed partial class WebWorkbenchWindow : Window
                 StartupTrace = null;
                 IsUiReady = true;
                 UiReady?.Invoke(this, EventArgs.Empty);
-                if (_isBackgroundPrewarming)
+                if (_isBackgroundPrewarming && !_userRequestedShow)
                 {
                     _isBackgroundPrewarming = false;
                     _ = Dispatcher.BeginInvoke(DispatcherPriority.Render, () =>
                     {
-                        if (_isClosed) return;
+                        if (_isClosed || _userRequestedShow) return;
                         Hide();
                         UncloakNow();
                         ShowActivated = true;
@@ -926,7 +1206,30 @@ internal sealed partial class WebWorkbenchWindow : Window
                 }
                 else
                 {
+                    _isBackgroundPrewarming = false;
                     _ = Dispatcher.BeginInvoke(DispatcherPriority.Render, UncloakNow);
+                }
+                break;
+
+            case "draftSnapshot":
+                if (request.TryGetProperty("source", out var draftSrc) && draftSrc.ValueKind == JsonValueKind.String)
+                {
+                    _lastDraftSource = draftSrc.GetString() ?? string.Empty;
+                }
+                if (request.TryGetProperty("from", out var draftFrom) && draftFrom.ValueKind == JsonValueKind.String)
+                {
+                    var f = draftFrom.GetString();
+                    if (!string.IsNullOrWhiteSpace(f)) _lastDraftFrom = LanguageCatalog.ResolveSource(f).Tag;
+                }
+                if (request.TryGetProperty("to", out var draftTo) && draftTo.ValueKind == JsonValueKind.String)
+                {
+                    var t = draftTo.GetString();
+                    if (!string.IsNullOrWhiteSpace(t)) _lastDraftTo = LanguageCatalog.ResolveTarget(t).Tag;
+                }
+                if (request.TryGetProperty("surface", out var draftSurface) && draftSurface.ValueKind == JsonValueKind.String)
+                {
+                    var s = NormalizeSurface(draftSurface.GetString());
+                    if (s is not null) _lastActiveSurface = s;
                 }
                 break;
 
@@ -1199,9 +1502,16 @@ internal sealed partial class WebWorkbenchWindow : Window
             if (_lifetime.IsCancellationRequested) return;
             if (engineError is null)
             {
+                var hasActiveStream = _activeBatchCoalescer is not null || _activeLaneCoalescers.Count > 0;
                 if ((isPermutation || reorderOnly) && savedCanonicalKeys is not null)
                 {
                     TryRemapLastBatch(savedCanonicalKeys);
+                }
+                if (hasActiveStream)
+                {
+                    // In-flight callbacks capture the pre-reorder/pre-removal lane index;
+                    // cancel active streams so old chunks never write into a different engine's card.
+                    CancelTranslationWork();
                 }
                 RouteChanged?.Invoke();
             }
@@ -1586,6 +1896,10 @@ internal sealed partial class WebWorkbenchWindow : Window
 
         var from = LanguageCatalog.ResolveSource(fromValue.GetString()).Tag;
         var to = LanguageCatalog.ResolveTarget(toValue.GetString()).Tag;
+        _lastDraftSource = source;
+        _lastDraftFrom = from;
+        _lastDraftTo = to;
+        _lastActiveSurface = "workbench";
         var clientRequestId = request.TryGetProperty("requestId", out var reqIdProp) &&
             reqIdProp.ValueKind == JsonValueKind.Number && reqIdProp.TryGetInt64(out var parsedReqId)
             ? parsedReqId
@@ -1727,15 +2041,25 @@ internal sealed partial class WebWorkbenchWindow : Window
                 {
                     _activeLaneCoalescers.Remove(lane);
                 }
+                if (_activeLaneRequestIds.TryGetValue(lane, out var activeReqId) && activeReqId == clientRequestId)
+                {
+                    _activeLaneRequestIds.Remove(lane);
+                }
+                if (_laneCts.TryGetValue(lane, out var curCts) && ReferenceEquals(curCts, laneCts))
+                {
+                    _laneCts.Remove(lane);
+                    curCts.Dispose();
+                }
             }
             return;
         }
 
         // Full single or multi-route translation: cancel prior batch and lane work.
         CancelTranslationWork();
-        _batchCts = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        var batchCts = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        _batchCts = batchCts;
         _activeBatchRequestId = clientRequestId;
-        var token = _batchCts.Token;
+        var token = batchCts.Token;
         var runEpoch = Interlocked.Increment(ref _epoch);
 
         try
@@ -1913,6 +2237,15 @@ internal sealed partial class WebWorkbenchWindow : Window
                 Reply([new("翻译", "", "翻译未完成，请检查引擎配置后重试。")], clientRequestId, token);
             }
         }
+        finally
+        {
+            if (ReferenceEquals(_batchCts, batchCts))
+            {
+                CompleteBatchStreamCoalescers();
+                _batchCts = null;
+                batchCts.Dispose();
+            }
+        }
     }
 
     private void CompleteBatchStreamCoalescers()
@@ -2078,11 +2411,16 @@ internal sealed partial class WebWorkbenchWindow : Window
         _webReady = true;
         if (IsActive && !_view.IsKeyboardFocusWithin) _view.Focus();
         _lastSyncedStamp = stamp with { Offline = statePayload.OfflineMode };
+        if (statePayload.Glossary is not null)
+        {
+            Volatile.Write(ref _lastSentGlossaryRevision, stamp.GlossaryRev);
+        }
         var sources = LanguageCatalog.Sources.Select(s => new { tag = s.Tag, displayName = s.DisplayName }).ToArray();
         var targets = LanguageCatalog.Targets.Select(t => new { tag = t.Tag, displayName = t.DisplayName }).ToArray();
         var hotkeys = CompactWebUiHost.BuildHotkeysSnapshot();
         _lastSentHotkeys = hotkeys;
 
+        var initialSurface = _pendingSurface ?? "workbench";
         StartupTrace?.Mark(TracePoint.WorkbenchInitSent);
         Send(new
         {
@@ -2100,13 +2438,13 @@ internal sealed partial class WebWorkbenchWindow : Window
             engines = statePayload.Engines,
             activeEngineKey = statePayload.ActiveEngineKey,
             comparisonRoutes = statePayload.ComparisonRoutes,
-            glossary = statePayload.Glossary,
+            glossary = statePayload.Glossary ?? [],
             defaultRoutes = statePayload.WbRoutes,
             wbRoutes = statePayload.WbRoutes,
             maxComparisonEngines = ComparisonSettings.MaxEngines,
             hotkeys = SerializeHotkeysSnapshot(hotkeys),
             windowMaximized = WindowState == WindowState.Maximized,
-            initialSurface = _pendingSurface ?? "workbench",
+            initialSurface,
             initialEnginesView = _pendingSurface == "settings" ? _pendingSettingsTab : _pendingEnginesView,
             initialCustomApiDraft = SerializeCustomApiDraft(_pendingCustomApiDraft),
             shortcutConflict = _shortcutConflict,
@@ -2118,6 +2456,16 @@ internal sealed partial class WebWorkbenchWindow : Window
         {
             _pendingHandoff = null;
             SendWorkbenchHandoff(handoff);
+            if (!string.Equals(initialSurface, "workbench", StringComparison.Ordinal))
+            {
+                Send(new
+                {
+                    type = "surface",
+                    surface = initialSurface,
+                    view = (string?)null,
+                    customApiDraft = (object?)null,
+                }, _lifetime.Token);
+            }
         }
     }
 
@@ -2128,7 +2476,8 @@ internal sealed partial class WebWorkbenchWindow : Window
         {
             return;
         }
-        var snapshot = BuildStateSnapshot();
+        var includeGlossary = currentStamp.GlossaryRev != Volatile.Read(ref _lastSentGlossaryRevision);
+        var snapshot = BuildStateSnapshot(includeGlossary);
         SendStateSnapshot(snapshot, currentStamp, retranslate, engineSeq, engineError);
     }
 
@@ -2138,10 +2487,13 @@ internal sealed partial class WebWorkbenchWindow : Window
         {
             var lastSynced = _lastSyncedStamp;
             var startEpoch = Volatile.Read(ref _stateSyncEpoch);
+            var lastGlossaryRev = Volatile.Read(ref _lastSentGlossaryRevision);
             var (snapshot, currentStamp) = await Task.Run(() =>
             {
                 var stamp = CaptureStateSyncStamp();
-                var payload = force || retranslate || lastSynced != stamp ? BuildStateSnapshot() : null;
+                var payload = force || retranslate || lastSynced != stamp
+                    ? BuildStateSnapshot(includeGlossary: stamp.GlossaryRev != lastGlossaryRev)
+                    : null;
                 return (payload, stamp);
             }, _lifetime.Token).ConfigureAwait(false);
             if (snapshot is null || _lifetime.IsCancellationRequested || _isClosed)
@@ -2179,6 +2531,10 @@ internal sealed partial class WebWorkbenchWindow : Window
     {
         Interlocked.Increment(ref _stateSyncEpoch);
         _lastSyncedStamp = currentStamp with { Offline = snapshot.OfflineMode };
+        if (snapshot.Glossary is not null)
+        {
+            Volatile.Write(ref _lastSentGlossaryRevision, currentStamp.GlossaryRev);
+        }
         var hotkeys = CompactWebUiHost.BuildHotkeysSnapshot();
         _lastSentHotkeys = hotkeys;
         Send(new
@@ -2239,7 +2595,7 @@ internal sealed partial class WebWorkbenchWindow : Window
             offline);
     }
 
-    private StateSnapshot BuildStateSnapshot()
+    private StateSnapshot BuildStateSnapshot(bool includeGlossary = true)
     {
         var settings = _coordinator.GetCurrentSettings();
         var offlineMode = settings.SafeDevMode || !settings.NetworkEnabled;
@@ -2384,21 +2740,25 @@ internal sealed partial class WebWorkbenchWindow : Window
         {
         }
 
-        object[] glossary = [];
-        try
+        object[]? glossary = null;
+        if (includeGlossary)
         {
-            glossary = GlossaryStore.Load()
-                .Select(g => (object)new
-                {
-                    sourceTerm = g.SourceTerm,
-                    targetTerm = g.TargetTerm,
-                    keepOriginal = g.KeepOriginal,
-                    enabled = g.Enabled,
-                })
-                .ToArray();
-        }
-        catch
-        {
+            glossary = [];
+            try
+            {
+                glossary = GlossaryStore.Load()
+                    .Select(g => (object)new
+                    {
+                        sourceTerm = g.SourceTerm,
+                        targetTerm = g.TargetTerm,
+                        keepOriginal = g.KeepOriginal,
+                        enabled = g.Enabled,
+                    })
+                    .ToArray();
+            }
+            catch
+            {
+            }
         }
 
         var wbRoutes = 1;
@@ -2599,21 +2959,25 @@ internal sealed partial class WebWorkbenchWindow : Window
             PostWebMessage(JsonSerializer.Serialize(payload), token);
     }
 
-    private void PostWebMessage(string json, CancellationToken token)
+    private void PostWebMessage(string json, CancellationToken token, bool allowResume = false)
     {
         if (!Dispatcher.CheckAccess())
         {
-            _ = Dispatcher.BeginInvoke(() => PostWebMessage(json, token));
+            _ = Dispatcher.BeginInvoke(() => PostWebMessage(json, token, allowResume));
             return;
         }
 
-        if (token.IsCancellationRequested || _initializationFailedRaised || _view.CoreWebView2 is not { } core)
+        if (token.IsCancellationRequested || _initializationFailedRaised || _viewDisposed || _view.CoreWebView2 is not { } core)
             return;
 
         try
         {
             if (core.IsSuspended)
+            {
+                if (!allowResume && !IsVisible)
+                    return;
                 core.Resume();
+            }
             core.PostWebMessageAsJson(json);
         }
         catch (Exception ex) when (ex is COMException or InvalidOperationException)
@@ -2718,7 +3082,7 @@ internal sealed partial class WebWorkbenchWindow : Window
         object[] Engines,
         string ActiveEngineKey,
         object[] ComparisonRoutes,
-        object[] Glossary,
+        object[]? Glossary,
         int WbRoutes);
 
     private sealed record SentencePair(string Source, string Target);

@@ -503,10 +503,12 @@ internal static class UserDataBackupService
         var historyPreBak = historyStore.FilePath + $".pre-restore-{timestamp}.bak";
         var vocabPreBak = vocabularyStore.StoragePath + $".pre-restore-{timestamp}.bak";
 
-        // Snapshot existing in-memory data for rollback
+        // Snapshot existing in-memory data for rollback.
+        // Allow corrupt glossary quarantine recovery during restore (strict export
+        // still fails loudly on corrupt glossary.json).
         var oldHistory = historyStore.Load();
         var oldVocab = vocabularyStore.GetAll();
-        var oldGlossary = package.Glossary is null ? null : GlossaryStore.ReadEntries(strict: true);
+        var oldGlossary = package.Glossary is null ? null : GlossaryStore.ReadEntries(strict: true, recoverCorrupt: true);
         var glossaryApplied = false;
         var oldProductConfig = package.ProductConfig is not null && currentProductConfigProvider is not null
             ? currentProductConfigProvider().Clone()
@@ -603,7 +605,7 @@ internal static class UserDataBackupService
 
             if (package.PromptTemplates is not null && applyPromptTemplates is not null)
             {
-                if (ReferenceEquals(applyPromptTemplates, (Func<IReadOnlyList<PromptTemplateDto>, Task<IReadOnlyList<PromptTemplateDto>>>)ApplyPromptTemplatesAsync))
+                if (IsDefaultPromptTemplatesApplier(applyPromptTemplates))
                 {
                     try { oldActivePromptId = CoreBridge.GetActivePromptTemplate().Id; } catch { oldActivePromptId = null; }
                 }
@@ -705,7 +707,7 @@ internal static class UserDataBackupService
                 {
                     applyPromptTemplates(oldPrompts).GetAwaiter().GetResult();
                     if (!string.IsNullOrWhiteSpace(oldActivePromptId) &&
-                        ReferenceEquals(applyPromptTemplates, (Func<IReadOnlyList<PromptTemplateDto>, Task<IReadOnlyList<PromptTemplateDto>>>)ApplyPromptTemplatesAsync))
+                        IsDefaultPromptTemplatesApplier(applyPromptTemplates))
                     {
                         CoreBridge.SetActivePromptTemplateAsync(oldActivePromptId).GetAwaiter().GetResult();
                     }
@@ -768,4 +770,14 @@ internal static class UserDataBackupService
             }
         }
     }
+
+    /// <summary>
+    /// Delegate value-equality check (not <see cref="object.ReferenceEquals"/>)
+    /// because callers in other classes allocate a separate delegate instance
+    /// pointing to <see cref="ApplyPromptTemplatesAsync"/>.
+    /// </summary>
+    internal static bool IsDefaultPromptTemplatesApplier(
+        Func<IReadOnlyList<PromptTemplateDto>, Task<IReadOnlyList<PromptTemplateDto>>>? applier) =>
+        applier is not null &&
+        applier == (Func<IReadOnlyList<PromptTemplateDto>, Task<IReadOnlyList<PromptTemplateDto>>>)ApplyPromptTemplatesAsync;
 }

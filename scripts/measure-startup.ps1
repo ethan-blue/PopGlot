@@ -1,4 +1,4 @@
-# PopGlot startup budget measurement — production entry (C09 contract).
+﻿# PopGlot startup budget measurement — production entry (C09 contract).
 #
 # This entry owns the MANDATORY instance pre-check (no switch bypasses it)
 # and the real child launcher; the orchestration lives in
@@ -126,6 +126,15 @@ if ($MeasureMemory) {
 
 Write-Host ""
 Write-Host "[Process start -> readiness marker] runs=$($report.runs) ok=$($report.succeeded) failed=$($report.failed) P50=$($report.p50Ms)ms P95=$($report.p95Ms)ms => $($report.verdict) ($($report.verdictReason))"
+if ($MeasureMemory -and $null -ne $report.memory -and -not $report.memory.error) {
+    $hostWsMb = [Math]::Round($report.memory.workingSetBytes / 1MB, 1)
+    $hostPrivMb = [Math]::Round($report.memory.privateBytes / 1MB, 1)
+    $wvWsMb = [Math]::Round($report.memory.webView2WorkingSetBytes / 1MB, 1)
+    $wvPrivMb = [Math]::Round($report.memory.webView2PrivateBytes / 1MB, 1)
+    $treeWsMb = [Math]::Round($report.memory.totalTreeWorkingSetBytes / 1MB, 1)
+    $treePrivMb = [Math]::Round($report.memory.totalTreePrivateBytes / 1MB, 1)
+    Write-Host "[Resident tray memory] host=${hostWsMb}/${hostPrivMb}MB + WV2($($report.memory.webView2ProcessCount))=${wvWsMb}/${wvPrivMb}MB => totalTree=${treeWsMb}/${treePrivMb}MB (WS/Priv), idleCpu=$($report.memory.totalTreeIdleCpuPercentNormalized)% => $($report.memory.verdict)"
+}
 Write-Host "Build identity: commit=$($report.buildIdentity.gitCommit) diff=$($report.buildIdentity.dirtyDiffHash) artifact=$($report.buildIdentity.artifactSha256) files=$($report.buildIdentity.packageFileCount)"
 Write-Host "Raw samples (incl. failure evidence + warmups + package manifest): $(Join-Path $outDir 'startup.json')"
 if ($report.verdict -eq 'FAIL') {

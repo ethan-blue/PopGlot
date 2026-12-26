@@ -944,6 +944,15 @@
     }
   }
 
+  function markCancelledRequestId(id) {
+    if (typeof id !== 'number') return;
+    state.cancelledRequestIds.add(id);
+    while (state.cancelledRequestIds.size > 64) {
+      const oldest = state.cancelledRequestIds.values().next().value;
+      state.cancelledRequestIds.delete(oldest);
+    }
+  }
+
   function cancelActiveTranslation(reason = 'stop') {
     clearPendingStreamUpdates();
     if (reason !== 'engine-change') state.translateAfterEngineCommit = false;
@@ -953,7 +962,7 @@
     const pending = state.pending;
     if (pending && !pending.stale) {
       pending.stale = true;
-      state.cancelledRequestIds.add(pending.requestId);
+      markCancelledRequestId(pending.requestId);
       state.pending = null;
       host?.postMessage({
         type: 'cancelTranslation',
@@ -1574,7 +1583,10 @@
       }
     }
 
-    if (state.pending && Number.isInteger(state.pending.lane)) {
+    const orderChanged = !isSameKeyOrder(prevKeys, nextKeys);
+    if (state.pending && !state.pending.stale && orderChanged) {
+      cancelActiveTranslation('engine-change');
+    } else if (state.pending && Number.isInteger(state.pending.lane)) {
       const newIdx = newIndexByOld.get(state.pending.lane);
       if (newIdx !== undefined) state.pending.lane = newIdx;
       else cancelActiveTranslation('engine-change');
@@ -1584,15 +1596,16 @@
 
     if (pendingStreamLanes.size > 0) {
       const remappedStreams = new Map();
-      for (const [oldLane, msg] of pendingStreamLanes.entries()) {
+      for (const [oldLane, queue] of pendingStreamLanes.entries()) {
         const newIdx = newIndexByOld.get(oldLane);
         if (newIdx !== undefined) {
-          remappedStreams.set(newIdx, { ...msg, Lane: newIdx });
+          const items = Array.isArray(queue) ? queue : [queue];
+          remappedStreams.set(newIdx, items.map((m) => ({ ...m, Lane: newIdx })));
         }
       }
       pendingStreamLanes.clear();
-      for (const [lane, msg] of remappedStreams.entries()) {
-        pendingStreamLanes.set(lane, msg);
+      for (const [lane, list] of remappedStreams.entries()) {
+        pendingStreamLanes.set(lane, list);
       }
     }
   }
@@ -1972,7 +1985,7 @@
         if (hasError) {
           const partialNote = buildCompactErrorNode(res.Error, {
             fallback: '未完成',
-            onRetry: () => triggerWorkbenchTranslate({ forceRefresh: true, lane: state.wbRoutes > 1 ? index : null }),
+            onRetry: () => runTranslation(state.wbRoutes > 1 ? index : undefined),
           });
           partialNote.style.marginTop = '8px';
           textBox.appendChild(partialNote);
@@ -1981,7 +1994,7 @@
         textBox.appendChild(buildCompactErrorNode(res.Error, {
           fallback: '翻译失败',
           showEngines: true,
-          onRetry: () => triggerWorkbenchTranslate({ forceRefresh: true, lane: state.wbRoutes > 1 ? index : null }),
+          onRetry: () => runTranslation(state.wbRoutes > 1 ? index : undefined),
         }));
       } else {
         const translateHint = (formatHotkeySpec(state.hotkeys?.translate) || 'Ctrl+Enter').replace('Enter', '↵');
@@ -2118,7 +2131,7 @@
     clearPendingStreamUpdates(lane === undefined ? undefined : lane);
     if (state.pending && !state.pending.stale) {
       state.pending.stale = true;
-      state.cancelledRequestIds.add(state.pending.requestId);
+      markCancelledRequestId(state.pending.requestId);
     }
 
     state.isSubmitted = true;
@@ -2522,6 +2535,22 @@
         }
         break;
       }
+
+      case 'releaseIdleCaches': {
+        cachedHighlightKey = null;
+        cachedHighlightSpec = null;
+        if (!state.pending || state.pending.stale) {
+          state.cancelledRequestIds.clear();
+        }
+        host?.postMessage({
+          type: 'draftSnapshot',
+          source: state.wbSource || '',
+          from: state.wbSrcLang || 'auto',
+          to: state.wbTgtLang || 'zh-CN',
+          surface: state.surface || 'workbench',
+        });
+        break;
+      }
     }
   }
 
@@ -2772,10 +2801,10 @@
         return false;
       case 'copyResult':
         if (state.surface === 'workbench') {
-          const firstWithText = state.results.find((r) => r?.Text && !r.Standby);
+          const firstIdx = state.results.findIndex((r) => r?.Text && !r.Standby);
+          const firstWithText = firstIdx >= 0 ? state.results[firstIdx] : null;
           if (firstWithText?.Text) {
-            host?.postMessage({ type: 'copyText', text: firstWithText.Text });
-            showToast('已复制译文');
+            postCopy(firstWithText.Text, `lane:${firstIdx}`, firstWithText.Label);
             return true;
           }
         }

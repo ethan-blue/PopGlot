@@ -783,6 +783,11 @@ internal sealed partial class WebWorkbenchWindow
     internal void RefreshSettingsState()
     {
         if (_lifetime.IsCancellationRequested || !_webReady) return;
+        if (!IsVisible && !_isBackgroundPrewarming)
+        {
+            _dirtySettingsWhileHidden = true;
+            return;
+        }
         PostLibraryEnginesMessage(BuildSettingsStatePayload("set-push", ok: true), _lifetime.Token);
     }
 

@@ -56,6 +56,9 @@ internal static partial class CustomTranslationApi
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
     internal static Func<CustomTranslationApiOptions>? OptionsLoaderForTest { get; set; }
 
+    /// <summary>Path of the most recent corrupt custom API config backup, if any.</summary>
+    internal static string? LastQuarantinePath { get; private set; }
+
     internal static void InvalidateCacheForTests()
     {
         lock (StoreGate)
@@ -66,6 +69,7 @@ internal static partial class CustomTranslationApi
             _cachedLastWriteUtc = default;
             _cachedLength = long.MinValue;
             _cachedStore = null;
+            LastQuarantinePath = null;
             Interlocked.Increment(ref _revision);
         }
     }
@@ -167,7 +171,12 @@ internal static partial class CustomTranslationApi
                         return resolved;
                     }
                 }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+                catch (JsonException)
+                {
+                    QuarantineCorruptFileLocked(listPath);
+                    return new CustomTranslationApiStore(null, []);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
                     return new CustomTranslationApiStore(null, []);
                 }
@@ -203,7 +212,12 @@ internal static partial class CustomTranslationApi
                         return resolved;
                     }
                 }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+                catch (JsonException)
+                {
+                    QuarantineCorruptFileLocked(legacyPath);
+                    return new CustomTranslationApiStore(null, []);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
                     return new CustomTranslationApiStore(null, []);
                 }
@@ -321,6 +335,70 @@ internal static partial class CustomTranslationApi
         return LoadActive(preferredId);
     }
 
+    /// <summary>
+    /// Strict mutation loader: propagates IO/access errors so a transient lock
+    /// never wipes other saved APIs, and quarantines corrupt JSON before
+    /// allowing recovery so the user is never permanently locked out.
+    /// Callers hold StoreGate.
+    /// </summary>
+    private static CustomTranslationApiStore LoadStoreForMutationLocked()
+    {
+        try
+        {
+            return LoadStoreStrict();
+        }
+        catch (JsonException)
+        {
+            var corruptPath = File.Exists(ListConfigPath) ? ListConfigPath : ConfigPath;
+            QuarantineCorruptFileLocked(corruptPath);
+            return new CustomTranslationApiStore(null, []);
+        }
+    }
+
+    private static void QuarantineCorruptFileLocked(string path)
+    {
+        try
+        {
+            if (!File.Exists(path))
+            {
+                return;
+            }
+            byte[] originalHash;
+            using (var original = File.OpenRead(path))
+            {
+                originalHash = SHA256.HashData(original);
+            }
+            var directory = Path.GetDirectoryName(path) ?? ".";
+            var prefix = Path.GetFileName(path) + ".corrupt-";
+            foreach (var existing in Directory.EnumerateFiles(directory, prefix + "*"))
+            {
+                try
+                {
+                    using var candidate = File.OpenRead(existing);
+                    if (SHA256.HashData(candidate).AsSpan().SequenceEqual(originalHash))
+                    {
+                        LastQuarantinePath = existing;
+                        return;
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                }
+            }
+            var basePath = $"{path}.corrupt-{DateTimeOffset.UtcNow:yyyyMMddHHmmssfff}";
+            var quarantinePath = basePath;
+            for (var suffix = 2; File.Exists(quarantinePath); suffix++)
+            {
+                quarantinePath = $"{basePath}-{suffix}";
+            }
+            File.Copy(path, quarantinePath, overwrite: false);
+            LastQuarantinePath = quarantinePath;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
     internal static void Save(CustomTranslationApiOptions options) => SaveEntry(options, setActive: true);
 
     internal static CustomTranslationApiOptions SaveEntry(CustomTranslationApiOptions options, bool setActive = false)
@@ -329,7 +407,7 @@ internal static partial class CustomTranslationApi
         Validate(options, allowLan);
         lock (StoreGate)
         {
-            var store = LoadStore();
+            var store = LoadStoreForMutationLocked();
             var items = store.Items.ToList();
             var incomingId = string.IsNullOrWhiteSpace(options.Id) || options.Id == "__new__"
                 ? Guid.NewGuid().ToString("N")[..8]
@@ -356,7 +434,7 @@ internal static partial class CustomTranslationApi
         var changed = false;
         lock (StoreGate)
         {
-            var store = LoadStore();
+            var store = LoadStoreForMutationLocked();
             var items = store.Items.ToList();
             var idx = items.FindIndex(x => string.Equals(x.Id, id, StringComparison.Ordinal));
             if (idx < 0)
@@ -415,7 +493,7 @@ internal static partial class CustomTranslationApi
         CustomTranslationApiStore updated;
         lock (StoreGate)
         {
-            var store = LoadStore();
+            var store = LoadStoreForMutationLocked();
             var items = store.Items.Where(x => !string.Equals(x.Id, id, StringComparison.Ordinal)).ToList();
             var nextActiveId = string.Equals(store.ActiveId, id, StringComparison.Ordinal)
                 ? items.FirstOrDefault(x => x.IsEnabled)?.Id ?? items.FirstOrDefault()?.Id

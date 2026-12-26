@@ -1,4 +1,4 @@
-# measure-core.psm1 — C09 measurement core, split out of the production
+﻿# measure-core.psm1 — C09 measurement core, split out of the production
 # entry so the fixture can drive every error path through an INJECTED child
 # launcher at the test boundary. The production instance pre-check does NOT
 # live here: it stays in scripts/measure-startup.ps1, unconditional and
@@ -382,6 +382,85 @@ function Invoke-MeasurementRun {
     }
 }
 
+function Get-ChildWebView2Snapshot {
+    <#
+    .SYNOPSIS
+    Walks Win32_Process descendants of RootPid and aggregates all child
+    msedgewebview2.exe processes (count, WS, Private Bytes, total CPU ms,
+    and per-process breakdown). Returns an empty snapshot when RootPid is
+    unavailable (e.g. unit-test FakeProc objects).
+    #>
+    param([Nullable[int]]$RootPid)
+    $empty = [PSCustomObject]@{
+        count = 0
+        workingSetBytes = [long]0
+        privateBytes = [long]0
+        totalCpuMs = 0.0
+        processes = @()
+    }
+    if ($null -eq $RootPid -or $RootPid -le 0) {
+        return $empty
+    }
+    try {
+        $all = @(Get-CimInstance -ClassName Win32_Process -ErrorAction Stop |
+            Select-Object ProcessId, ParentProcessId, Name, CommandLine)
+    }
+    catch {
+        return $empty
+    }
+    $byParent = @{}
+    foreach ($proc in $all) {
+        $ppid = [int]$proc.ParentProcessId
+        if (-not $byParent.ContainsKey($ppid)) {
+            $byParent[$ppid] = New-Object System.Collections.Generic.List[object]
+        }
+        $byParent[$ppid].Add($proc)
+    }
+    $queue = New-Object System.Collections.Generic.Queue[int]
+    $seen = New-Object System.Collections.Generic.HashSet[int]
+    $queue.Enqueue([int]$RootPid)
+    [void]$seen.Add([int]$RootPid)
+    $wvEntries = New-Object System.Collections.Generic.List[object]
+    [long]$wvWs = 0
+    [long]$wvPriv = 0
+    [double]$wvCpuMs = 0.0
+    while ($queue.Count -gt 0) {
+        $cur = $queue.Dequeue()
+        if (-not $byParent.ContainsKey($cur)) { continue }
+        foreach ($childInfo in $byParent[$cur]) {
+            $cid = [int]$childInfo.ProcessId
+            if (-not $seen.Add($cid)) { continue }
+            $queue.Enqueue($cid)
+            if ($childInfo.Name -and $childInfo.Name.IndexOf('msedgewebview2', [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                $cp = Get-Process -Id $cid -ErrorAction SilentlyContinue
+                if ($null -ne $cp) {
+                    $role = if ($childInfo.CommandLine -match '--type=([^\s]+)') { $Matches[1] } else { 'browser' }
+                    if ($childInfo.CommandLine -match '--utility-sub-type=([^\s]+)') { $role = "$role/$($Matches[1])" }
+                    $ws = [long]$cp.WorkingSet64
+                    $priv = [long]$cp.PrivateMemorySize64
+                    $cpu = [double]$cp.TotalProcessorTime.TotalMilliseconds
+                    $wvWs += $ws
+                    $wvPriv += $priv
+                    $wvCpuMs += $cpu
+                    $wvEntries.Add([PSCustomObject]@{
+                        pid = $cid
+                        role = $role
+                        workingSetBytes = $ws
+                        privateBytes = $priv
+                    })
+                }
+            }
+        }
+    }
+    return [PSCustomObject]@{
+        count = $wvEntries.Count
+        workingSetBytes = $wvWs
+        privateBytes = $wvPriv
+        totalCpuMs = $wvCpuMs
+        processes = $wvEntries.ToArray()
+    }
+}
+
 function Invoke-MemorySampling {
     <#
     .SYNOPSIS
@@ -390,6 +469,8 @@ function Invoke-MemorySampling {
     MUST persist it — PASS and FAIL alike. The child is reaped and its exit
     CONFIRMED in the finally block; an unconfirmed reap is recorded as an
     error on the result, never silently dropped.
+    Aggregates both the PopGlot host process AND any child msedgewebview2.exe
+    process tree so Chromium children are never hidden from memory/CPU gates.
     #>
     param(
         [Parameter(Mandatory = $true)][scriptblock]$ProcessFactory,
@@ -422,6 +503,8 @@ function Invoke-MemorySampling {
             return [PSCustomObject]@{ error = 'private bytes unreadable'; verdict = 'FAIL' }
         }
         $cpuBefore = $child.TotalProcessorTime
+        $childPid = if ($child.PSObject.Properties['Id']) { [int]$child.Id } else { $null }
+        $wvBefore = Get-ChildWebView2Snapshot -RootPid $childPid
         Start-Sleep -Seconds $CpuWindowSeconds
         if ($child.HasExited) {
             return [PSCustomObject]@{
@@ -430,20 +513,35 @@ function Invoke-MemorySampling {
             }
         }
         $cpuAfter = $child.TotalProcessorTime
+        $wvAfter = Get-ChildWebView2Snapshot -RootPid $childPid
+        $hostCpuDeltaMs = ($cpuAfter - $cpuBefore).TotalMilliseconds
+        $wvCpuDeltaMs = [Math]::Max(0.0, ($wvAfter.totalCpuMs - $wvBefore.totalCpuMs))
         $idleCpuNormalized = if ($CpuWindowSeconds -gt 0) {
-            [Math]::Round((($cpuAfter - $cpuBefore).TotalMilliseconds / ($CpuWindowSeconds * 1000.0)) * 100.0 / [Environment]::ProcessorCount, 3)
+            [Math]::Round(($hostCpuDeltaMs / ($CpuWindowSeconds * 1000.0)) * 100.0 / [Environment]::ProcessorCount, 3)
         } else { 0 }
-        $memoryOk = ($wsBefore -le 125829120) -and ($idleCpuNormalized -le 0.5)
+        $totalTreeIdleCpuNormalized = if ($CpuWindowSeconds -gt 0) {
+            [Math]::Round((($hostCpuDeltaMs + $wvCpuDeltaMs) / ($CpuWindowSeconds * 1000.0)) * 100.0 / [Environment]::ProcessorCount, 3)
+        } else { 0 }
+        $totalTreeWs = [long]$wsBefore + [long]$wvBefore.workingSetBytes
+        $totalTreePriv = [long]$privateBefore + [long]$wvBefore.privateBytes
+        $memoryOk = ($totalTreeWs -le 125829120) -and ($totalTreeIdleCpuNormalized -le 0.5)
         $result = [PSCustomObject]@{
-            boundary = 'one isolated --background instance; POPGLOT_DATA_ROOT temp profile + in-memory credentials + registry self-heal skipped + consent unset (nothing sent); stabilization then normalized CPU window'
+            boundary = 'one isolated --background instance; POPGLOT_DATA_ROOT temp profile + in-memory credentials + registry self-heal skipped + consent unset (nothing sent); stabilization then normalized CPU window across PopGlot host + child msedgewebview2.exe tree'
             workingSetBytes = $wsBefore
             privateBytes = $privateBefore
+            webView2ProcessCount = $wvBefore.count
+            webView2WorkingSetBytes = $wvBefore.workingSetBytes
+            webView2PrivateBytes = $wvBefore.privateBytes
+            webView2Processes = $wvBefore.processes
+            totalTreeWorkingSetBytes = $totalTreeWs
+            totalTreePrivateBytes = $totalTreePriv
             idleCpuPercentNormalized = $idleCpuNormalized
-            idleCpuAlgorithm = '(delta TotalProcessorTime ms / window ms) * 100 / core count; reported with core count'
+            totalTreeIdleCpuPercentNormalized = $totalTreeIdleCpuNormalized
+            idleCpuAlgorithm = '(delta TotalProcessorTime ms / window ms) * 100 / core count; reported with core count for host and host+WebView2 tree'
             wsTargetBytes = 83886080
             wsHardGateBytes = 125829120
             verdict = if ($memoryOk) { 'PASS' } else { 'FAIL' }
-            verdictReason = if ($wsBefore -gt 125829120) { 'WS over 120MiB hard gate' } elseif ($idleCpuNormalized -gt 0.5) { 'idle CPU over 0.5% normalized' } else { 'within memory and CPU budgets' }
+            verdictReason = if ($totalTreeWs -gt 125829120) { 'total tree WS over 120MiB hard gate' } elseif ($totalTreeIdleCpuNormalized -gt 0.5) { 'total tree idle CPU over 0.5% normalized' } else { 'within memory and CPU budgets' }
         }
     }
     catch {

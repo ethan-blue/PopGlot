@@ -1,4 +1,6 @@
 using System.IO;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -439,12 +441,29 @@ internal static class ProfileManager
 
     public static void BumpRevision() => Interlocked.Increment(ref _revision);
 
+    /// <summary>Path of the most recent corrupt product-config.json backup, if any.</summary>
+    internal static string? LastQuarantinePath { get; private set; }
+
+    /// <summary>True when the most recent disk read failed due to lock or access denial.</summary>
+    internal static bool LoadBlockedByAccess
+    {
+        get
+        {
+            lock (Gate)
+            {
+                return _loadBlockedByAccess;
+            }
+        }
+    }
+
     /// <summary>Test seam: clears the process-wide cache between scenarios.</summary>
     internal static void ResetForTests()
     {
         lock (Gate)
         {
             _cached = null;
+            _loadBlockedByAccess = false;
+            LastQuarantinePath = null;
             ConfigPathOverride = null;
             _pendingLegacyCredentialNotice = null;
             _activeLegacyCredentialRebindNotice = null;
@@ -456,6 +475,7 @@ internal static class ProfileManager
         "检测到旧版全局 API Key，但无法确认其所属服务来源，已保留旧凭据未自动关联。请在「服务」设置中为对应引擎重新填写并绑定 API Key。";
 
     private static CoreProductConfig? _cached;
+    private static bool _loadBlockedByAccess;
     private static string? _pendingLegacyCredentialNotice;
     private static string? _activeLegacyCredentialRebindNotice;
 
@@ -494,109 +514,185 @@ internal static class ProfileManager
     {
         lock (Gate)
         {
-            if (_cached != null)
-            {
-                return _cached.Clone();
-            }
-            var path = EffectivePath;
-            var profileFileExists = File.Exists(path);
+            return LoadCoreLocked(throwOnAccessError: false);
+        }
+    }
+
+    internal static CoreProductConfig LoadStrict()
+    {
+        lock (Gate)
+        {
+            return LoadCoreLocked(throwOnAccessError: true);
+        }
+    }
+
+    private static CoreProductConfig LoadCoreLocked(bool throwOnAccessError)
+    {
+        if (_cached != null)
+        {
+            return _cached.Clone();
+        }
+        var path = EffectivePath;
+        var profileFileExists = File.Exists(path);
+        if (profileFileExists)
+        {
             try
             {
-                if (profileFileExists)
+                var json = File.ReadAllText(path);
+                var config = JsonSerializer.Deserialize<CoreProductConfig>(json)
+                    ?? throw new JsonException("引擎配置文件根对象无效。");
+                _loadBlockedByAccess = false;
+                var originalVersion = config.SchemaVersion;
+                // Schema v4 and older seeded factory templates as if the
+                // user had configured them; migrate them away once.
+                if (config.SchemaVersion < 5)
                 {
-                    var json = File.ReadAllText(path);
-                    var config = JsonSerializer.Deserialize<CoreProductConfig>(json);
-                    if (config is not null)
+                    config = MigrateToV5InMemory(config);
+                }
+                if (config.SchemaVersion < 6)
+                {
+                    config = MigrateToV6InMemory(config);
+                }
+                if (config.SchemaVersion < 7)
+                {
+                    // v7 introduces the independent LAN permission.
+                    // Every existing profile migrates with it absent
+                    // (false): a private-range URL alone never earns
+                    // the right to receive content.
+                    config.SchemaVersion = 7;
+                }
+                var migratedLegacyKey = false;
+                var markedCleanNoLegacyKey = false;
+                if (!config.LegacyGlobalKeyMigrated)
+                {
+                    if (!HasNonEmptyLegacyGlobalKey())
                     {
-                        var originalVersion = config.SchemaVersion;
-                        // Schema v4 and older seeded factory templates as if the
-                        // user had configured them; migrate them away once.
-                        if (config.SchemaVersion < 5)
+                        config.LegacyGlobalKeyMigrated = true;
+                        markedCleanNoLegacyKey = true;
+                        _pendingLegacyCredentialNotice = null;
+                        _activeLegacyCredentialRebindNotice = null;
+                    }
+                    else
+                    {
+                        migratedLegacyKey = MigrateLegacyGlobalCredentialInMemory(config);
+                        if (migratedLegacyKey)
                         {
-                            config = MigrateToV5InMemory(config);
+                            config.LegacyGlobalKeyMigrated = true;
                         }
-                        if (config.SchemaVersion < 6)
-                        {
-                            config = MigrateToV6InMemory(config);
-                        }
-                        if (config.SchemaVersion < 7)
-                        {
-                            // v7 introduces the independent LAN permission.
-                            // Every existing profile migrates with it absent
-                            // (false): a private-range URL alone never earns
-                            // the right to receive content.
-                            config.SchemaVersion = 7;
-                        }
-                        var migratedLegacyKey = false;
-                        var markedCleanNoLegacyKey = false;
-                        if (!config.LegacyGlobalKeyMigrated)
-                        {
-                            if (!HasNonEmptyLegacyGlobalKey())
-                            {
-                                config.LegacyGlobalKeyMigrated = true;
-                                markedCleanNoLegacyKey = true;
-                                _pendingLegacyCredentialNotice = null;
-                                _activeLegacyCredentialRebindNotice = null;
-                            }
-                            else
-                            {
-                                migratedLegacyKey = MigrateLegacyGlobalCredentialInMemory(config);
-                                if (migratedLegacyKey)
-                                {
-                                    config.LegacyGlobalKeyMigrated = true;
-                                }
-                            }
-                        }
-                        var removedRetired = config.Profiles.RemoveAll(p => p.IsRetiredLegacyManagedProfile) > 0;
-                        foreach (var p in config.Profiles) p.ExecutionKind = null;
-                        if (removedRetired && !string.IsNullOrEmpty(config.ActiveProfileId) &&
-                            !config.Profiles.Any(p => p.Id == config.ActiveProfileId))
-                        {
-                            config.ActiveProfileId = config.Profiles.FirstOrDefault(p => p.IsEnabled)?.Id ?? string.Empty;
-                            if (string.IsNullOrEmpty(config.ActiveProfileId))
-                            {
-                                config.PreferFreeEngine = true;
-                            }
-                        }
-                        if (originalVersion < 7 || migratedLegacyKey || markedCleanNoLegacyKey || removedRetired)
-                        {
-                            try
-                            {
-                                SaveLocked(config);
-                                if (migratedLegacyKey)
-                                {
-                                    TryDeleteLegacyGlobalCredential();
-                                }
-                            }
-                            catch
-                            {
-                                // Disk write failed: original file remains untouched,
-                                // in-memory config can continue to be used.
-                            }
-                        }
-                        _cached = config.Clone();
                     }
                 }
+                var removedRetired = config.Profiles.RemoveAll(p => p.IsRetiredLegacyManagedProfile) > 0;
+                foreach (var p in config.Profiles) p.ExecutionKind = null;
+                if (removedRetired && !string.IsNullOrEmpty(config.ActiveProfileId) &&
+                    !config.Profiles.Any(p => p.Id == config.ActiveProfileId))
+                {
+                    config.ActiveProfileId = config.Profiles.FirstOrDefault(p => p.IsEnabled)?.Id ?? string.Empty;
+                    if (string.IsNullOrEmpty(config.ActiveProfileId))
+                    {
+                        config.PreferFreeEngine = true;
+                    }
+                }
+                if (originalVersion < 7 || migratedLegacyKey || markedCleanNoLegacyKey || removedRetired)
+                {
+                    try
+                    {
+                        SaveLocked(config);
+                        if (migratedLegacyKey)
+                        {
+                            TryDeleteLegacyGlobalCredential();
+                        }
+                    }
+                    catch
+                    {
+                        // Disk write failed: original file remains untouched,
+                        // in-memory config can continue to be used.
+                    }
+                }
+                _cached = config.Clone();
+                return _cached.Clone();
             }
-            catch
+            catch (Exception exception) when (
+                exception is IOException or UnauthorizedAccessException or System.Security.SecurityException)
             {
-                // fallback to defaults on corrupt/missing file
+                // Transient lock or access denial: never quarantine, never cache
+                // an empty config, and refuse overwriting unknown disk profiles.
+                _loadBlockedByAccess = true;
+                if (throwOnAccessError)
+                {
+                    throw;
+                }
+                return new CoreProductConfig();
             }
+            catch (Exception exception) when (
+                exception is JsonException or DecoderFallbackException)
+            {
+                // Corrupt file preservation: back up byte-identically (deduped by
+                // SHA-256) and do NOT cache an empty fallback so subsequent reads
+                // keep observing disk truth until an intentional save replaces it.
+                _loadBlockedByAccess = false;
+                QuarantineCorruptFileLocked(path);
+                if (HasNonEmptyLegacyGlobalKey())
+                {
+                    RecordLegacyRebindRequired();
+                }
+                return new CoreProductConfig();
+            }
+        }
 
-            // First run with profiles (no product-config.json yet): adopt the
-            // live legacy provider-settings.json before ApplyActiveToCore can
-            // ever overwrite it. Never runs once a profile file exists or when
-            // tests use ConfigPathOverride.
-            if (_cached is null && ConfigPathOverride is null && !profileFileExists)
+        _loadBlockedByAccess = false;
+        // First run with profiles (no product-config.json yet): adopt the
+        // live legacy provider-settings.json before ApplyActiveToCore can
+        // ever overwrite it. Never runs once a profile file exists or when
+        // tests use ConfigPathOverride.
+        if (ConfigPathOverride is null)
+        {
+            _cached = SeedFromLiveSettings();
+        }
+        _cached ??= new CoreProductConfig();
+        return _cached.Clone();
+    }
+
+    private static void QuarantineCorruptFileLocked(string path)
+    {
+        try
+        {
+            if (!File.Exists(path))
             {
-                _cached = SeedFromLiveSettings();
+                return;
             }
-            if (_cached is null && profileFileExists && HasNonEmptyLegacyGlobalKey())
+            byte[] originalHash;
+            using (var original = File.OpenRead(path))
             {
-                RecordLegacyRebindRequired();
+                originalHash = SHA256.HashData(original);
             }
-            _cached ??= new CoreProductConfig();
-            return _cached.Clone();
+            var directory = Path.GetDirectoryName(path) ?? ".";
+            var prefix = Path.GetFileName(path) + ".corrupt-";
+            foreach (var existing in Directory.EnumerateFiles(directory, prefix + "*"))
+            {
+                try
+                {
+                    using var candidate = File.OpenRead(existing);
+                    if (SHA256.HashData(candidate).AsSpan().SequenceEqual(originalHash))
+                    {
+                        LastQuarantinePath = existing;
+                        return;
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                }
+            }
+            var basePath = $"{path}.corrupt-{DateTimeOffset.UtcNow:yyyyMMddHHmmssfff}";
+            var quarantinePath = basePath;
+            for (var suffix = 2; File.Exists(quarantinePath); suffix++)
+            {
+                quarantinePath = $"{basePath}-{suffix}";
+            }
+            File.Copy(path, quarantinePath, overwrite: false);
+            LastQuarantinePath = quarantinePath;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
         }
     }
 
@@ -961,7 +1057,7 @@ internal static class ProfileManager
     {
         lock (Gate)
         {
-            var config = Load();
+            var config = LoadCoreLocked(throwOnAccessError: true);
             var index = config.Profiles.FindIndex(p => p.Id == editingId);
             if (editingId is not null && index < 0)
                 throw new InvalidOperationException("该引擎已被删除，请重新添加。");
@@ -984,7 +1080,7 @@ internal static class ProfileManager
         var changed = false;
         lock (Gate)
         {
-            var config = Load();
+            var config = LoadCoreLocked(throwOnAccessError: true);
             var profile = config.Profiles.FirstOrDefault(p => p.Id == id);
             if (profile is null)
             {
@@ -1022,6 +1118,11 @@ internal static class ProfileManager
 
     private static void SaveLocked(CoreProductConfig config)
     {
+        if (_loadBlockedByAccess)
+        {
+            throw new IOException("引擎配置文件当前被占用或无法读取，为避免覆盖原有配置已拒绝保存。");
+        }
+
         var targetPath = EffectivePath;
         var dir = Path.GetDirectoryName(targetPath);
         if (!string.IsNullOrEmpty(dir))
@@ -1029,45 +1130,25 @@ internal static class ProfileManager
             Directory.CreateDirectory(dir);
         }
         var json = JsonSerializer.Serialize(config, new JsonSerializerOptions { WriteIndented = true });
+        var bytes = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(json);
 
-        // Same durability contract as the core settings: random temp file, flush,
-        // atomic replace, previous copy kept as .bak. The in-memory cache is
-        // updated only AFTER the file replace succeeds, so a failed save can
-        // never leave memory and disk disagreeing.
-        var tempPath = Path.Combine(
-            string.IsNullOrEmpty(dir) ? "." : dir,
-            $"{Path.GetFileName(targetPath)}.{Guid.NewGuid():N}.tmp");
+        // Preserve previous healthy copy as .bak (best effort) before atomic swap with retry.
         var bakPath = targetPath + ".bak";
-        var bytes = System.Text.Encoding.UTF8.GetBytes(json);
-        try
+        if (File.Exists(targetPath))
         {
-            using (var stream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            {
-                stream.Write(bytes);
-                stream.Flush(true);
-            }
-            if (File.Exists(targetPath))
+            try
             {
                 File.Copy(targetPath, bakPath, overwrite: true);
             }
-            File.Move(tempPath, targetPath, overwrite: true);
-            _cached = config.Clone();
-            Interlocked.Increment(ref _revision);
-        }
-        finally
-        {
-            if (File.Exists(tempPath))
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                try
-                {
-                    File.Delete(tempPath);
-                }
-                catch
-                {
-                    // Best effort cleanup of temp file
-                }
             }
         }
+
+        AtomicFileWriter.WriteBytes(targetPath, bytes);
+        _cached = config.Clone();
+        _loadBlockedByAccess = false;
+        Interlocked.Increment(ref _revision);
     }
 
     /// <summary>
@@ -1151,7 +1232,16 @@ internal static class ProfileManager
 
         lock (Gate)
         {
-            var config = Load();
+            CoreProductConfig config;
+            try
+            {
+                config = LoadCoreLocked(throwOnAccessError: true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+            {
+                error = "引擎配置文件当前被占用或无法读取，请稍后重试。";
+                return false;
+            }
             var profile = config.Profiles.FirstOrDefault(p => p.Id == profileId);
             if (profile is null)
             {
@@ -1201,17 +1291,26 @@ internal static class ProfileManager
             error = "自动优选需要至少启用一条常规公共线路（Google / Bing / MyMemory）；仅剩手动实验线路时请手动选择具体线路。";
             return false;
         }
-        if (shell.FreeEngineProvider != provider)
-        {
-            ShellSettingsStore.Update(current => current with
-            {
-                FreeEngineProvider = provider,
-
-            });
-        }
         lock (Gate)
         {
-            var config = Load();
+            CoreProductConfig config;
+            try
+            {
+                config = LoadCoreLocked(throwOnAccessError: true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+            {
+                error = "引擎配置文件当前被占用或无法读取，请稍后重试。";
+                return false;
+            }
+            if (shell.FreeEngineProvider != provider)
+            {
+                ShellSettingsStore.Update(current => current with
+                {
+                    FreeEngineProvider = provider,
+
+                });
+            }
             config.PreferFreeEngine = true;
             SaveLocked(config);
             ApplyActiveToCore(config);
@@ -1236,19 +1335,28 @@ internal static class ProfileManager
             error = "该自定义翻译 API 已不存在，请刷新列表。";
             return false;
         }
-        if (!entry.IsEnabled)
-        {
-            CustomTranslationApi.SetEnabled(entry.Id, true);
-        }
-        ShellSettingsStore.Update(current => current with
-        {
-            FreeEngineProvider = FreeEngineProvider.Custom,
-            ActiveCustomTranslationApiId = entry.Id,
-
-        });
         lock (Gate)
         {
-            var config = Load();
+            CoreProductConfig config;
+            try
+            {
+                config = LoadCoreLocked(throwOnAccessError: true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+            {
+                error = "引擎配置文件当前被占用或无法读取，请稍后重试。";
+                return false;
+            }
+            if (!entry.IsEnabled)
+            {
+                CustomTranslationApi.SetEnabled(entry.Id, true);
+            }
+            ShellSettingsStore.Update(current => current with
+            {
+                FreeEngineProvider = FreeEngineProvider.Custom,
+                ActiveCustomTranslationApiId = entry.Id,
+
+            });
             config.PreferFreeEngine = true;
             SaveLocked(config);
             ApplyActiveToCore(config);

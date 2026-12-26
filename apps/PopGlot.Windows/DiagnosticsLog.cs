@@ -57,16 +57,29 @@ internal static partial class DiagnosticsLog
         TaskCompletionSource<bool>? FlushTcs);
 
     private static readonly BlockingCollection<LogQueueItem> WriteQueue = new(new ConcurrentQueue<LogQueueItem>(), 1024);
-    private static readonly Thread WriterThread;
+    private static readonly Lock WriterStartGate = new();
+    private static Thread? _writerThread;
 
-    static DiagnosticsLog()
+    private static void EnsureWriterStarted()
     {
-        WriterThread = new Thread(ProcessQueue)
+        if (Volatile.Read(ref _writerThread) is not null)
         {
-            IsBackground = true,
-            Name = "PopGlot.DiagnosticsWriter",
-        };
-        WriterThread.Start();
+            return;
+        }
+        lock (WriterStartGate)
+        {
+            if (_writerThread is not null)
+            {
+                return;
+            }
+            var thread = new Thread(ProcessQueue)
+            {
+                IsBackground = true,
+                Name = "PopGlot.DiagnosticsWriter",
+            };
+            thread.Start();
+            Volatile.Write(ref _writerThread, thread);
+        }
     }
 
     private static void ProcessQueue()
@@ -108,7 +121,8 @@ internal static partial class DiagnosticsLog
             var eventId = NewEventId();
             var directory = StoragePaths.Logs;
             var entry = BuildEntry(exception, stage, eventId);
-            if (!WriteQueue.TryAdd(new LogQueueItem(directory, entry, null), 100))
+            EnsureWriterStarted();
+            if (!WriteQueue.TryAdd(new LogQueueItem(directory, entry, null), 0))
             {
                 return string.Empty;
             }
@@ -126,6 +140,10 @@ internal static partial class DiagnosticsLog
     /// </summary>
     internal static void Flush(int timeoutMs = 5000)
     {
+        if (Volatile.Read(ref _writerThread) is null)
+        {
+            return;
+        }
         try
         {
             var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);

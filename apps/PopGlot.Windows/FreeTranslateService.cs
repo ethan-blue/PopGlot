@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
@@ -190,6 +191,20 @@ internal static class FreeTranslateService
         new(StringComparer.OrdinalIgnoreCase);
     private static long _successOrderSeq;
     private static long _cacheBytes;
+
+    /// <summary>
+    /// Clears the in-memory free-engine translation cache while parked idle in
+    /// the tray so cached payloads can be reclaimed by GC.
+    /// </summary>
+    internal static void TrimIdleCache()
+    {
+        lock (CacheGate)
+        {
+            Cache.Clear();
+            CacheOrder.Clear();
+            _cacheBytes = 0;
+        }
+    }
 
     /// <summary>
     /// Test seam: overrides the monotonic millisecond source the cooldowns and
@@ -1106,21 +1121,28 @@ internal static class FreeTranslateService
     /// </summary>
     private static async Task<string?> ReadCappedAsync(HttpContent content, CancellationToken cancellationToken)
     {
-        await using var stream = await content.ReadAsStreamAsync(cancellationToken);
+        await using var stream = await content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
         using var payload = new MemoryStream();
-        var chunk = new byte[64 * 1024];
-        long total = 0;
-        int read;
-        while ((read = await stream.ReadAsync(chunk, cancellationToken)) > 0)
+        var chunk = ArrayPool<byte>.Shared.Rent(64 * 1024);
+        try
         {
-            total += read;
-            if (total > MaxResponseBytes)
+            long total = 0;
+            int read;
+            while ((read = await stream.ReadAsync(chunk.AsMemory(0, 64 * 1024), cancellationToken).ConfigureAwait(false)) > 0)
             {
-                return null;
+                total += read;
+                if (total > MaxResponseBytes)
+                {
+                    return null;
+                }
+                payload.Write(chunk, 0, read);
             }
-            payload.Write(chunk, 0, read);
+            return Encoding.UTF8.GetString(payload.GetBuffer(), 0, (int)payload.Length);
         }
-        return Encoding.UTF8.GetString(payload.ToArray());
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(chunk);
+        }
     }
 
     // ================= Microsoft Edge translation =================

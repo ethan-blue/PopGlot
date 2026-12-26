@@ -1,4 +1,4 @@
-# PopGlot wake measurement — P02 (UI-WAKE-AI-CONNECTION-PLAN §5.2).
+﻿# PopGlot wake measurement — P02 (UI-WAKE-AI-CONNECTION-PLAN §5.2).
 #
 # Measures the REAL first-use and warm-wake paths through the default
 # WebView2 workbench and close-to-tray chain,
@@ -117,6 +117,7 @@ if ($NoTrim) {
 $warmupSamples = @()
 $reportShellMode = $null
 $reportFallbackReason = $null
+$reportTrimOnHide = $null
 $reportWebView2DisabledByEnv = [bool]$DisableWebView2 -or ([Environment]::GetEnvironmentVariable('POPGLOT_DISABLE_WEBVIEW2') -eq '1')
 
 try {
@@ -151,6 +152,7 @@ try {
             }
             if ($report.shellMode) { $reportShellMode = [string]$report.shellMode }
             if ($report.fallbackReason) { $reportFallbackReason = [string]$report.fallbackReason }
+            if ($null -ne $report.trimOnHide) { $reportTrimOnHide = [bool]$report.trimOnHide }
             if ($report.failures -and $report.failures.Count -gt 0) {
                 $allFailures += @($report.failures | ForEach-Object { "run ${run}: $_" })
             }
@@ -181,6 +183,7 @@ try {
             else {
                 if ($report.shellMode) { $reportShellMode = [string]$report.shellMode }
                 if ($report.fallbackReason) { $reportFallbackReason = [string]$report.fallbackReason }
+                if ($null -ne $report.trimOnHide) { $reportTrimOnHide = [bool]$report.trimOnHide }
                 if ($null -ne $report.warmup) { $warmupSamples += $report.warmup }
                 if ($report.failures -and $report.failures.Count -gt 0) {
                     $allFailures += @($report.failures)
@@ -231,12 +234,31 @@ $constructionValues = @($allSamples |
 $treeWakeValues = @($allSamples |
     Where-Object { $null -ne $_.processTreeAfterWake -and $null -ne $_.processTreeAfterWake.totalTreeWorkingSetBytes } |
     ForEach-Object { [double]$_.processTreeAfterWake.totalTreeWorkingSetBytes })
+$treeWakePrivValues = @($allSamples |
+    Where-Object { $null -ne $_.processTreeAfterWake -and $null -ne $_.processTreeAfterWake.totalTreePrivateBytes } |
+    ForEach-Object { [double]$_.processTreeAfterWake.totalTreePrivateBytes })
+$treeHideValues = @($allSamples |
+    Where-Object { $null -ne $_.processTreeAfterHide -and $null -ne $_.processTreeAfterHide.totalTreeWorkingSetBytes } |
+    ForEach-Object { [double]$_.processTreeAfterHide.totalTreeWorkingSetBytes })
+$treeHidePrivValues = @($allSamples |
+    Where-Object { $null -ne $_.processTreeAfterHide -and $null -ne $_.processTreeAfterHide.totalTreePrivateBytes } |
+    ForEach-Object { [double]$_.processTreeAfterHide.totalTreePrivateBytes })
+$wvProcCountValues = @($allSamples |
+    Where-Object { $null -ne $_.processTreeAfterWake -and $null -ne $_.processTreeAfterWake.webView2ProcessCount } |
+    ForEach-Object { [double]$_.processTreeAfterWake.webView2ProcessCount })
 $browserWakeValues = @($allSamples |
     Where-Object { $null -ne $_.processTreeAfterWake -and $null -ne $_.processTreeAfterWake.webView2BrowserWorkingSetBytes } |
     ForEach-Object { [double]$_.processTreeAfterWake.webView2BrowserWorkingSetBytes })
 $rendererWakeValues = @($allSamples |
     Where-Object { $null -ne $_.processTreeAfterWake -and $null -ne $_.processTreeAfterWake.webView2RendererWorkingSetBytes } |
     ForEach-Object { [double]$_.processTreeAfterWake.webView2RendererWorkingSetBytes })
+
+$effectiveTrimOnHide = if ($null -ne $reportTrimOnHide) {
+    [bool]$reportTrimOnHide
+}
+else {
+    (-not [bool]$NoTrim) -and ($previousTrim -ne '0')
+}
 
 $totalCounted = $allSamples.Count
 $failureRate = if ($totalCounted + $childFailures -gt 0) {
@@ -250,7 +272,7 @@ $reportOut = [ordered]@{
     webView2DisabledByEnv = $reportWebView2DisabledByEnv
     fallbackReason = $reportFallbackReason
     delaySeconds = $DelaySeconds
-    trimOnHide = -not [bool]$NoTrim
+    trimOnHide = $effectiveTrimOnHide
     counted = $totalCounted
     childFailures = $childFailures
     failureRate = $failureRate
@@ -288,6 +310,10 @@ $reportOut = [ordered]@{
     processTreeMemory = @{
         totalTreeWorkingSetP50Bytes = Get-Percentile -values $treeWakeValues -p 50
         totalTreeWorkingSetP95Bytes = Get-Percentile -values $treeWakeValues -p 95
+        totalTreePrivateP50Bytes = Get-Percentile -values $treeWakePrivValues -p 50
+        totalTreeAfterHideWorkingSetP50Bytes = Get-Percentile -values $treeHideValues -p 50
+        totalTreeAfterHidePrivateP50Bytes = Get-Percentile -values $treeHidePrivValues -p 50
+        webView2ProcessCountP50 = Get-Percentile -values $wvProcCountValues -p 50
         webView2BrowserWorkingSetP50Bytes = Get-Percentile -values $browserWakeValues -p 50
         webView2RendererWorkingSetP50Bytes = Get-Percentile -values $rendererWakeValues -p 50
     }
@@ -327,9 +353,11 @@ if ($constructionValues.Count -gt 0) {
 }
 if ($treeWakeValues.Count -gt 0) {
     $treeMb = [Math]::Round((Get-Percentile -values $treeWakeValues -p 50) / 1MB, 1)
+    $treePrivMb = if ($treeWakePrivValues.Count -gt 0) { [Math]::Round((Get-Percentile -values $treeWakePrivValues -p 50) / 1MB, 1) } else { $null }
+    $wvProcsP50 = if ($wvProcCountValues.Count -gt 0) { Get-Percentile -values $wvProcCountValues -p 50 } else { $null }
     $brMb = if ($browserWakeValues.Count -gt 0) { [Math]::Round((Get-Percentile -values $browserWakeValues -p 50) / 1MB, 1) } else { $null }
     $renMb = if ($rendererWakeValues.Count -gt 0) { [Math]::Round((Get-Percentile -values $rendererWakeValues -p 50) / 1MB, 1) } else { $null }
-    Write-Host "  tree-memory P50     total=${treeMb}MB browser=${brMb}MB renderer=${renMb}MB"
+    Write-Host "  tree-memory P50     total=${treeMb}MB WS / ${treePrivMb}MB Priv (wv2Procs=${wvProcsP50}, browser=${brMb}MB, renderer=${renMb}MB, trimOnHide=${effectiveTrimOnHide})"
 }
 Write-Host "Build identity: commit=$($identity.gitCommit) diff=$($identity.dirtyDiffHash) artifact=$($identity.artifactSha256)"
 Write-Host "Raw samples: $outPath"

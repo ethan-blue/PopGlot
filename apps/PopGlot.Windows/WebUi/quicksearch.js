@@ -733,6 +733,34 @@
         else if (msg.kind === 'style') openStylePopover();
       } else if (msg.type === 'closePopover') {
         popovers.close(false);
+      } else if (msg.type === 'resetForHide') {
+        if (streamDeltaRafId) {
+          cancelAnimationFrame(streamDeltaRafId);
+          streamDeltaRafId = 0;
+        }
+        if (revealFrame) {
+          cancelAnimationFrame(revealFrame);
+          revealFrame = 0;
+        }
+        if (layoutRafId) {
+          cancelAnimationFrame(layoutRafId);
+          layoutRafId = 0;
+        }
+        pendingStreamText = null;
+        popovers.close(false);
+        qsBody.innerHTML = '';
+        qsBody.hidden = true;
+        lastBodyContentKey = '';
+        bodyActionRefs = null;
+        lastReportedHeight = 0;
+        if (currentSnapshot) {
+          currentSnapshot = {
+            routeMenu: currentSnapshot.routeMenu,
+            styleMenu: currentSnapshot.styleMenu,
+            languageMenu: currentSnapshot.languageMenu,
+            hotkeys: currentSnapshot.hotkeys,
+          };
+        }
       }
     });
     UI.postToHost({ type: 'ready' });

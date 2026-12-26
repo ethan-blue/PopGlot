@@ -38,6 +38,7 @@ use popglot_domain::{
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tokio_util::sync::CancellationToken;
 
@@ -105,7 +106,7 @@ pub struct AppCore {
     settings: ProviderSettings,
     proxy_config: NetworkProxyConfig,
     prompt_store: PromptStore,
-    provider_client: ProviderClient,
+    provider_client: OnceLock<ProviderClient>,
     startup_notice: Option<String>,
 }
 
@@ -167,8 +168,7 @@ impl AppCore {
         };
         let effective_proxy = Self::resolve_effective_proxy(&settings, &proxy_config)
             .unwrap_or_else(|_| NetworkProxyConfig::direct());
-        let provider_client =
-            ProviderClient::new_with_proxy(Self::limits_for(&settings), &effective_proxy)?;
+        ProviderClient::validate_proxy_transport(&effective_proxy)?;
         let prompt_store =
             PromptStore::open(directory).map_err(|e| std::io::Error::other(e.to_string()))?;
         Ok(Self {
@@ -176,9 +176,15 @@ impl AppCore {
             settings,
             proxy_config,
             prompt_store,
-            provider_client,
+            provider_client: OnceLock::new(),
             startup_notice,
         })
+    }
+
+    fn build_provider_client(&self) -> Result<ProviderClient, ProviderError> {
+        let effective_proxy = Self::resolve_effective_proxy(&self.settings, &self.proxy_config)
+            .unwrap_or_else(|_| NetworkProxyConfig::direct());
+        ProviderClient::new_with_proxy(Self::limits_for(&self.settings), &effective_proxy)
     }
 
     fn resolve_effective_proxy(
@@ -208,9 +214,32 @@ impl AppCore {
         &self.proxy_config
     }
 
+    /// Returns the active HTTP transport client, building it lazily on first
+    /// use so startup and idle tray sessions avoid allocating TLS roots and
+    /// connection pools until a network call actually occurs.
+    ///
+    /// # Panics
+    ///
+    /// Panics only if `reqwest` cannot initialize even a default TLS client.
     #[must_use]
     pub fn provider_client(&self) -> &ProviderClient {
-        &self.provider_client
+        self.provider_client.get_or_init(|| {
+            self.build_provider_client().unwrap_or_else(|_| {
+                ProviderClient::new(Self::limits_for(&self.settings))
+                    .expect("fallback direct ProviderClient initialization must succeed")
+            })
+        })
+    }
+
+    /// Drops the lazily initialized HTTP client and its underlying connection
+    /// pool while parked idle in the tray. Returns `true` if a client was
+    /// initialized and released.
+    pub fn trim_idle_resources(&mut self) -> bool {
+        let had_client = self.provider_client.get().is_some();
+        if had_client {
+            self.provider_client = OnceLock::new();
+        }
+        had_client
     }
 
     /// Returns a provider client matching `settings.vision_provider` when a
@@ -222,7 +251,7 @@ impl AppCore {
     /// Returns [`ProviderError`] if constructing a dedicated vision client fails.
     pub fn vision_provider_client(&self) -> Result<ProviderClient, ProviderError> {
         let Some(vision) = &self.settings.vision_provider else {
-            return Ok(self.provider_client.clone());
+            return Ok(self.provider_client().clone());
         };
         let vision_settings = self.settings.with_vision_provider(vision);
         let text_effective = Self::resolve_effective_proxy(&self.settings, &self.proxy_config)
@@ -233,17 +262,17 @@ impl AppCore {
         {
             ProviderClient::new_with_proxy(Self::limits_for(&vision_settings), &vision_effective)
         } else {
-            Ok(self.provider_client.clone())
+            Ok(self.provider_client().clone())
         }
     }
 
-    /// Updates the core's network proxy configuration and rebuilds the active
-    /// HTTP client so changes take effect immediately without restarting.
+    /// Updates the core's network proxy configuration and invalidates any
+    /// cached HTTP client so changes take effect immediately on the next
+    /// request without eagerly allocating a new pool when idle.
     ///
     /// # Errors
     ///
-    /// Returns [`CoreError`] when the proxy configuration is invalid or the
-    /// client cannot be constructed.
+    /// Returns [`CoreError`] when the proxy configuration is invalid.
     pub fn set_network_proxy(
         &mut self,
         proxy_config: &NetworkProxyConfig,
@@ -251,10 +280,12 @@ impl AppCore {
         let normalized = validate_proxy_config(proxy_config)
             .map_err(|e| ProviderError::new(ProviderErrorKind::Configuration, e.to_string()))?;
         let effective = Self::resolve_effective_proxy(&self.settings, &normalized)?;
-        let next_client =
-            ProviderClient::new_with_proxy(Self::limits_for(&self.settings), &effective)?;
+        ProviderClient::validate_proxy_transport(&effective)?;
+        if normalized == self.proxy_config {
+            return Ok(());
+        }
         self.proxy_config = normalized;
-        self.provider_client = next_client;
+        self.provider_client = OnceLock::new();
         Ok(())
     }
 
@@ -295,26 +326,20 @@ impl AppCore {
         let prev_effective = Self::resolve_effective_proxy(&self.settings, &self.proxy_config)
             .unwrap_or_else(|_| NetworkProxyConfig::direct());
         let next_effective = Self::resolve_effective_proxy(&settings, &self.proxy_config)?;
-        // Rebuild the client when transport limits or effective proxy change;
-        // it is constructed before any disk write so a failure leaves settings
-        // untouched on both memory and disk.
-        let next_provider_client = if settings.allow_insecure_tls
-            == self.settings.allow_insecure_tls
-            && next_effective == prev_effective
-        {
-            None
-        } else {
-            Some(ProviderClient::new_with_proxy(
-                Self::limits_for(&settings),
-                &next_effective,
-            )?)
-        };
+        // Validate transport/proxy before any disk write so a failure leaves
+        // settings untouched on both memory and disk; drop any cached client
+        // afterward so it rebuilds lazily on the next request.
+        let transport_changed = settings.allow_insecure_tls != self.settings.allow_insecure_tls
+            || next_effective != prev_effective;
+        if transport_changed {
+            ProviderClient::validate_proxy_transport(&next_effective)?;
+        }
 
         let bak_path = self.settings_path.with_extension("bak");
         write_atomic_with_backup(&self.settings_path, Some(&bak_path), json.as_bytes())?;
 
-        if let Some(provider_client) = next_provider_client {
-            self.provider_client = provider_client;
+        if transport_changed {
+            self.provider_client = OnceLock::new();
         }
         self.settings = settings;
         Ok(())
@@ -353,7 +378,7 @@ impl AppCore {
         );
         Self::execute_test_connection_snapshot(
             &self.settings,
-            &self.provider_client,
+            self.provider_client(),
             api_key,
             &request_id,
             cancellation,
@@ -472,7 +497,7 @@ impl AppCore {
         );
         Self::execute_translate_text_snapshot(
             &self.settings,
-            &self.provider_client,
+            self.provider_client(),
             api_key,
             source,
             languages,
@@ -507,7 +532,7 @@ impl AppCore {
         );
         Self::execute_translate_text_stream_snapshot(
             &self.settings,
-            &self.provider_client,
+            self.provider_client(),
             api_key,
             source,
             languages,
@@ -1481,6 +1506,37 @@ mod tests {
         );
         assert_eq!(core.proxy_config().mode, popglot_domain::ProxyMode::System);
 
+        fs::remove_dir_all(directory).expect("remove isolated test directory");
+    }
+
+    #[test]
+    fn provider_client_initializes_lazily_and_trims_on_idle() {
+        let directory = scratch_directory("lazy-client-test");
+        let mut core = AppCore::open(&directory).expect("open core");
+
+        // Opening AppCore must not eagerly build a reqwest::Client.
+        assert!(!core.trim_idle_resources());
+
+        // No-op proxy update must not build or drop the client.
+        let current = core.proxy_config().clone();
+        core.set_network_proxy(&current).expect("noop proxy update");
+        assert!(!core.trim_idle_resources());
+
+        // First access constructs the client lazily.
+        assert_eq!(
+            core.provider_client().proxy_mode(),
+            popglot_domain::ProxyMode::Direct
+        );
+
+        // Idle trim drops the initialized client; a second trim is a no-op.
+        assert!(core.trim_idle_resources());
+        assert!(!core.trim_idle_resources());
+
+        // Subsequent access lazily reconstructs cleanly.
+        assert_eq!(
+            core.provider_client().proxy_mode(),
+            popglot_domain::ProxyMode::Direct
+        );
         fs::remove_dir_all(directory).expect("remove isolated test directory");
     }
 }

@@ -112,7 +112,15 @@ internal static class TtsService
 
                 if (path is not null)
                 {
-                    await Application.Current.Dispatcher.InvokeAsync(() => StartPlayback(path, generation));
+                    var dispatcher = Application.Current?.Dispatcher;
+                    if (dispatcher is not null && !dispatcher.HasShutdownStarted && !dispatcher.HasShutdownFinished)
+                    {
+                        await dispatcher.InvokeAsync(() => StartPlayback(path, generation));
+                    }
+                    else
+                    {
+                        TryDelete(path);
+                    }
                 }
             }
             catch (OperationCanceledException)
@@ -170,17 +178,54 @@ internal static class TtsService
             return;
         }
 
+        ClosePlayer(player, file);
+    }
+
+    private static void StopIfCurrent(MediaPlayer candidate)
+    {
+        string? file;
+        lock (Gate)
+        {
+            if (!ReferenceEquals(_player, candidate))
+            {
+                return;
+            }
+            _generation++;
+            file = _currentFile;
+            _player = null;
+            _currentFile = null;
+        }
+
+        ClosePlayer(candidate, file);
+    }
+
+    private static void ClosePlayer(MediaPlayer player, string? file)
+    {
         void Close()
         {
-            player.Stop();
-            player.Close();
+            try
+            {
+                player.Stop();
+                player.Close();
+            }
+            catch (Exception)
+            {
+            }
             TryDelete(file);
             SpeakingStateChanged?.Invoke(null, false);
         }
 
-        if (Application.Current?.Dispatcher.CheckAccess() == false)
+        var dispatcher = Application.Current?.Dispatcher;
+        if (dispatcher is not null && !dispatcher.CheckAccess())
         {
-            Application.Current.Dispatcher.BeginInvoke(Close);
+            if (!dispatcher.HasShutdownStarted && !dispatcher.HasShutdownFinished)
+            {
+                dispatcher.BeginInvoke(Close);
+            }
+            else
+            {
+                TryDelete(file);
+            }
         }
         else
         {
@@ -211,26 +256,43 @@ internal static class TtsService
 
     private static void StartPlayback(string path, int generation)
     {
+        var player = new MediaPlayer();
+        player.MediaEnded += (_, _) => StopIfCurrent(player);
+        player.MediaFailed += (_, _) => StopIfCurrent(player);
+
+        var stale = false;
         lock (Gate)
         {
             if (generation != _generation)
             {
-                TryDelete(path);
-                return;
+                stale = true;
+            }
+            else
+            {
+                _player = player;
+                _currentFile = path;
             }
         }
 
-        var player = new MediaPlayer();
-        player.MediaEnded += (_, _) => Stop();
-        player.MediaFailed += (_, _) => Stop();
-        player.Open(new Uri(path));
-        player.Play();
-
-        lock (Gate)
+        if (stale)
         {
-            _player = player;
-            _currentFile = path;
+            try { player.Close(); } catch (Exception) { }
+            TryDelete(path);
+            return;
         }
+
+        try
+        {
+            player.Open(new Uri(path));
+            player.Play();
+        }
+        catch (Exception)
+        {
+            StopIfCurrent(player);
+            TryDelete(path);
+            return;
+        }
+
         SpeakingStateChanged?.Invoke(null, true);
     }
 

@@ -2,6 +2,7 @@ using System.IO;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Unicode;
 using System.Threading.Channels;
 
 namespace PopGlot.Windows.Services;
@@ -79,19 +80,63 @@ internal sealed class VocabularyStore : IVocabularyRepository
     internal const int MaxEntries = 10_000;
     internal const int MaxEntryCharacters = 8_000;
     internal const int MaxFileBytes = 32 * 1024 * 1024;
+    internal static readonly TimeSpan DefaultPersistTimeout = TimeSpan.FromSeconds(5);
 
     // Resolve lazily; a cached path can escape an isolation root when the CLR
     // eagerly runs static field initializers before the test bootstrap.
     private static string DefaultStoragePath => StoragePaths.Vocabulary;
 
+    private enum VocabOpKind
+    {
+        ToggleStar,
+        TryTake,
+        Remove,
+        Clear,
+        InsertMissing,
+        RestoreWords,
+        Flush,
+    }
+
+    private const int StatePending = 0;
+    private const int StateExecuting = 1;
+    private const int StateCompleted = 2;
+    private const int StateCancelled = 3;
+    private const int StateTimedOutDuringExecution = 4;
+
+    private sealed record VocabOpOutcome(
+        bool Succeeded,
+        VocabularySaveResult? SaveResult = null,
+        VocabularyWord? RemovedWord = null,
+        IReadOnlyList<VocabularyWord>? ClearedWords = null,
+        int InsertedCount = 0,
+        IReadOnlyList<VocabularyWord>? RemainingItems = null);
+
+    private sealed class VocabPersistRequest
+    {
+        public int State = StatePending;
+        public required VocabOpKind Kind { get; init; }
+        public string? Word { get; init; }
+        public string? Translation { get; init; }
+        public string? Phonetic { get; init; }
+        public string? Explanation { get; init; }
+        public string SourceLang { get; init; } = "auto";
+        public string TargetLang { get; init; } = "zh-CN";
+        public List<string>? Tags { get; init; }
+        public Guid TargetId { get; init; }
+        public IReadOnlyList<VocabularyWord>? Items { get; init; }
+        public List<VocabularyWord>? RestoreSnapshot { get; init; }
+        public TaskCompletionSource<VocabOpOutcome> Completion { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
     private readonly string _storagePath;
+    private readonly TimeSpan _persistTimeout;
+    private readonly Func<string, byte[], bool>? _writeBytesOverride;
     private readonly Lock _gate = new();
     private List<VocabularyWord> _words = [];
     private List<VocabularyWord> _lastPersistedWords = [];
 
-    private sealed record PersistRequest(string? Json, List<VocabularyWord>? Snapshot, TaskCompletionSource<bool>? Completion);
-
-    private readonly Channel<PersistRequest> _persistChannel = Channel.CreateUnbounded<PersistRequest>(
+    private readonly Channel<VocabPersistRequest> _persistChannel = Channel.CreateUnbounded<VocabPersistRequest>(
         new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
     private readonly Task _writerTask;
 
@@ -136,8 +181,18 @@ internal sealed class VocabularyStore : IVocabularyRepository
             or VocabularyLoadState.NoAccess or VocabularyLoadState.Corrupt;
 
     public VocabularyStore(string? customPath = null)
+        : this(customPath, null, null)
+    {
+    }
+
+    internal VocabularyStore(
+        string? customPath,
+        TimeSpan? persistTimeout,
+        Func<string, byte[], bool>? writeBytesOverride = null)
     {
         _storagePath = customPath ?? DefaultStoragePath;
+        _persistTimeout = persistTimeout ?? DefaultPersistTimeout;
+        _writeBytesOverride = writeBytesOverride;
         Load();
         Revision = 1;
         _writerTask = Task.Run(ProcessPersistenceQueueAsync);
@@ -154,19 +209,31 @@ internal sealed class VocabularyStore : IVocabularyRepository
             {
                 while (reader.TryRead(out var request))
                 {
-                    var ok = true;
-                    if (request.Json is not null)
+                    if (Interlocked.CompareExchange(ref request.State, StateExecuting, StatePending) != StatePending)
                     {
-                        ok = WriteSnapshotToDisk(request.Json);
-                        if (ok && request.Snapshot is not null)
-                        {
-                            lock (_gate)
-                            {
-                                _lastPersistedWords = request.Snapshot;
-                            }
-                        }
+                        continue;
                     }
-                    request.Completion?.TrySetResult(ok);
+
+                    if (request.Kind == VocabOpKind.Flush)
+                    {
+                        Interlocked.Exchange(ref request.State, StateCompleted);
+                        request.Completion.TrySetResult(new VocabOpOutcome(true));
+                        continue;
+                    }
+
+                    try
+                    {
+                        ProcessSingleRequest(request);
+                    }
+                    catch (Exception exception)
+                    {
+                        // Guard per-request so an unexpected failure never kills
+                        // the single-writer loop for subsequent mutations.
+                        DiagnosticsLog.Log(exception, DiagnosticsLog.DiagnosticsStage.Vocabulary);
+                        LastPersistError = exception.Message;
+                        Interlocked.Exchange(ref request.State, StateCompleted);
+                        request.Completion.TrySetResult(TimedOutOutcome(request));
+                    }
                 }
             }
         }
@@ -175,16 +242,443 @@ internal sealed class VocabularyStore : IVocabularyRepository
         }
     }
 
+    private void ProcessSingleRequest(VocabPersistRequest request)
+    {
+        var precheckOk = true;
+        var needsDiskIo = false;
+        List<VocabularyWord>? next = null;
+        VocabOpOutcome? precheckOutcome = null;
+        VocabOpOutcome successOutcome = new(false);
+        VocabOpOutcome failedOutcome = TimedOutOutcome(request);
+        bool toggleWillBeStarred = false;
+
+        lock (_gate)
+        {
+            switch (request.Kind)
+            {
+                case VocabOpKind.ToggleStar:
+                {
+                    if (LoadBlocked)
+                    {
+                        precheckOk = false;
+                        precheckOutcome = new VocabOpOutcome(
+                            false,
+                            SaveResult: new VocabularySaveResult(false, false, VocabularySaveStatus.StoreUnreadable));
+                        break;
+                    }
+
+                    var trimmed = request.Word!;
+                    var existing = _words.FirstOrDefault(
+                        w => SameIdentity(w, trimmed, request.SourceLang, request.TargetLang));
+                    if (existing is not null)
+                    {
+                        toggleWillBeStarred = false;
+                        next = _words.Where(w => !ReferenceEquals(w, existing)).ToList();
+                    }
+                    else
+                    {
+                        toggleWillBeStarred = true;
+                        if (trimmed.Length > MaxEntryCharacters ||
+                            (request.Translation?.Length ?? 0) > MaxEntryCharacters)
+                        {
+                            precheckOk = false;
+                            precheckOutcome = new VocabOpOutcome(
+                                false,
+                                SaveResult: new VocabularySaveResult(false, false, VocabularySaveStatus.EntryTooLarge));
+                            break;
+                        }
+                        if (_words.Count >= MaxEntries)
+                        {
+                            // Never silently drop the oldest entry to make room.
+                            precheckOk = false;
+                            precheckOutcome = new VocabOpOutcome(
+                                false,
+                                SaveResult: new VocabularySaveResult(false, false, VocabularySaveStatus.StoreFull));
+                            break;
+                        }
+                        next =
+                        [
+                            new VocabularyWord(
+                                Guid.NewGuid(),
+                                DateTimeOffset.UtcNow,
+                                trimmed,
+                                request.Translation?.Trim() ?? string.Empty,
+                                request.Phonetic?.Trim() ?? string.Empty,
+                                request.Explanation?.Trim() ?? string.Empty,
+                                request.SourceLang,
+                                request.TargetLang,
+                                request.Tags ?? []),
+                            .. _words,
+                        ];
+                    }
+
+                    needsDiskIo = true;
+                    successOutcome = new VocabOpOutcome(
+                        true,
+                        SaveResult: VocabularySaveResult.Saved(toggleWillBeStarred));
+                    failedOutcome = new VocabOpOutcome(
+                        false,
+                        SaveResult: new VocabularySaveResult(false, !toggleWillBeStarred, VocabularySaveStatus.WriteFailed));
+                    break;
+                }
+                case VocabOpKind.TryTake:
+                {
+                    if (LoadBlocked)
+                    {
+                        precheckOk = false;
+                        precheckOutcome = new VocabOpOutcome(false);
+                        break;
+                    }
+                    var hit = _words.FirstOrDefault(word => word.Id == request.TargetId);
+                    if (hit is null)
+                    {
+                        precheckOk = false;
+                        precheckOutcome = new VocabOpOutcome(false);
+                        break;
+                    }
+                    next = _words.Where(word => word.Id != request.TargetId).ToList();
+                    needsDiskIo = true;
+                    successOutcome = new VocabOpOutcome(true, RemovedWord: hit);
+                    failedOutcome = new VocabOpOutcome(false);
+                    break;
+                }
+                case VocabOpKind.Remove:
+                {
+                    // C02: refuse to persist while the on-disk file is unreadable.
+                    if (LoadBlocked)
+                    {
+                        precheckOk = false;
+                        precheckOutcome = new VocabOpOutcome(false);
+                        break;
+                    }
+                    if (_words.All(w => w.Id != request.TargetId))
+                    {
+                        needsDiskIo = false;
+                        precheckOk = true;
+                        precheckOutcome = new VocabOpOutcome(true);
+                        break;
+                    }
+                    next = _words.Where(w => w.Id != request.TargetId).ToList();
+                    needsDiskIo = true;
+                    successOutcome = new VocabOpOutcome(true);
+                    failedOutcome = new VocabOpOutcome(false);
+                    break;
+                }
+                case VocabOpKind.Clear:
+                {
+                    // C02: clearing must never be the operation that destroys an
+                    // unreadable file full of unknown entries.
+                    if (LoadBlocked)
+                    {
+                        precheckOk = false;
+                        precheckOutcome = new VocabOpOutcome(false, ClearedWords: []);
+                        break;
+                    }
+                    if (_words.Count == 0)
+                    {
+                        needsDiskIo = false;
+                        precheckOk = true;
+                        precheckOutcome = new VocabOpOutcome(true, ClearedWords: []);
+                        break;
+                    }
+                    var previous = _words;
+                    next = [];
+                    needsDiskIo = true;
+                    successOutcome = new VocabOpOutcome(true, ClearedWords: previous);
+                    failedOutcome = new VocabOpOutcome(false, ClearedWords: []);
+                    break;
+                }
+                case VocabOpKind.InsertMissing:
+                {
+                    if (LoadBlocked)
+                    {
+                        precheckOk = false;
+                        precheckOutcome = new VocabOpOutcome(false, InsertedCount: 0, RemainingItems: []);
+                        break;
+                    }
+
+                    var ids = _words.Select(word => word.Id).ToHashSet();
+                    var adding = new List<VocabularyWord>();
+                    var deferred = new List<VocabularyWord>();
+                    foreach (var item in request.Items!)
+                    {
+                        if (item is null || string.IsNullOrWhiteSpace(item.Word) || ids.Contains(item.Id))
+                        {
+                            continue;
+                        }
+                        if (item.Word.Length > MaxEntryCharacters ||
+                            (item.Translation?.Length ?? 0) > MaxEntryCharacters)
+                        {
+                            deferred.Add(item);
+                            continue;
+                        }
+                        if (_words.Count + adding.Count >= MaxEntries)
+                        {
+                            deferred.Add(item);
+                            continue;
+                        }
+                        adding.Add(item);
+                        ids.Add(item.Id);
+                    }
+
+                    if (adding.Count == 0)
+                    {
+                        needsDiskIo = false;
+                        precheckOk = true;
+                        precheckOutcome = new VocabOpOutcome(true, InsertedCount: 0, RemainingItems: deferred);
+                        break;
+                    }
+
+                    next = adding.Concat(_words).ToList();
+                    needsDiskIo = true;
+                    successOutcome = new VocabOpOutcome(true, InsertedCount: adding.Count, RemainingItems: deferred);
+                    failedOutcome = new VocabOpOutcome(false, InsertedCount: 0, RemainingItems: deferred);
+                    break;
+                }
+                case VocabOpKind.RestoreWords:
+                {
+                    if (LoadBlocked)
+                    {
+                        precheckOk = false;
+                        precheckOutcome = new VocabOpOutcome(false);
+                        break;
+                    }
+                    next = request.RestoreSnapshot!;
+                    needsDiskIo = true;
+                    successOutcome = new VocabOpOutcome(true);
+                    failedOutcome = new VocabOpOutcome(false);
+                    break;
+                }
+            }
+        }
+
+        if (!precheckOk || !needsDiskIo)
+        {
+            Interlocked.Exchange(ref request.State, StateCompleted);
+            request.Completion.TrySetResult(precheckOutcome ?? failedOutcome);
+            return;
+        }
+
+        // Serialize directly to UTF-8 bytes off the UI thread and outside _gate.
+        byte[] bytes;
+        try
+        {
+            bytes = JsonSerializer.SerializeToUtf8Bytes(next!, WriteJsonOptions);
+        }
+        catch (Exception exception)
+        {
+            LastPersistError = exception.Message;
+            Interlocked.Exchange(ref request.State, StateCompleted);
+            request.Completion.TrySetResult(failedOutcome);
+            return;
+        }
+
+        if (bytes.Length > MaxFileBytes)
+        {
+            Interlocked.Exchange(ref request.State, StateCompleted);
+            var fileTooLargeOutcome = request.Kind == VocabOpKind.ToggleStar
+                ? new VocabOpOutcome(
+                    false,
+                    SaveResult: new VocabularySaveResult(false, !toggleWillBeStarred, VocabularySaveStatus.FileTooLarge))
+                : failedOutcome;
+            request.Completion.TrySetResult(fileTooLargeOutcome);
+            return;
+        }
+
+        var diskExistedBefore = File.Exists(_storagePath);
+        var ok = WriteSnapshotToDisk(bytes);
+
+        var prevState = Interlocked.CompareExchange(ref request.State, StateCompleted, StateExecuting);
+        if (prevState == StateExecuting)
+        {
+            if (ok)
+            {
+                lock (_gate)
+                {
+                    _words = next!;
+                    _lastPersistedWords = next!;
+                    Revision++;
+                    LastPersistError = null;
+                }
+                request.Completion.TrySetResult(successOutcome);
+            }
+            else
+            {
+                // Commit-on-success: _words was never mutated, so concurrent
+                // readers never observe a fake star or rolled-back state.
+                request.Completion.TrySetResult(failedOutcome);
+            }
+            return;
+        }
+
+        // Caller timed out while disk I/O was already in flight.
+        if (ok)
+        {
+            List<VocabularyWord> rollbackSnapshot;
+            lock (_gate)
+            {
+                rollbackSnapshot = _lastPersistedWords;
+            }
+            var compensated = false;
+            try
+            {
+                if (rollbackSnapshot.Count == 0 && !diskExistedBefore && _writeBytesOverride is null)
+                {
+                    if (File.Exists(_storagePath))
+                    {
+                        File.Delete(_storagePath);
+                    }
+                    compensated = true;
+                }
+                else
+                {
+                    var rollbackBytes = JsonSerializer.SerializeToUtf8Bytes(rollbackSnapshot, WriteJsonOptions);
+                    compensated = WriteSnapshotToDisk(rollbackBytes);
+                }
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                LastPersistError = exception.Message;
+                compensated = false;
+            }
+
+            if (!compensated)
+            {
+                // Disk could not be reverted; reconcile memory to the actual
+                // on-disk snapshot so memory and disk never diverge.
+                lock (_gate)
+                {
+                    _words = next!;
+                    _lastPersistedWords = next!;
+                    Revision++;
+                    LastPersistError = null;
+                }
+            }
+        }
+
+        request.Completion.TrySetResult(failedOutcome);
+    }
+
+    private VocabOpOutcome TimedOutOutcome(VocabPersistRequest request) => request.Kind switch
+    {
+        VocabOpKind.ToggleStar => new VocabOpOutcome(
+            false,
+            SaveResult: new VocabularySaveResult(
+                false,
+                !string.IsNullOrWhiteSpace(request.Word) &&
+                IsStarred(request.Word!, request.SourceLang, request.TargetLang),
+                VocabularySaveStatus.WriteFailed)),
+        VocabOpKind.Clear => new VocabOpOutcome(false, ClearedWords: []),
+        VocabOpKind.InsertMissing => new VocabOpOutcome(false, InsertedCount: 0, RemainingItems: request.Items ?? []),
+        _ => new VocabOpOutcome(false),
+    };
+
+    private async Task<VocabOpOutcome> ExecuteAsync(VocabPersistRequest request)
+    {
+        if (!_persistChannel.Writer.TryWrite(request))
+        {
+            return TimedOutOutcome(request);
+        }
+
+        try
+        {
+            return await request.Completion.Task.WaitAsync(_persistTimeout).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            var prev = Interlocked.CompareExchange(ref request.State, StateCancelled, StatePending);
+            if (prev == StatePending)
+            {
+                lock (_gate)
+                {
+                    LastPersistError = "生词本写入超时，已取消排队写入。";
+                }
+                return TimedOutOutcome(request);
+            }
+
+            if (prev == StateExecuting)
+            {
+                var prevExec = Interlocked.CompareExchange(
+                    ref request.State, StateTimedOutDuringExecution, StateExecuting);
+                if (prevExec == StateExecuting)
+                {
+                    lock (_gate)
+                    {
+                        LastPersistError = "生词本写入超时，后台将保持内存与磁盘一致。";
+                    }
+                    return TimedOutOutcome(request);
+                }
+                if (prevExec == StateCompleted)
+                {
+                    return await request.Completion.Task.ConfigureAwait(false);
+                }
+            }
+            else if (prev == StateCompleted)
+            {
+                return await request.Completion.Task.ConfigureAwait(false);
+            }
+
+            return TimedOutOutcome(request);
+        }
+    }
+
+    private VocabOpOutcome ExecuteAndWait(VocabPersistRequest request)
+    {
+        if (!_persistChannel.Writer.TryWrite(request))
+        {
+            return TimedOutOutcome(request);
+        }
+
+        if (request.Completion.Task.Wait(_persistTimeout))
+        {
+            return request.Completion.Task.Result;
+        }
+
+        var prev = Interlocked.CompareExchange(ref request.State, StateCancelled, StatePending);
+        if (prev == StatePending)
+        {
+            lock (_gate)
+            {
+                LastPersistError = "生词本写入超时，已取消排队写入。";
+            }
+            return TimedOutOutcome(request);
+        }
+
+        if (prev == StateExecuting)
+        {
+            var prevExec = Interlocked.CompareExchange(
+                ref request.State, StateTimedOutDuringExecution, StateExecuting);
+            if (prevExec == StateExecuting)
+            {
+                lock (_gate)
+                {
+                    LastPersistError = "生词本写入超时，后台将保持内存与磁盘一致。";
+                }
+                return TimedOutOutcome(request);
+            }
+            if (prevExec == StateCompleted)
+            {
+                return request.Completion.Task.GetAwaiter().GetResult();
+            }
+        }
+        else if (prev == StateCompleted)
+        {
+            return request.Completion.Task.GetAwaiter().GetResult();
+        }
+
+        return TimedOutOutcome(request);
+    }
+
     /// <summary>
     /// Blocks until all pending writes in the background persistence queue
     /// are committed to disk. Safe for testing and application exit.
     /// </summary>
     public void Flush(int timeoutMs = 5000)
     {
-        var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        if (_persistChannel.Writer.TryWrite(new PersistRequest(null, null, tcs)))
+        var request = new VocabPersistRequest { Kind = VocabOpKind.Flush };
+        if (_persistChannel.Writer.TryWrite(request))
         {
-            tcs.Task.Wait(timeoutMs);
+            request.Completion.Task.Wait(timeoutMs);
         }
     }
 
@@ -216,8 +710,23 @@ internal sealed class VocabularyStore : IVocabularyRepository
         string targetLang = "zh-CN",
         List<string>? tags = null)
     {
-        return ToggleStarAsync(word, translation, phonetic, explanation, sourceLang, targetLang, tags)
-            .GetAwaiter().GetResult();
+        if (string.IsNullOrWhiteSpace(word))
+        {
+            return new VocabularySaveResult(false, false, VocabularySaveStatus.WriteFailed);
+        }
+
+        var outcome = ExecuteAndWait(new VocabPersistRequest
+        {
+            Kind = VocabOpKind.ToggleStar,
+            Word = word.Trim(),
+            Translation = translation,
+            Phonetic = phonetic,
+            Explanation = explanation,
+            SourceLang = sourceLang,
+            TargetLang = targetLang,
+            Tags = tags,
+        });
+        return outcome.SaveResult ?? new VocabularySaveResult(false, false, VocabularySaveStatus.WriteFailed);
     }
 
     public async Task<VocabularySaveResult> ToggleStarAsync(
@@ -233,231 +742,52 @@ internal sealed class VocabularyStore : IVocabularyRepository
         {
             return new VocabularySaveResult(false, false, VocabularySaveStatus.WriteFailed);
         }
-        var trimmed = word.Trim();
 
-        bool willBeStarred;
-        List<VocabularyWord> next;
-        List<VocabularyWord> previous;
-        string json;
-        TaskCompletionSource<bool> tcs;
-
-        lock (_gate)
+        var outcome = await ExecuteAsync(new VocabPersistRequest
         {
-            // C02: an unreadable file must never be replaced by a snapshot.
-            if (LoadBlocked)
-            {
-                return new VocabularySaveResult(false, false, VocabularySaveStatus.StoreUnreadable);
-            }
-            var existing = _words.FirstOrDefault(w => SameIdentity(w, trimmed, sourceLang, targetLang));
-            if (existing is not null)
-            {
-                willBeStarred = false;
-                next = _words.Where(w => !ReferenceEquals(w, existing)).ToList();
-            }
-            else
-            {
-                willBeStarred = true;
-                if (trimmed.Length > MaxEntryCharacters || (translation?.Length ?? 0) > MaxEntryCharacters)
-                {
-                    return new VocabularySaveResult(false, false, VocabularySaveStatus.EntryTooLarge);
-                }
-                if (_words.Count >= MaxEntries)
-                {
-                    // Never silently drop the oldest entry to make room.
-                    return new VocabularySaveResult(false, false, VocabularySaveStatus.StoreFull);
-                }
-                next =
-                [
-                    new VocabularyWord(
-                        Guid.NewGuid(),
-                        DateTimeOffset.UtcNow,
-                        trimmed,
-                        translation?.Trim() ?? string.Empty,
-                        phonetic?.Trim() ?? string.Empty,
-                        explanation?.Trim() ?? string.Empty,
-                        sourceLang,
-                        targetLang,
-                        tags ?? []),
-                    .. _words,
-                ];
-            }
-
-            try
-            {
-                json = JsonSerializer.Serialize(next, WriteJsonOptions);
-                if (Encoding.UTF8.GetByteCount(json) > MaxFileBytes)
-                {
-                    return new VocabularySaveResult(false, !willBeStarred, VocabularySaveStatus.FileTooLarge);
-                }
-            }
-            catch
-            {
-                return new VocabularySaveResult(false, !willBeStarred, VocabularySaveStatus.WriteFailed);
-            }
-
-            previous = _words;
-            _words = next;
-            Revision++;
-            tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            _persistChannel.Writer.TryWrite(new PersistRequest(json, next, tcs));
-        }
-
-        var written = await tcs.Task.ConfigureAwait(false);
-        if (!written)
-        {
-            RollbackIfCurrent(next);
-            return new VocabularySaveResult(false, !willBeStarred, VocabularySaveStatus.WriteFailed);
-        }
-
-        return VocabularySaveResult.Saved(willBeStarred);
-    }
-
-    private void RollbackIfCurrent(List<VocabularyWord> expectedNext)
-    {
-        lock (_gate)
-        {
-            if (ReferenceEquals(_words, expectedNext))
-            {
-                _words = _lastPersistedWords;
-                Revision++;
-            }
-        }
+            Kind = VocabOpKind.ToggleStar,
+            Word = word.Trim(),
+            Translation = translation,
+            Phonetic = phonetic,
+            Explanation = explanation,
+            SourceLang = sourceLang,
+            TargetLang = targetLang,
+            Tags = tags,
+        }).ConfigureAwait(false);
+        return outcome.SaveResult ?? new VocabularySaveResult(false, false, VocabularySaveStatus.WriteFailed);
     }
 
     public bool TryTake(Guid id, out VocabularyWord? removed)
     {
-        removed = null;
-        TaskCompletionSource<bool> tcs;
-        List<VocabularyWord> next;
-        List<VocabularyWord> previous;
-        lock (_gate)
+        var outcome = ExecuteAndWait(new VocabPersistRequest
         {
-            if (LoadBlocked)
-            {
-                return false;
-            }
-
-            var hit = _words.FirstOrDefault(word => word.Id == id);
-            if (hit is null)
-            {
-                return false;
-            }
-
-            next = _words.Where(word => word.Id != id).ToList();
-            string json;
-            try
-            {
-                json = JsonSerializer.Serialize(next, WriteJsonOptions);
-            }
-            catch
-            {
-                return false;
-            }
-
-            previous = _words;
-            _words = next;
-            Revision++;
-            tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            _persistChannel.Writer.TryWrite(new PersistRequest(json, next, tcs));
-            removed = hit;
-        }
-
-        var written = tcs.Task.GetAwaiter().GetResult();
-        if (!written)
-        {
-            RollbackIfCurrent(next);
-            removed = null;
-            return false;
-        }
-
-        return true;
+            Kind = VocabOpKind.TryTake,
+            TargetId = id,
+        });
+        removed = outcome.Succeeded ? outcome.RemovedWord : null;
+        return outcome.Succeeded;
     }
 
     public bool Remove(Guid id)
     {
-        TaskCompletionSource<bool> tcs;
-        List<VocabularyWord> next;
-        List<VocabularyWord> previous;
-        lock (_gate)
+        var outcome = ExecuteAndWait(new VocabPersistRequest
         {
-            // C02: refuse to persist while the on-disk file is unreadable.
-            if (LoadBlocked)
-            {
-                return false;
-            }
-            if (_words.All(w => w.Id != id))
-            {
-                return true; // Nothing to remove; the requested state already holds.
-            }
-            next = _words.Where(w => w.Id != id).ToList();
-            string json;
-            try
-            {
-                json = JsonSerializer.Serialize(next, WriteJsonOptions);
-                if (Encoding.UTF8.GetByteCount(json) > MaxFileBytes)
-                {
-                    return false;
-                }
-            }
-            catch
-            {
-                return false;
-            }
-            previous = _words;
-            _words = next;
-            Revision++;
-            tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            _persistChannel.Writer.TryWrite(new PersistRequest(json, next, tcs));
-        }
-        var written = tcs.Task.GetAwaiter().GetResult();
-        if (!written)
-        {
-            RollbackIfCurrent(next);
-            return false;
-        }
-        return true;
+            Kind = VocabOpKind.Remove,
+            TargetId = id,
+        });
+        return outcome.Succeeded;
     }
 
     public bool Clear() => TryClear(out _);
 
     public bool TryClear(out IReadOnlyList<VocabularyWord> removed)
     {
-        removed = [];
-        TaskCompletionSource<bool> tcs;
-        List<VocabularyWord> next;
-        List<VocabularyWord> previous;
-        lock (_gate)
+        var outcome = ExecuteAndWait(new VocabPersistRequest
         {
-            // C02: clearing must never be the operation that destroys an
-            // unreadable file full of unknown entries.
-            if (LoadBlocked)
-            {
-                return false;
-            }
-
-            if (_words.Count == 0)
-            {
-                return true;
-            }
-
-            next = new List<VocabularyWord>();
-            var json = JsonSerializer.Serialize(next, WriteJsonOptions);
-            previous = _words;
-            _words = next;
-            Revision++;
-            tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            _persistChannel.Writer.TryWrite(new PersistRequest(json, next, tcs));
-        }
-
-        var written = tcs.Task.GetAwaiter().GetResult();
-        if (!written)
-        {
-            RollbackIfCurrent(next);
-            return false;
-        }
-
-        removed = previous;
-        return true;
+            Kind = VocabOpKind.Clear,
+        });
+        removed = outcome.Succeeded ? (outcome.ClearedWords ?? []) : [];
+        return outcome.Succeeded;
     }
 
     /// <summary>
@@ -471,93 +801,14 @@ internal sealed class VocabularyStore : IVocabularyRepository
         out IReadOnlyList<VocabularyWord> remaining)
     {
         ArgumentNullException.ThrowIfNull(items);
-        inserted = 0;
-        remaining = [];
-        TaskCompletionSource<bool>? tcs = null;
-        List<VocabularyWord>? next = null;
-        List<VocabularyWord>? previous = null;
-        var deferred = new List<VocabularyWord>();
-        lock (_gate)
+        var outcome = ExecuteAndWait(new VocabPersistRequest
         {
-            if (LoadBlocked)
-            {
-                return false;
-            }
-
-            var ids = _words.Select(word => word.Id).ToHashSet();
-            var adding = new List<VocabularyWord>();
-            foreach (var item in items)
-            {
-                if (item is null || string.IsNullOrWhiteSpace(item.Word) || ids.Contains(item.Id))
-                {
-                    continue;
-                }
-
-                if (item.Word.Length > MaxEntryCharacters ||
-                    (item.Translation?.Length ?? 0) > MaxEntryCharacters)
-                {
-                    deferred.Add(item);
-                    continue;
-                }
-
-                if (_words.Count + adding.Count >= MaxEntries)
-                {
-                    deferred.Add(item);
-                    continue;
-                }
-
-                adding.Add(item);
-                ids.Add(item.Id);
-            }
-
-            remaining = deferred;
-
-            if (adding.Count == 0)
-            {
-                return true;
-            }
-
-            next = adding.Concat(_words).ToList();
-            string json;
-            try
-            {
-                json = JsonSerializer.Serialize(next, WriteJsonOptions);
-                if (StrictUtf8.GetByteCount(json) > MaxFileBytes)
-                {
-                    return false;
-                }
-            }
-            catch
-            {
-                return false;
-            }
-
-            previous = _words;
-            _words = next;
-            Revision++;
-            inserted = adding.Count;
-            tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            _persistChannel.Writer.TryWrite(new PersistRequest(json, next, tcs));
-        }
-
-        if (tcs is null)
-        {
-            return true;
-        }
-
-        var written = tcs.Task.GetAwaiter().GetResult();
-        if (!written)
-        {
-            if (next is not null)
-            {
-                RollbackIfCurrent(next);
-            }
-
-            inserted = 0;
-            return false;
-        }
-
-        return true;
+            Kind = VocabOpKind.InsertMissing,
+            Items = items,
+        });
+        inserted = outcome.Succeeded ? outcome.InsertedCount : 0;
+        remaining = outcome.RemainingItems ?? [];
+        return outcome.Succeeded;
     }
 
     /// <summary>
@@ -578,32 +829,12 @@ internal sealed class VocabularyStore : IVocabularyRepository
         }
         var capped = valid.Take(MaxEntries).ToList();
 
-        TaskCompletionSource<bool> tcs;
-        List<VocabularyWord> previous;
-        lock (_gate)
+        var outcome = ExecuteAndWait(new VocabPersistRequest
         {
-            if (LoadBlocked)
-            {
-                return false;
-            }
-            var json = JsonSerializer.Serialize(capped, WriteJsonOptions);
-            if (StrictUtf8.GetByteCount(json) > MaxFileBytes)
-            {
-                return false;
-            }
-            previous = _words;
-            _words = capped;
-            Revision++;
-            tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            _persistChannel.Writer.TryWrite(new PersistRequest(json, capped, tcs));
-        }
-        var written = tcs.Task.GetAwaiter().GetResult();
-        if (!written)
-        {
-            RollbackIfCurrent(capped);
-            return false;
-        }
-        return true;
+            Kind = VocabOpKind.RestoreWords,
+            RestoreSnapshot = capped,
+        });
+        return outcome.Succeeded;
     }
 
     /// <summary>Word equality is case-sensitive (code identifiers); language tags compare loosely.</summary>
@@ -713,40 +944,41 @@ internal sealed class VocabularyStore : IVocabularyRepository
 
     private void Load()
     {
+        var (state, quarantinedSafely, words) = LoadSnapshotFromDisk(_storagePath);
+        LoadState = state;
+        QuarantinedSafely = quarantinedSafely;
+        if (state == VocabularyLoadState.Ok)
+        {
+            _words = words;
+            _lastPersistedWords = words;
+        }
+    }
+
+    /// <summary>
+    /// Side-effect-free disk loader shared by startup <see cref="Load"/> and
+    /// <see cref="RetryLoad"/> so retrying never allocates a throwaway
+    /// <see cref="VocabularyStore"/> instance or leaks a background writer task.
+    /// </summary>
+    private static (VocabularyLoadState State, bool QuarantinedSafely, List<VocabularyWord> Words)
+        LoadSnapshotFromDisk(string storagePath)
+    {
         try
         {
-            if (!File.Exists(_storagePath)) return;
+            if (!File.Exists(storagePath))
+            {
+                return (VocabularyLoadState.Ok, false, []);
+            }
             // A08: ONE handle, cumulatively bounded — a stat-then-read race
             // (file growing between check and read) can no longer pull an
             // unbounded payload into memory, and strict UTF-8 decoding means
             // silently-decoded garbage counts as corruption.
-            var payload = ReadBounded(_storagePath, MaxFileBytes);
+            var payload = ReadBounded(storagePath, MaxFileBytes);
             if (payload is null)
             {
-                LoadState = VocabularyLoadState.TooLarge;
-                return;
+                return (VocabularyLoadState.TooLarge, false, []);
             }
-            var json = DecodeStorageText(payload);
-            using var document = JsonDocument.Parse(json);
-            List<VocabularyWord>? items = document.RootElement.ValueKind switch
-            {
-                JsonValueKind.Array => JsonSerializer.Deserialize<List<VocabularyWord>>(json),
-                // Older builds persisted the first starred entry as one JSON
-                // object. That is valid user data, not corruption. The next
-                // real mutation will migrate it atomically to the array format.
-                JsonValueKind.Object =>
-                    JsonSerializer.Deserialize<VocabularyWord>(json) is { } legacy
-                        ? [legacy]
-                        : null,
-                _ => throw new JsonException("Vocabulary root must be an array or a legacy word object."),
-            };
-            if (items is null)
-            {
-                throw new JsonException("Vocabulary payload could not be deserialized.");
-            }
-            // A JSON array may contain null entries; they are not data.
-            _words = items.Where(item => item is not null).ToList();
-            _lastPersistedWords = _words;
+            var words = ParseStorageBytes(payload);
+            return (VocabularyLoadState.Ok, false, words);
         }
         catch (Exception exception) when (
             exception is IOException or UnauthorizedAccessException or System.Security.SecurityException)
@@ -754,9 +986,10 @@ internal sealed class VocabularyStore : IVocabularyRepository
             // The file could not be READ, but it may still hold valid data
             // (locked by a sync client, permission denied). Mutations are
             // blocked so the unreadable original is never overwritten.
-            LoadState = exception is IOException
+            var state = exception is IOException
                 ? VocabularyLoadState.Locked
                 : VocabularyLoadState.NoAccess;
+            return (state, false, []);
         }
         catch (Exception exception)
         {
@@ -765,36 +998,71 @@ internal sealed class VocabularyStore : IVocabularyRepository
             // quarantined and the copy VERIFIED before anything may treat
             // the store as empty-and-writable again (via RetryLoad plus an
             // explicit user choice to start fresh).
-            LoadState = VocabularyLoadState.Corrupt;
-            QuarantinedSafely = TryQuarantine();
+            return (VocabularyLoadState.Corrupt, TryQuarantine(storagePath), []);
         }
     }
 
     /// <summary>
-    /// Maps the raw storage bytes to the JSON text the parser consumes.
-    /// UTF-8 without BOM is what PopGlot writes; a UTF-8 BOM (common from
-    /// external editors, and the historic cause of a perfectly valid file being
-    /// classified corrupt and quarantined) is stripped before a STRICT UTF-8
-    /// decode, so garbage still fails closed. UTF-16 LE (FF FE) / BE (FE FF)
-    /// are decoded strictly in their declared encoding — an odd byte count or
-    /// an unpaired surrogate is still corruption.
+    /// Single-pass UTF-8 deserialization directly from raw bytes (avoiding an
+    /// intermediate UTF-16 string copy and full JsonDocument DOM allocation on
+    /// large wordbooks). UTF-8 BOM is stripped before strict UTF-8 validation;
+    /// UTF-16 LE/BE BOMs are strictly decoded in their declared encoding so odd
+    /// byte counts or unpaired surrogates still fail closed as corruption.
     /// </summary>
-    private static string DecodeStorageText(byte[] payload)
+    private static List<VocabularyWord> ParseStorageBytes(byte[] payload)
     {
         var span = payload.AsSpan();
         if (span.StartsWith(Utf8Bom))
         {
-            return StrictUtf8.GetString(span[Utf8Bom.Length..]);
+            var utf8Span = span[Utf8Bom.Length..];
+            if (!Utf8.IsValid(utf8Span))
+            {
+                throw new DecoderFallbackException("Invalid UTF-8 bytes in vocabulary store.");
+            }
+            return ParseUtf8Json(utf8Span);
         }
         if (span.StartsWith(Utf16LeBom))
         {
-            return StrictUtf16Le.GetString(span[Utf16LeBom.Length..]);
+            var decoded = StrictUtf16Le.GetString(span[Utf16LeBom.Length..]);
+            return ParseUtf8Json(StrictUtf8.GetBytes(decoded));
         }
         if (span.StartsWith(Utf16BeBom))
         {
-            return StrictUtf16Be.GetString(span[Utf16BeBom.Length..]);
+            var decoded = StrictUtf16Be.GetString(span[Utf16BeBom.Length..]);
+            return ParseUtf8Json(StrictUtf8.GetBytes(decoded));
         }
-        return StrictUtf8.GetString(span);
+        if (!Utf8.IsValid(span))
+        {
+            throw new DecoderFallbackException("Invalid UTF-8 bytes in vocabulary store.");
+        }
+        return ParseUtf8Json(span);
+    }
+
+    private static List<VocabularyWord> ParseUtf8Json(ReadOnlySpan<byte> utf8Json)
+    {
+        var reader = new Utf8JsonReader(utf8Json);
+        if (!reader.Read())
+        {
+            throw new JsonException("Vocabulary payload is empty.");
+        }
+        List<VocabularyWord>? items = reader.TokenType switch
+        {
+            JsonTokenType.StartArray => JsonSerializer.Deserialize<List<VocabularyWord>>(utf8Json),
+            // Older builds persisted the first starred entry as one JSON
+            // object. That is valid user data, not corruption. The next
+            // real mutation will migrate it atomically to the array format.
+            JsonTokenType.StartObject =>
+                JsonSerializer.Deserialize<VocabularyWord>(utf8Json) is { } legacy
+                    ? [legacy]
+                    : null,
+            _ => throw new JsonException("Vocabulary root must be an array or a legacy word object."),
+        };
+        if (items is null)
+        {
+            throw new JsonException("Vocabulary payload could not be deserialized.");
+        }
+        // A JSON array may contain null entries; they are not data.
+        return items.Where(item => item is not null).ToList();
     }
 
     /// <summary>
@@ -840,22 +1108,22 @@ internal sealed class VocabularyStore : IVocabularyRepository
     /// call: two DIFFERENT corrupt payloads landing in the same millisecond
     /// used to overwrite each other (File.Copy overwrite), losing one of them.
     /// </remarks>
-    private bool TryQuarantine()
+    private static bool TryQuarantine(string storagePath)
     {
         try
         {
-            if (!File.Exists(_storagePath))
+            if (!File.Exists(storagePath))
             {
                 return false;
             }
             byte[] originalHash;
-            using (var original = File.OpenRead(_storagePath))
+            using (var original = File.OpenRead(storagePath))
             {
                 originalHash = SHA256.HashData(original);
             }
 
-            var directory = Path.GetDirectoryName(_storagePath) ?? ".";
-            var prefix = Path.GetFileName(_storagePath) + ".corrupt-";
+            var directory = Path.GetDirectoryName(storagePath) ?? ".";
+            var prefix = Path.GetFileName(storagePath) + ".corrupt-";
             var identical = FindIdenticalQuarantine(directory, prefix, originalHash);
             if (identical is not null)
             {
@@ -863,8 +1131,8 @@ internal sealed class VocabularyStore : IVocabularyRepository
                 return true;
             }
 
-            var corruptPath = NextFreeQuarantinePath(_storagePath);
-            File.Copy(_storagePath, corruptPath, overwrite: false);
+            var corruptPath = NextFreeQuarantinePath(storagePath);
+            File.Copy(storagePath, corruptPath, overwrite: false);
             byte[] backupHash;
             using (var backup = File.OpenRead(corruptPath))
             {
@@ -912,31 +1180,32 @@ internal sealed class VocabularyStore : IVocabularyRepository
     }
 
     /// <summary>
-    /// A08/V04: re-runs the load in a scratch instance and commits the
-    /// snapshot ONLY when it reads healthy, clearing the read-only state. A
-    /// failed retry changes nothing on disk, keeps the previously valid
-    /// in-memory snapshot and the failure reason visible — it never blanks
-    /// the content the user is looking at.
+    /// A08/V04: re-runs the read-only disk load and commits the snapshot ONLY
+    /// when it reads healthy, clearing the read-only state without spawning a
+    /// throwaway store instance or background writer task. A failed retry
+    /// changes nothing on disk, keeps the previously valid in-memory snapshot
+    /// and the failure reason visible — it never blanks the content the user
+    /// is looking at.
     /// </summary>
     public bool RetryLoad()
     {
         Flush();
         lock (_gate)
         {
-            var fresh = new VocabularyStore(_storagePath);
-            if (fresh.LoadState == VocabularyLoadState.Ok)
+            var (state, quarantinedSafely, loadedWords) = LoadSnapshotFromDisk(_storagePath);
+            if (state == VocabularyLoadState.Ok)
             {
                 LoadState = VocabularyLoadState.Ok;
                 QuarantinedSafely = false;
-                _words = fresh.GetAll().ToList();
+                _words = loadedWords;
                 _lastPersistedWords = _words;
                 Revision++;
                 return true;
             }
             // V04: keep the previous valid snapshot; only the state metadata
             // follows the fresh read so the UI shows the current reason.
-            LoadState = fresh.LoadState;
-            QuarantinedSafely = fresh.QuarantinedSafely;
+            LoadState = state;
+            QuarantinedSafely = quarantinedSafely;
             return false;
         }
     }
@@ -944,11 +1213,17 @@ internal sealed class VocabularyStore : IVocabularyRepository
     /// <summary>
     /// Writes the snapshot atomically (temp file → flush → replace) on the background single-writer task.
     /// </summary>
-    private bool WriteSnapshotToDisk(string json)
+    private bool WriteSnapshotToDisk(byte[] bytes)
     {
         try
         {
-            var bytes = StrictUtf8.GetBytes(json);
+            if (_writeBytesOverride is not null)
+            {
+                var ok = _writeBytesOverride(_storagePath, bytes);
+                LastPersistError = ok ? null : "生词本写入被测试钩子拒绝。";
+                return ok;
+            }
+
             var bakPath = _storagePath + ".bak";
             if (File.Exists(_storagePath))
             {

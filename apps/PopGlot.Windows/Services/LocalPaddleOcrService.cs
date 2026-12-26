@@ -17,13 +17,62 @@ internal static class LocalPaddleOcrService
 {
     private const int PaddingPx = 16;
     private const int MaxUpscaledEdge = 2048;
+    private const long LoadFailureCooldownMs = 60_000;
 
     private static readonly SemaphoreSlim EngineGate = new(1, 1);
     private static PaddleOcrAll? _engine;
-    private static bool _loadFailed;
+    private static long _loadFailedUntilTick;
+    private static long _lastUsedTick;
 
-    /// <summary>Built-in PP-OCRv6 model is embedded in the app assembly and always ready offline.</summary>
-    public static bool IsAvailable => !_loadFailed;
+    private static bool IsInFailureCooldown =>
+        Environment.TickCount64 < Volatile.Read(ref _loadFailedUntilTick);
+
+    /// <summary>Built-in PP-OCRv6 model is embedded in the app assembly and always ready offline (auto-retries after transient load failure cooldown).</summary>
+    public static bool IsAvailable => !IsInFailureCooldown;
+
+    /// <summary>True when the PP-OCRv6 engine is currently resident in memory.</summary>
+    internal static bool IsLoaded => Volatile.Read(ref _engine) is not null;
+
+    /// <summary>
+    /// Releases the cached PP-OCRv6 engine and ONNX buffers once it has been
+    /// idle for at least <paramref name="idleThreshold"/>. Non-blocking: skips
+    /// cleanly if recognition is currently running.
+    /// </summary>
+    internal static bool UnloadIfIdle(TimeSpan idleThreshold)
+    {
+        if (Volatile.Read(ref _engine) is null)
+        {
+            return false;
+        }
+        var thresholdMs = (long)Math.Max(0, idleThreshold.TotalMilliseconds);
+        if (Environment.TickCount64 - Volatile.Read(ref _lastUsedTick) < thresholdMs)
+        {
+            return false;
+        }
+        if (!EngineGate.Wait(0))
+        {
+            return false;
+        }
+        try
+        {
+            var current = _engine;
+            if (current is null)
+            {
+                return false;
+            }
+            if (Environment.TickCount64 - Volatile.Read(ref _lastUsedTick) < thresholdMs)
+            {
+                return false;
+            }
+            Volatile.Write(ref _engine, null);
+            (current as IDisposable)?.Dispose();
+            return true;
+        }
+        finally
+        {
+            EngineGate.Release();
+        }
+    }
 
     /// <summary>
     /// Languages natively covered by the embedded PP-OCRv6 Chinese+Latin+Japanese model.
@@ -46,7 +95,7 @@ internal static class LocalPaddleOcrService
         double? estimatedLineHeightPx,
         CancellationToken cancellationToken)
     {
-        if (_loadFailed || imageBytes is null || imageBytes.Length == 0)
+        if (IsInFailureCooldown || imageBytes is null || imageBytes.Length == 0)
         {
             return null;
         }
@@ -60,6 +109,7 @@ internal static class LocalPaddleOcrService
             {
                 return null;
             }
+            Volatile.Write(ref _lastUsedTick, Environment.TickCount64);
 
             return await Task.Run(() =>
             {
@@ -79,6 +129,10 @@ internal static class LocalPaddleOcrService
         }
         finally
         {
+            if (Volatile.Read(ref _engine) is not null)
+            {
+                Volatile.Write(ref _lastUsedTick, Environment.TickCount64);
+            }
             EngineGate.Release();
         }
     }
@@ -97,7 +151,7 @@ internal static class LocalPaddleOcrService
         double? estimatedLineHeightPx,
         CancellationToken cancellationToken)
     {
-        if (_loadFailed || source is null || source.Width <= 0 || source.Height <= 0)
+        if (IsInFailureCooldown || source is null || source.Width <= 0 || source.Height <= 0)
         {
             return null;
         }
@@ -111,6 +165,7 @@ internal static class LocalPaddleOcrService
             {
                 return null;
             }
+            Volatile.Write(ref _lastUsedTick, Environment.TickCount64);
 
             return await Task.Run(() => RecognizeCore(engine, source, estimatedLineHeightPx, sw, cancellationToken), cancellationToken).ConfigureAwait(false);
         }
@@ -124,6 +179,10 @@ internal static class LocalPaddleOcrService
         }
         finally
         {
+            if (Volatile.Read(ref _engine) is not null)
+            {
+                Volatile.Write(ref _lastUsedTick, Environment.TickCount64);
+            }
             EngineGate.Release();
         }
     }
@@ -161,7 +220,7 @@ internal static class LocalPaddleOcrService
         {
             return _engine;
         }
-        if (_loadFailed)
+        if (IsInFailureCooldown)
         {
             return null;
         }
@@ -172,25 +231,28 @@ internal static class LocalPaddleOcrService
                 Detector = new PaddleOcrDetectorOptions
                 {
                     Backend = OcrBackend.Cpu,
-                    MaxPooledSessions = 2,
+                    MaxPooledSessions = 0,
                 },
                 Classifier = new PaddleOcrClassifierOptions
                 {
                     Backend = OcrBackend.Cpu,
-                    MaxPooledSessions = 2,
+                    MaxPooledSessions = 0,
                 },
                 Recognizer = new PaddleOcrRecognizerOptions
                 {
                     Backend = OcrBackend.Cpu,
-                    MaxPooledSessions = 2,
+                    MaxPooledSessions = 0,
                 },
-                DetIntraOpThreads = Math.Clamp(Environment.ProcessorCount, 1, 6),
-                LineWorkerCount = Math.Clamp(Environment.ProcessorCount / 2, 1, 4),
+                DetIntraOpThreads = Math.Clamp(Environment.ProcessorCount / 2, 1, 4),
+                LineWorkerCount = Math.Clamp(Environment.ProcessorCount / 2, 1, 2),
             };
-            _engine = await PaddleOcrAll
+            var loaded = await PaddleOcrAll
                 .LoadAsync(ChineseV6TinyModels.Default, options, cancellationToken)
                 .ConfigureAwait(false);
-            return _engine;
+            Volatile.Write(ref _engine, loaded);
+            Volatile.Write(ref _loadFailedUntilTick, 0);
+            Volatile.Write(ref _lastUsedTick, Environment.TickCount64);
+            return loaded;
         }
         catch (OperationCanceledException)
         {
@@ -198,7 +260,7 @@ internal static class LocalPaddleOcrService
         }
         catch (Exception)
         {
-            _loadFailed = true;
+            Volatile.Write(ref _loadFailedUntilTick, Environment.TickCount64 + LoadFailureCooldownMs);
             return null;
         }
     }

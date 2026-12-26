@@ -1408,6 +1408,30 @@ pub extern "C" fn popglot_cancel_active_request() -> i32 {
     .unwrap_or(0)
 }
 
+/// Releases idle HTTP transport clients (the global draft pool and the active
+/// `AppCore`'s lazily built client) when the host shell parks in the tray.
+/// Safe to call before `popglot_init` or repeatedly.
+///
+/// Returns the total number of released clients, or `-1` if an internal panic
+/// occurred.
+#[unsafe(no_mangle)]
+pub extern "C" fn popglot_trim_idle_resources() -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut released = transport_pool::ProviderClientPool::global().clear_all();
+        if let Some(lock) = CORE.get() {
+            let mut guard = match lock.write() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            if guard.trim_idle_resources() {
+                released = released.saturating_add(1);
+            }
+        }
+        i32::try_from(released).unwrap_or(i32::MAX)
+    }))
+    .unwrap_or(-1)
+}
+
 /// Releases strings returned by this library.
 ///
 /// # Safety
@@ -1456,14 +1480,16 @@ fn provider_runtime() -> Result<&'static Runtime, String> {
     if let Some(runtime) = RUNTIME.get() {
         return Ok(runtime);
     }
-    // Scale the blocking `block_on` runtime with the machine instead of a
-    // fixed 4 workers: concurrent streams (translation, OCR, TTS, connection
-    // tests) no longer queue behind a fixed pool on 8+ core desktops, while
-    // 2-core machines still get a floor of 4 so one stalled request never
-    // starves cancellation or the next translation.
-    let worker_threads = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(4, 8));
+    // PopGlot is a resident tray app whose async runtime drives only HTTP/SSE
+    // I/O. Capping workers to 1-2 with a short blocking-thread keep-alive keeps
+    // idle thread stacks and TLS arenas small while still multiplexing
+    // concurrent translations, OCR calls, and connection tests.
+    let worker_threads = std::thread::available_parallelism().map_or(2, |n| n.get().clamp(1, 2));
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(worker_threads)
+        .max_blocking_threads(4)
+        .thread_keep_alive(std::time::Duration::from_secs(15))
+        .thread_stack_size(1024 * 1024)
         .enable_all()
         .build()
         .map_err(|error| format!("无法启动异步 Provider Runtime：{error}"))?;
@@ -2721,5 +2747,24 @@ mod tests {
             env2.contains("compatible_model") || env2.contains("高级设置"),
             "{env2}"
         );
+    }
+
+    #[test]
+    fn trim_idle_resources_clears_pooled_transports_idempotently() {
+        let _lock = lock_test_serial();
+        let limits = popglot_core::provider::TransportLimits::default();
+        let _ = transport_pool::pooled_client("https://trim-test.example.invalid/v1", &limits)
+            .expect("pool client");
+        assert!(!transport_pool::ProviderClientPool::global().is_empty());
+
+        let first = popglot_trim_idle_resources();
+        assert!(
+            first >= 1,
+            "expected at least one client trimmed, got {first}"
+        );
+        assert!(transport_pool::ProviderClientPool::global().is_empty());
+
+        let second = popglot_trim_idle_resources();
+        assert_eq!(second, 0, "second immediate trim should release 0");
     }
 }

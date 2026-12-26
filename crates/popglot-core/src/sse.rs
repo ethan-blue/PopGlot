@@ -47,6 +47,7 @@ pub struct SseDecoder {
     event_name: Option<String>,
     data: String,
     has_data: bool,
+    seen_first_line: bool,
 }
 
 impl Default for SseDecoder {
@@ -67,6 +68,7 @@ impl SseDecoder {
             event_name: None,
             data: String::new(),
             has_data: false,
+            seen_first_line: false,
         }
     }
 
@@ -133,7 +135,13 @@ impl SseDecoder {
         events: &mut Vec<SseEvent>,
     ) -> Result<(), SseError> {
         let line = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);
-        let line = std::str::from_utf8(line)?;
+        let mut line = std::str::from_utf8(line)?;
+        if !self.seen_first_line {
+            self.seen_first_line = true;
+            if let Some(stripped) = line.strip_prefix('\u{FEFF}') {
+                line = stripped;
+            }
+        }
         if line.starts_with(':') {
             // Comments are heartbeats: validate UTF-8, but do not let them
             // consume the current event's byte budget.
@@ -309,6 +317,25 @@ mod tests {
         assert_eq!(
             decoder.push(b"lo\n\n").unwrap(),
             vec![event("message", "hello")]
+        );
+    }
+
+    #[test]
+    fn strips_single_leading_utf8_bom_per_sse_spec() {
+        // BOM split across chunks before first `data:` line.
+        let mut decoder = SseDecoder::new(1024);
+        assert_eq!(decoder.push(&[0xEF, 0xBB]).unwrap(), [] as [SseEvent; 0]);
+        assert_eq!(
+            decoder.push(b"\xBFdata: hello\n\n").unwrap(),
+            vec![event("message", "hello")]
+        );
+
+        // BOM before `event:` line, while later BOM inside data value is preserved.
+        let mut decoder2 = SseDecoder::new(1024);
+        let payload = "\u{FEFF}event: delta\ndata: \u{FEFF}body\n\n";
+        assert_eq!(
+            decoder2.push(payload.as_bytes()).unwrap(),
+            vec![event("delta", "\u{FEFF}body")]
         );
     }
 }

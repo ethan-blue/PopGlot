@@ -601,6 +601,7 @@
     let editableNode = null;
 
     if (isStandby) {
+      clearWaitingTimer(card.index);
       const sb = UI.el('span', 'dim', '手动 · 点击 ▶ 翻译');
       sb.style.fontSize = '12.5px';
       mainEl.appendChild(sb);

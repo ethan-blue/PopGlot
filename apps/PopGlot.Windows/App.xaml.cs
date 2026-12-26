@@ -26,7 +26,7 @@ public partial class App : Application
 
     private Mutex? _instanceMutex;
     private EventWaitHandle? _showSignal;
-    private CancellationTokenSource? _signalListener;
+    private RegisteredWaitHandle? _showSignalRegistration;
     private Forms.NotifyIcon? _trayIcon;
     private Forms.ContextMenuStrip? _trayMenu;
     private Drawing.Icon? _trayIconImage;
@@ -57,6 +57,45 @@ public partial class App : Application
     private nint _lastSelectionSourceWindow;
     private bool _fixedRegionCaptureInFlight;
     private bool _desktopSnapshotInFlight;
+
+    private enum IdleReclaimStage
+    {
+        None,
+        InitialBackgroundTrim,
+        SoftPending,
+        DeepPending,
+        DeepCompleted,
+    }
+
+    private System.Windows.Threading.DispatcherTimer? _idleReclaimTimer;
+    private IdleReclaimStage _idleReclaimStage = IdleReclaimStage.None;
+    private bool _idleReclaimRunning;
+    private (string Source, string From, string To, string Surface)? _savedWorkbenchDraft;
+    private int? _softIdleOverrideSeconds;
+    private int? _deepIdleOverrideSeconds;
+    private bool _displaySettingsSubscribed;
+    private static bool _softwareRenderModeApplied;
+
+    private static void EnsureSoftwareRenderMode()
+    {
+        if (_softwareRenderModeApplied)
+        {
+            return;
+        }
+        _softwareRenderModeApplied = true;
+        // Invoke before ThemeService.Apply / HotkeyService (HwndSource) and
+        // any WPF Window creation in normal, --measure-wake, and
+        // --measure-resident runs — while skipping --smoke-startup — so the
+        // ~160 MiB D3D9 GPU driver stack never loads into PopGlot.exe without
+        // penalizing the --smoke-startup P50 boot gate.
+        if (!string.Equals(
+            Environment.GetEnvironmentVariable("POPGLOT_WPF_HARDWARE_RENDER"),
+            "1",
+            StringComparison.Ordinal))
+        {
+            System.Windows.Media.RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly;
+        }
+    }
     internal static SessionStore SharedSessionStore { get; } = new();
     /// <summary>
     /// N01: a session-store rejection that no visible surface can report
@@ -195,7 +234,6 @@ public partial class App : Application
             ThemeService.Apply(_shellSettings.Theme);
             CoreBridge.Initialize();
             SyncNetworkProxyToCore(_shellSettings);
-            TtsService.CleanupStaleTempFiles();
             _hotkeys = new HotkeyService();
             _hotkeys.Pressed += (_, action) => HandleHotkey(action);
             // C09: production readiness includes the hotkeys ACTUALLY being
@@ -373,6 +411,7 @@ public partial class App : Application
                 ShellSettingsStore.Save(_shellSettings);
             }
             MarkStartupStage("shellSettings");
+            EnsureSoftwareRenderMode();
             ThemeService.Apply(_shellSettings.Theme);
             MarkStartupStage("theme");
             CoreBridge.Initialize();
@@ -1178,6 +1217,416 @@ public partial class App : Application
         }
     }
 
+    // ================= Resident idle/reclaim measurement =================
+
+    internal sealed record ResidentMeasureArgs(
+        string MarkerPath,
+        string DataDir,
+        int SoftIdleSeconds,
+        int DeepIdleSeconds,
+        int SettleSeconds);
+
+    internal static ResidentMeasureArgs? ReadResidentMeasureArgs(string[] args)
+    {
+        string? markerPath = null;
+        string? dataDir = null;
+        var softSeconds = 5;
+        var deepSeconds = 12;
+        var settleSeconds = 5;
+        for (var i = 0; i < args.Length; i++)
+        {
+            if (!args[i].Equals("--measure-resident", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+            if (i + 1 >= args.Length)
+            {
+                return null;
+            }
+            markerPath = args[i + 1];
+            if (i + 2 < args.Length && !args[i + 2].StartsWith("--", StringComparison.Ordinal))
+            {
+                dataDir = args[i + 2];
+            }
+            for (var j = i + 2; j < args.Length; j++)
+            {
+                if (args[j].Equals("--soft-sec", StringComparison.OrdinalIgnoreCase) && j + 1 < args.Length &&
+                    int.TryParse(args[j + 1], out var parsedSoft))
+                {
+                    softSeconds = Math.Clamp(parsedSoft, 1, 600);
+                }
+                else if (args[j].Equals("--deep-sec", StringComparison.OrdinalIgnoreCase) && j + 1 < args.Length &&
+                         int.TryParse(args[j + 1], out var parsedDeep))
+                {
+                    deepSeconds = Math.Clamp(parsedDeep, 2, 1200);
+                }
+                else if (args[j].Equals("--settle-sec", StringComparison.OrdinalIgnoreCase) && j + 1 < args.Length &&
+                         int.TryParse(args[j + 1], out var parsedSettle))
+                {
+                    settleSeconds = Math.Clamp(parsedSettle, 1, 120);
+                }
+            }
+            break;
+        }
+        if (markerPath is null)
+        {
+            return null;
+        }
+        if (deepSeconds <= softSeconds)
+        {
+            deepSeconds = softSeconds + 3;
+        }
+        return new ResidentMeasureArgs(
+            markerPath,
+            dataDir ?? Path.Combine(Path.GetTempPath(), $"popglot-resident-{Guid.NewGuid():N}"),
+            softSeconds,
+            deepSeconds,
+            settleSeconds);
+    }
+
+    private static T? FindVisualDescendant<T>(DependencyObject? root) where T : DependencyObject
+    {
+        if (root is null)
+        {
+            return null;
+        }
+        if (root is T match)
+        {
+            return match;
+        }
+        var count = System.Windows.Media.VisualTreeHelper.GetChildrenCount(root);
+        for (var i = 0; i < count; i++)
+        {
+            if (FindVisualDescendant<T>(System.Windows.Media.VisualTreeHelper.GetChild(root, i)) is { } found)
+            {
+                return found;
+            }
+        }
+        return null;
+    }
+
+    private Dictionary<string, object?> CaptureResidentTreeSnapshot(string phase)
+    {
+        var appPid = Environment.ProcessId;
+        long hostWs = 0, hostPriv = 0;
+        int hostThreads = 0, hostHandles = 0;
+        try
+        {
+            using var self = Process.GetCurrentProcess();
+            self.Refresh();
+            hostWs = self.WorkingSet64;
+            hostPriv = self.PrivateMemorySize64;
+            hostThreads = self.Threads.Count;
+            hostHandles = self.HandleCount;
+        }
+        catch
+        {
+        }
+
+        var roleByPid = new Dictionary<int, string>();
+        var rootPids = new HashSet<int> { appPid };
+        Window?[] windows = [_webWorkbench, _activePanel, _activeQuickSearch];
+        foreach (var win in windows)
+        {
+            if (win is null)
+            {
+                continue;
+            }
+            try
+            {
+                var core = FindVisualDescendant<Microsoft.Web.WebView2.Wpf.WebView2>(win)?.CoreWebView2;
+                if (core is null)
+                {
+                    continue;
+                }
+                if (core.BrowserProcessId != 0)
+                {
+                    var bp = unchecked((int)core.BrowserProcessId);
+                    rootPids.Add(bp);
+                    roleByPid.TryAdd(bp, "Browser");
+                }
+                var infos = core.Environment.GetProcessInfos();
+                if (infos is { Count: > 0 })
+                {
+                    foreach (var info in infos)
+                    {
+                        roleByPid[info.ProcessId] = info.Kind.ToString();
+                    }
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        try
+        {
+            foreach (var (pid, exeName) in WakeProcessTreeNative.FindDescendantWebView2Pids(rootPids))
+            {
+                roleByPid.TryAdd(pid, $"Other({exeName})");
+            }
+        }
+        catch
+        {
+        }
+
+        var wvEntries = new List<Dictionary<string, object?>>();
+        long wvWs = 0, wvPriv = 0;
+        foreach (var (pid, kind) in roleByPid.OrderBy(kv => kv.Key))
+        {
+            if (pid == appPid)
+            {
+                continue;
+            }
+            try
+            {
+                using var p = Process.GetProcessById(pid);
+                p.Refresh();
+                var ws = p.WorkingSet64;
+                var priv = p.PrivateMemorySize64;
+                wvWs += ws;
+                wvPriv += priv;
+                wvEntries.Add(new Dictionary<string, object?>
+                {
+                    ["pid"] = pid,
+                    ["kind"] = kind,
+                    ["name"] = p.ProcessName,
+                    ["workingSetBytes"] = ws,
+                    ["privateBytes"] = priv,
+                });
+            }
+            catch
+            {
+            }
+        }
+
+        return new Dictionary<string, object?>
+        {
+            ["phase"] = phase,
+            ["utc"] = DateTimeOffset.UtcNow,
+            ["idleStage"] = _idleReclaimStage.ToString(),
+            ["hostPid"] = appPid,
+            ["hostWorkingSetBytes"] = hostWs,
+            ["hostPrivateBytes"] = hostPriv,
+            ["hostThreads"] = hostThreads,
+            ["hostHandles"] = hostHandles,
+            ["webView2ProcessCount"] = wvEntries.Count,
+            ["webView2WorkingSetBytes"] = wvWs,
+            ["webView2PrivateBytes"] = wvPriv,
+            ["totalTreeWorkingSetBytes"] = hostWs + wvWs,
+            ["totalTreePrivateBytes"] = hostPriv + wvPriv,
+            ["webView2Processes"] = wvEntries,
+        };
+    }
+
+    /// <summary>
+    /// Isolated end-to-end resident memory and two-stage idle reclaim
+    /// measurement harness. Never claims single-instance state or touches user
+    /// profile data, so it can safely run beside a live PopGlot tray process.
+    /// </summary>
+    private async Task RunResidentMeasurementAsync(ResidentMeasureArgs args)
+    {
+        var startedUtc = DateTimeOffset.UtcNow;
+        var failures = new List<string>();
+        var phases = new List<Dictionary<string, object?>>();
+        var rewakeMetrics = new Dictionary<string, object?>();
+        var previousSenderOverride = FreeTranslateService.HttpSenderOverride;
+        var previousLiveSettingsLoader = OutboundPolicy.LiveSettingsLoader;
+
+        try
+        {
+            StoragePaths.RootOverride = args.DataDir;
+            CredentialStore.OverrideVault = new Services.MemoryCredentialVault();
+            ShellSettingsStore.InvalidateCache();
+            _softIdleOverrideSeconds = args.SoftIdleSeconds;
+            _deepIdleOverrideSeconds = args.DeepIdleSeconds;
+            FreeTranslateService.HttpSenderOverride = (request, _) =>
+                throw new InvalidOperationException(
+                    $"Resident measurement blocked outbound request to {request.RequestUri?.Host ?? "unknown"}.");
+
+            _shellSettings = ShellSettingsStore.Load();
+            if (!_shellSettings.CloseMainWindowToTray)
+            {
+                _shellSettings = _shellSettings with { CloseMainWindowToTray = true };
+                ShellSettingsStore.Save(_shellSettings);
+            }
+            InterfaceKeys.Apply(_shellSettings);
+            EnsureSoftwareRenderMode();
+            ThemeService.Apply(_shellSettings.Theme);
+            CoreBridge.Initialize();
+            SyncNetworkProxyToCore(_shellSettings);
+            OutboundPolicy.LiveSettingsLoader = CoreBridge.GetSettings;
+            _hotkeys = new HotkeyService();
+            _hotkeys.Pressed += (_, action) => HandleHotkey(action);
+            _ = _hotkeys.TryRegisterSafeDefaults(_shellSettings, out _shellSettings, out _, out _);
+            CreateTrayIcon();
+            ScheduleInitialBackgroundIdleTrim(TimeSpan.FromSeconds(Math.Min(2, args.SettleSeconds)));
+
+            await Task.Delay(TimeSpan.FromSeconds(args.SettleSeconds));
+            phases.Add(CaptureResidentTreeSnapshot("bootIdle"));
+
+            // Open all 3 surfaces and wait for WebView2 controllers.
+            ShowWebWorkbench();
+            var panel = CreatePanel(CursorAnchorPixels());
+            panel.Show();
+            ShowQuickSearch();
+
+            var openDeadline = Environment.TickCount64 + 15_000;
+            while (Environment.TickCount64 < openDeadline)
+            {
+                var wbReady = _webWorkbench is { IsUiReady: true };
+                var panelWv = FindVisualDescendant<Microsoft.Web.WebView2.Wpf.WebView2>(_activePanel)?.CoreWebView2 is not null;
+                var qsWv = FindVisualDescendant<Microsoft.Web.WebView2.Wpf.WebView2>(_activeQuickSearch)?.CoreWebView2 is not null;
+                if (wbReady && panelWv && qsWv)
+                {
+                    break;
+                }
+                await Task.Delay(100);
+            }
+            await Task.Delay(500);
+            phases.Add(CaptureResidentTreeSnapshot("allThreeOpen"));
+
+            // Hide all 3 surfaces through real hide-to-tray paths.
+            _webWorkbench?.Close();
+            CloseActivePanel();
+            _activeQuickSearch?.Hide();
+            await Task.Delay(TimeSpan.FromSeconds(1));
+            phases.Add(CaptureResidentTreeSnapshot("afterHide"));
+
+            // Wait for Stage 1 Soft Idle.
+            var stage1Deadline = Environment.TickCount64 + ((args.SoftIdleSeconds + 8) * 1000L);
+            while (_idleReclaimStage != IdleReclaimStage.DeepPending &&
+                   _idleReclaimStage != IdleReclaimStage.DeepCompleted &&
+                   Environment.TickCount64 < stage1Deadline)
+            {
+                await Task.Delay(200);
+            }
+            await Task.Delay(500);
+            phases.Add(CaptureResidentTreeSnapshot("stage1SoftIdle"));
+
+            // Wait for Stage 2 Deep Idle + Chromium browser process exit.
+            var stage2Deadline = Environment.TickCount64 + ((args.DeepIdleSeconds - args.SoftIdleSeconds + 12) * 1000L);
+            while (_idleReclaimStage != IdleReclaimStage.DeepCompleted &&
+                   Environment.TickCount64 < stage2Deadline)
+            {
+                await Task.Delay(250);
+            }
+            // Give Chromium helper processes up to 5 seconds to terminate after controller disposal.
+            var wvExitDeadline = Environment.TickCount64 + 5_000;
+            while (Environment.TickCount64 < wvExitDeadline)
+            {
+                if (WakeProcessTreeNative.FindDescendantWebView2Pids([Environment.ProcessId]).Count == 0)
+                {
+                    break;
+                }
+                await Task.Delay(250);
+            }
+            phases.Add(CaptureResidentTreeSnapshot("stage2DeepIdle"));
+
+            // Re-wake all 3 surfaces post-reclaim and measure latency.
+            var wbSw = Stopwatch.StartNew();
+            ShowWebWorkbench();
+            var wbRewakeOk = await WaitConditionAsync(() => _webWorkbench is { IsUiReady: true }, 15_000);
+            wbSw.Stop();
+
+            var panelSw = Stopwatch.StartNew();
+            var rewokenPanel = CreatePanel(CursorAnchorPixels());
+            rewokenPanel.Show();
+            var panelRewakeOk = await WaitConditionAsync(
+                () => FindVisualDescendant<Microsoft.Web.WebView2.Wpf.WebView2>(_activePanel)?.CoreWebView2 is not null,
+                15_000);
+            panelSw.Stop();
+
+            var qsSw = Stopwatch.StartNew();
+            ShowQuickSearch();
+            var qsRewakeOk = await WaitConditionAsync(
+                () => FindVisualDescendant<Microsoft.Web.WebView2.Wpf.WebView2>(_activeQuickSearch)?.CoreWebView2 is not null,
+                15_000);
+            qsSw.Stop();
+
+            rewakeMetrics["workbenchRewakeMs"] = Math.Round(wbSw.Elapsed.TotalMilliseconds, 1);
+            rewakeMetrics["workbenchRewakeOk"] = wbRewakeOk;
+            rewakeMetrics["panelRewakeMs"] = Math.Round(panelSw.Elapsed.TotalMilliseconds, 1);
+            rewakeMetrics["panelRewakeOk"] = panelRewakeOk;
+            rewakeMetrics["quickSearchRewakeMs"] = Math.Round(qsSw.Elapsed.TotalMilliseconds, 1);
+            rewakeMetrics["quickSearchRewakeOk"] = qsRewakeOk;
+
+            if (!wbRewakeOk) failures.Add("post-reclaim workbench rewake timeout");
+            if (!panelRewakeOk) failures.Add("post-reclaim panel rewake timeout");
+            if (!qsRewakeOk) failures.Add("post-reclaim quicksearch rewake timeout");
+
+            phases.Add(CaptureResidentTreeSnapshot("postReclaimRewake"));
+        }
+        catch (Exception ex)
+        {
+            failures.Add($"{ex.GetType().Name}: {ex.Message}");
+        }
+        finally
+        {
+            StopIdleReclaimTimer();
+            try
+            {
+                DestroyActivePanel();
+                if (_webWorkbench is { } wb)
+                {
+                    wb.ForceClose = true;
+                    wb.Close();
+                    _webWorkbench = null;
+                }
+                if (_activeQuickSearch is { } qs)
+                {
+                    qs.ForceClose = true;
+                    qs.Close();
+                    _activeQuickSearch = null;
+                }
+            }
+            catch
+            {
+            }
+            FreeTranslateService.HttpSenderOverride = previousSenderOverride;
+            OutboundPolicy.LiveSettingsLoader = previousLiveSettingsLoader;
+        }
+
+        try
+        {
+            var payload = System.Text.Json.JsonSerializer.Serialize(new
+            {
+                startedUtc,
+                softIdleSeconds = args.SoftIdleSeconds,
+                deepIdleSeconds = args.DeepIdleSeconds,
+                settleSeconds = args.SettleSeconds,
+                trimOnHide = TrimOnHideEnabled,
+                renderMode = System.Windows.Media.RenderOptions.ProcessRenderMode.ToString(),
+                phases,
+                rewake = rewakeMetrics,
+                failures,
+                version = typeof(App).Assembly.GetName().Version?.ToString(),
+            });
+            File.WriteAllText(args.MarkerPath, payload);
+        }
+        catch (Exception ex)
+        {
+            failures.Add($"marker-write: {ex.GetType().Name}");
+        }
+
+        Shutdown(failures.Count == 0 ? 0 : 1);
+        return;
+
+        static async Task<bool> WaitConditionAsync(Func<bool> predicate, int timeoutMs)
+        {
+            var deadline = Environment.TickCount64 + timeoutMs;
+            while (Environment.TickCount64 < deadline)
+            {
+                if (predicate())
+                {
+                    return true;
+                }
+                await Task.Delay(50);
+            }
+            return predicate();
+        }
+    }
+
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
@@ -1208,6 +1657,15 @@ public partial class App : Application
         if (wake is not null)
         {
             _ = RunWakeMeasurementAsync(wake);
+            return;
+        }
+
+        // ---- Resident idle/reclaim measurement mode:
+        //      `--measure-resident <marker> [dataDir] [--soft-sec N] [--deep-sec N] [--settle-sec N]` ----
+        var resident = ReadResidentMeasureArgs(e.Args);
+        if (resident is not null)
+        {
+            _ = RunResidentMeasurementAsync(resident);
             return;
         }
 
@@ -1281,13 +1739,24 @@ public partial class App : Application
             DiagnosticsLog.Log(args.Exception);
         };
 
-        if (!ClaimSingleInstance())
+        var allowParallelForMeasurement = measurementIsolation &&
+            string.Equals(
+                Environment.GetEnvironmentVariable("POPGLOT_ALLOW_PARALLEL_INSTANCE"),
+                "1",
+                StringComparison.Ordinal);
+        if (!allowParallelForMeasurement && !ClaimSingleInstance())
         {
             // Another copy owns the hotkeys; hand the request over and leave
             // quietly instead of failing to register and looking broken.
             SignalExistingInstance();
             Shutdown();
             return;
+        }
+
+        if (!_displaySettingsSubscribed)
+        {
+            Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
+            _displaySettingsSubscribed = true;
         }
 
         try
@@ -1298,6 +1767,7 @@ public partial class App : Application
                 _shellSettings = _shellSettings with { FreeEngineProvider = FreeEngineProvider.Auto };
             }
             InterfaceKeys.Apply(_shellSettings);
+            EnsureSoftwareRenderMode();
             ThemeService.Apply(_shellSettings.Theme);
             CoreBridge.Initialize();
             SyncNetworkProxyToCore(_shellSettings);
@@ -1305,8 +1775,6 @@ public partial class App : Application
             // every real HTTP send, so a revoked consent or a flipped
             // offline/safe-mode switch stops even in-flight fallback sends.
             OutboundPolicy.LiveSettingsLoader = CoreBridge.GetSettings;
-            TtsService.CleanupStaleTempFiles();
-            DiagnosticsLog.CleanupIfStale(StoragePaths.Logs, force: true);
 
             // C07 self-heal: when auto-start is enabled, repair a stale Run
             // path or a missing entry. An OS-level (Task Manager) disable is
@@ -1341,7 +1809,21 @@ public partial class App : Application
             AnnounceBackgroundStartupFailureIfAny();
             AnnounceStartupNotice();
             StartShowWindowListener();
-            if (!measurementIsolation && !SuppressStartupForTests)
+
+            // Defer non-critical disk housekeeping and profile hydration off the
+            // synchronous startup critical path so the tray becomes live first.
+            _ = Task.Run(() =>
+            {
+                try { TtsService.CleanupStaleTempFiles(); } catch { }
+                try { DiagnosticsLog.CleanupIfStale(StoragePaths.Logs, force: true); } catch { }
+                try { _ = ProfileManager.Load(); } catch { }
+            });
+
+            var eagerPrewarm = string.Equals(
+                Environment.GetEnvironmentVariable("POPGLOT_PREWARM_WEBUI"),
+                "1",
+                StringComparison.Ordinal);
+            if (eagerPrewarm && !measurementIsolation && !SuppressStartupForTests)
                 _ = CompactWebUiHost.WarmupEnvironmentAsync();
 
             var shellOutcome = TryApplyShellSettings(_shellSettings);
@@ -1362,7 +1844,8 @@ public partial class App : Application
                     // child only OPENS it and sets the signal. Signalling
                     // here happens after the hotkeys registered and the
                     // tray/listener are live - the production-ready boundary.
-                    EventWaitHandle.OpenExisting(readyEventName).Set();
+                    using var readyEvent = EventWaitHandle.OpenExisting(readyEventName);
+                    readyEvent.Set();
                 }
                 catch
                 {
@@ -1398,17 +1881,25 @@ public partial class App : Application
 
             if (!measurementIsolation && !SuppressStartupForTests)
             {
-                var warmupSnapshot = _shellSettings;
-                _ = Task.Run(() =>
+                // Skip speculative network warmup during silent tray auto-start
+                // (--background) so idle boot stays completely quiet on CPU/RAM/network.
+                if (!backgroundStart)
                 {
-                    if (IsActiveRouteBuiltInFree())
+                    var warmupSnapshot = _shellSettings;
+                    _ = Task.Run(() =>
                     {
-                        return FreeTranslateService.WarmupFreeRoutesAsync(warmupSnapshot);
-                    }
-                    return Task.CompletedTask;
-                });
+                        if (IsActiveRouteBuiltInFree())
+                        {
+                            return FreeTranslateService.WarmupFreeRoutesAsync(warmupSnapshot);
+                        }
+                        return Task.CompletedTask;
+                    });
+                }
 
-                if (!CompactWebUiHost.IsDisabledByEnvironment())
+                // Eager WebView2 prewarms are disabled by default to avoid spawning
+                // ~220-280 MiB of Chromium processes while idle in the tray. Opt in
+                // explicitly via POPGLOT_PREWARM_WEBUI=1 if desired.
+                if (eagerPrewarm && !CompactWebUiHost.IsDisabledByEnvironment())
                 {
                     ScheduleCompactPrewarm(450, () =>
                     {
@@ -1420,27 +1911,34 @@ public partial class App : Application
                         if (_activeQuickSearch is null)
                             CreateQuickSearchWindow().BeginBackgroundPrewarm();
                     });
-                }
 
-                if (!CompactWebUiHost.IsDisabledByEnvironment() &&
-                    !e.Args.Contains("--settings", StringComparer.OrdinalIgnoreCase) &&
-                    !e.Args.Contains("--v3-ui", StringComparer.OrdinalIgnoreCase))
-                {
-                    _ = Task.Delay(120).ContinueWith(_delayTask =>
+                    if (!e.Args.Contains("--settings", StringComparer.OrdinalIgnoreCase) &&
+                        !e.Args.Contains("--v3-ui", StringComparer.OrdinalIgnoreCase))
                     {
-                        _ = Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, () =>
+                        _ = Task.Delay(120).ContinueWith(_delayTask =>
                         {
-                            if (_exitInProgress || _webWorkbench is not null || _webWorkbenchUnavailable)
+                            _ = Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, () =>
                             {
-                                return;
-                            }
-                            var window = CreateWebWorkbenchWindow();
-                            _webWorkbench = window;
-                            WindowPositioner.ConvergeFirstShow(window);
-                            window.BeginBackgroundPrewarm();
-                        });
-                    }, TaskScheduler.Default);
+                                if (_exitInProgress || _webWorkbench is not null || _webWorkbenchUnavailable)
+                                {
+                                    return;
+                                }
+                                var window = CreateWebWorkbenchWindow();
+                                _webWorkbench = window;
+                                WindowPositioner.ConvergeFirstShow(window);
+                                window.BeginBackgroundPrewarm();
+                            });
+                        }, TaskScheduler.Default);
+                    }
                 }
+            }
+
+            // If we launched directly into the tray (e.g. --background or isolated
+            // measurement with no visible surface), run a one-shot GC + trim after
+            // 10s to settle startup allocations, then keep zero timers running.
+            if (!AnyMainSurfaceVisible())
+            {
+                ScheduleInitialBackgroundIdleTrim();
             }
 
             // 0.1.35：启动后静默查一次更新。只提示，不下载、不安装、不触碰
@@ -1747,11 +2245,8 @@ public partial class App : Application
             // V05: the readiness probe watches the show-window signal name;
             // the old instance must release it first or the probe would
             // confirm against OUR own handle.
-            _signalListener?.Cancel();
-            _signalListener?.Dispose();
-            _signalListener = null;
-            _showSignal?.Dispose();
-            _showSignal = null;
+            StopIdleReclaimTimer();
+            StopShowWindowListener();
         }
         catch
         {
@@ -1949,6 +2444,7 @@ public partial class App : Application
             return;
         }
 
+        EnsureSoftwareRenderMode();
         var wizard = new FirstRunWindow(_hotkeyFailure.ActiveDetail ?? _hotkeyFailure.ActiveDegradationDetail ?? startupConflict);
         if (owner is { IsVisible: true }) wizard.Owner = owner;
         _onboardingWindow = wizard;
@@ -1998,6 +2494,11 @@ public partial class App : Application
 
     internal void NavigateFromShortcut(InterfaceAction action)
     {
+        if (action == InterfaceAction.Theme)
+        {
+            ToggleThemeFromShortcut();
+            return;
+        }
         if (action == InterfaceAction.Settings)
         {
             ShowSettings();
@@ -2012,6 +2513,14 @@ public partial class App : Application
                 _ => "workbench",
             });
         }
+    }
+
+    private void ToggleThemeFromShortcut()
+    {
+        var next = ThemeService.IsDark ? ThemePreference.Light : ThemePreference.Dark;
+        _shellSettings = ShellSettingsStore.Update(s => s with { Theme = next });
+        ThemeService.Apply(next);
+        _webWorkbench?.RefreshSettingsState();
     }
 
     // ================= Single instance =================
@@ -2079,15 +2588,13 @@ public partial class App : Application
             return;
         }
 
-        var listener = new CancellationTokenSource();
-        _signalListener = listener;
-        var signal = _showSignal;
-        _ = Task.Run(() =>
-        {
-            var handles = new WaitHandle[] { signal, listener.Token.WaitHandle };
-            while (!listener.IsCancellationRequested)
+        // Register on the ThreadPool wait subsystem instead of pinning a
+        // dedicated OS thread in WaitHandle.WaitAny while idle in the tray.
+        _showSignalRegistration = ThreadPool.RegisterWaitForSingleObject(
+            _showSignal,
+            (_, timedOut) =>
             {
-                if (WaitHandle.WaitAny(handles) != 0)
+                if (timedOut || _exitInProgress)
                 {
                     return;
                 }
@@ -2095,9 +2602,25 @@ public partial class App : Application
                 // dispatcher entry point below is where UI work begins.
                 var trace = new InteractionTrace("wake-main");
                 trace.Mark(TracePoint.DispatcherEntered);
-                Dispatcher.BeginInvoke(() => ShowWebWorkbench(trace: trace));
-            }
-        }, CancellationToken.None);
+                _ = Dispatcher.BeginInvoke(() => ShowWebWorkbench(trace: trace));
+            },
+            state: null,
+            millisecondsTimeOutInterval: Timeout.Infinite,
+            executeOnlyOnce: false);
+    }
+
+    private void StopShowWindowListener()
+    {
+        var registration = Interlocked.Exchange(ref _showSignalRegistration, null);
+        if (registration is not null)
+        {
+            try { _ = registration.Unregister(null); } catch { }
+        }
+        var signal = Interlocked.Exchange(ref _showSignal, null);
+        if (signal is not null)
+        {
+            try { signal.Dispose(); } catch { }
+        }
     }
 
     // ================= Hotkeys =================
@@ -2343,6 +2866,7 @@ public partial class App : Application
                 frozen?.Dispose();
                 return;
             }
+            EnsureSoftwareRenderMode();
             var overlay = new CaptureOverlayWindow(frozen);
             if (ocrOnly)
             {
@@ -2402,6 +2926,11 @@ public partial class App : Application
                     {
                         await panel.StartScreenshotAsync(capture.Png, trace);
                     }
+                }
+                catch (Exception ex)
+                {
+                    DiagnosticsLog.Log(ex, DiagnosticsLog.DiagnosticsStage.Capture);
+                    Notify("截图翻译失败", "处理截图时出现异常，请重试。", Forms.ToolTipIcon.Warning);
                 }
                 finally
                 {
@@ -2650,6 +3179,7 @@ public partial class App : Application
                 frozenSnapshot?.Dispose();
                 return;
             }
+            EnsureSoftwareRenderMode();
             var overlay = new CaptureOverlayWindow(frozenSnapshot);
             var previousOutline = !createNewPreset ? _shellSettings.ActiveFixedRegion?.PixelRect : null;
             overlay.ConfigureMode(
@@ -2677,43 +3207,55 @@ public partial class App : Application
             overlay.Captured += async (_, capture) =>
             {
                 capturedSelection = true;
-                FixedCaptureRegion saved;
                 try
                 {
-                    saved = SaveFixedRegionSelection(capture.PixelBounds, createNewPreset);
-                }
-                catch (Exception exception)
-                {
+                    FixedCaptureRegion saved;
+                    try
+                    {
+                        saved = SaveFixedRegionSelection(capture.PixelBounds, createNewPreset);
+                    }
+                    catch (Exception exception)
+                    {
+                        if (translateAfterSave)
+                        {
+                            var errorPanel = CreatePanel(ScreenGeometry.WorkAreaForPixel(ScreenGeometry.CursorPixels()), trace);
+                            errorPanel.Show();
+                            trace?.Mark(TracePoint.ShowRequested);
+                            errorPanel.ShowImmediateFailure(exception.Message);
+                        }
+                        else
+                        {
+                            Notify("固定区域保存失败", exception.Message, Forms.ToolTipIcon.Error);
+                        }
+                        return;
+                    }
+
                     if (translateAfterSave)
                     {
-                        var errorPanel = CreatePanel(ScreenGeometry.WorkAreaForPixel(ScreenGeometry.CursorPixels()), trace);
-                        errorPanel.Show();
+                        ShowFixedRegionHighlight(saved.PixelRect, previewLabel: null);
+                        var panel = CreatePanel(saved.PixelRect, trace);
+                        panel.Show();
                         trace?.Mark(TracePoint.ShowRequested);
-                        errorPanel.ShowImmediateFailure(exception.Message);
+                        await panel.StartFixedRegionScreenshotAsync(
+                            capture.Png,
+                            saved,
+                            wasClamped: false,
+                            stealFocus: true,
+                            trace: trace);
                     }
                     else
                     {
-                        Notify("固定区域保存失败", exception.Message, Forms.ToolTipIcon.Error);
+                        ShowFixedRegionHighlight(saved.PixelRect, $"{saved.Name} · {saved.Width}×{saved.Height} px");
                     }
-                    return;
                 }
-
-                if (translateAfterSave)
+                catch (Exception ex)
                 {
-                    ShowFixedRegionHighlight(saved.PixelRect, previewLabel: null);
-                    var panel = CreatePanel(saved.PixelRect, trace);
-                    panel.Show();
-                    trace?.Mark(TracePoint.ShowRequested);
-                    await panel.StartFixedRegionScreenshotAsync(
-                        capture.Png,
-                        saved,
-                        wasClamped: false,
-                        stealFocus: true,
-                        trace: trace);
+                    DiagnosticsLog.Log(ex, DiagnosticsLog.DiagnosticsStage.Capture);
+                    Notify("固定区域截图失败", "处理固定区域截图时出现异常，请重试。", Forms.ToolTipIcon.Warning);
                 }
-                else
+                finally
                 {
-                    ShowFixedRegionHighlight(saved.PixelRect, $"{saved.Name} · {saved.Width}×{saved.Height} px");
+                    capture.Bitmap?.Dispose();
                 }
             };
             overlay.Failed += (_, message) =>
@@ -2795,6 +3337,7 @@ public partial class App : Application
 
     private void ShowFixedRegionHighlight(Rect pixelRect, string? previewLabel)
     {
+        EnsureSoftwareRenderMode();
         DismissActiveHighlight();
         var highlight = new RegionHighlightWindow();
         _activeHighlight = highlight;
@@ -2848,6 +3391,7 @@ public partial class App : Application
 
     private TranslationPanelWindow CreatePanel(Rect anchorPixels, InteractionTrace? trace = null)
     {
+        CancelIdleReclaim();
         DismissFloatingTrigger(immediate: true);
         _panelLastUsedUtc = DateTime.UtcNow;
         var sourceWindowForPanel = _lastSelectionSourceWindow;
@@ -2877,6 +3421,7 @@ public partial class App : Application
 
     private TranslationPanelWindow CreatePanelWindow(Rect anchorPixels, nint sourceWindowForPanel)
     {
+        EnsureSoftwareRenderMode();
         var panel = new TranslationPanelWindow(
             anchorPixels,
             _history.Value,
@@ -2892,12 +3437,14 @@ public partial class App : Application
             ReplaceInSourceWindowRequested = text => ReplaceInSourceWindowAsync(sourceWindowForPanel, text),
         };
         _activePanel = panel;
+        panel.IsVisibleChanged += OnSurfaceVisibilityChanged;
         panel.Closed += (_, _) =>
         {
             if (ReferenceEquals(_activePanel, panel))
             {
                 _activePanel = null;
             }
+            EvaluateIdleReclaimSchedule();
         };
         return panel;
     }
@@ -2957,14 +3504,17 @@ public partial class App : Application
 
     private QuickSearchWindow CreateQuickSearchWindow()
     {
+        EnsureSoftwareRenderMode();
         var window = new QuickSearchWindow(_history.Value, _vocabulary.Value, page => ShowSettings(page: page))
         {
             RouteChanged = RefreshAllRouteSurfaces,
         };
         _activeQuickSearch = window;
+        window.IsVisibleChanged += OnSurfaceVisibilityChanged;
         window.Closed += (_, _) =>
         {
             if (ReferenceEquals(_activeQuickSearch, window)) _activeQuickSearch = null;
+            EvaluateIdleReclaimSchedule();
         };
         return window;
     }
@@ -2973,6 +3523,7 @@ public partial class App : Application
     {
         Dispatcher.Invoke(() =>
         {
+            CancelIdleReclaim();
             var created = _activeQuickSearch is null;
             if (created)
             {
@@ -2987,6 +3538,10 @@ public partial class App : Application
             _quickSearchLastUsedUtc = DateTime.UtcNow;
             trace?.Mark(TracePoint.ShowRequested);
             _activeQuickSearch.Show();
+            if (!created)
+            {
+                ClampWindowToActiveMonitorWorkArea(_activeQuickSearch);
+            }
             _activeQuickSearch.Activate();
             _activeQuickSearch.Focus();
             if (trace is not null)
@@ -3010,15 +3565,6 @@ public partial class App : Application
                 LogSessionStoreRejection(rejection);
             }
             panel.Hide();
-        }
-        else
-        {
-            return;
-        }
-        // Opt in only on machines where reducing the resident working set matters more than wake latency.
-        if (TrimOnHideEnabled)
-        {
-            TrimWorkingSet();
         }
     }
 
@@ -3062,13 +3608,17 @@ public partial class App : Application
                 (!quickUsable || _panelLastUsedUtc >= _quickSearchLastUsedUtc);
             if (restorePanel)
             {
+                CancelIdleReclaim();
                 _activePanel!.Show();
+                ClampWindowToActiveMonitorWorkArea(_activePanel);
                 _activePanel.Activate();
                 _panelLastUsedUtc = DateTime.UtcNow;
             }
             else
             {
+                CancelIdleReclaim();
                 _activeQuickSearch!.Show();
+                ClampWindowToActiveMonitorWorkArea(_activeQuickSearch);
                 _activeQuickSearch.Activate();
                 _quickSearchLastUsedUtc = DateTime.UtcNow;
             }
@@ -3111,14 +3661,6 @@ public partial class App : Application
         if (!string.IsNullOrWhiteSpace(notice))
         {
             Notify("配置已重置", notice, Forms.ToolTipIcon.Warning);
-        }
-
-        try
-        {
-            _ = ProfileManager.Load();
-        }
-        catch
-        {
         }
     }
 
@@ -3297,6 +3839,7 @@ public partial class App : Application
     // ================= Tray =================
     private WebWorkbenchWindow CreateWebWorkbenchWindow()
     {
+        EnsureSoftwareRenderMode();
         var coordinator = new TranslationCoordinator(_history.Value, _vocabulary.Value);
         var window = new WebWorkbenchWindow(coordinator, destination =>
         {
@@ -3330,7 +3873,26 @@ public partial class App : Application
         };
         window.RouteChanged += RefreshAllRouteSurfaces;
         window.SetShortcutConflict(_hotkeyFailure.ActiveDetail);
-        window.InitializationFailed += (_, _) => _webWorkbenchUnavailable = true;
+        window.IsVisibleChanged += OnSurfaceVisibilityChanged;
+        window.InitializationFailed += (_, _) =>
+        {
+            _webWorkbenchUnavailable = true;
+            if (ReferenceEquals(_webWorkbench, window))
+            {
+                _webWorkbench = null;
+            }
+            try
+            {
+                window.ForceClose = true;
+                if (!window.IsVisible)
+                {
+                    window.Close();
+                }
+            }
+            catch
+            {
+            }
+        };
         window.Closing += (_, args) =>
         {
             if (_exitInProgress || window.ForceClose || _webWorkbenchUnavailable) return;
@@ -3342,8 +3904,11 @@ public partial class App : Application
         };
         window.Closed += (_, _) =>
         {
-            _webWorkbench = null;
-            _webWorkbenchUnavailable = false;
+            if (ReferenceEquals(_webWorkbench, window))
+            {
+                _webWorkbench = null;
+            }
+            EvaluateIdleReclaimSchedule();
         };
         return window;
     }
@@ -3355,18 +3920,32 @@ public partial class App : Application
         CustomTranslationApiOptions? customApiDraft = null)
     {
         if (_exitInProgress) return;
+        CancelIdleReclaim();
 
+        var createdFresh = false;
+        (string Source, string From, string To, string Surface)? restoredDraft = null;
         if (_webWorkbench is null)
         {
+            _webWorkbenchUnavailable = false;
+            createdFresh = true;
             trace?.Mark(TracePoint.WindowConstructionStarted);
             var window = CreateWebWorkbenchWindow();
             window.StartupTrace = trace;
             _webWorkbench = window;
             trace?.Mark(TracePoint.WindowConstructionEnded);
             WindowPositioner.ConvergeFirstShow(window);
+            restoredDraft = _savedWorkbenchDraft;
+            _savedWorkbenchDraft = null;
         }
         var workbench = _webWorkbench;
-        if (surface is not null) workbench.ShowSurface(surface, enginesView, customApiDraft);
+        if (restoredDraft is { } draft)
+        {
+            workbench.RestoreIdleDraft(draft.Source, draft.From, draft.To, surface ?? draft.Surface);
+        }
+        if (surface is not null && (restoredDraft is null || enginesView is not null || customApiDraft is not null))
+        {
+            workbench.ShowSurface(surface, enginesView, customApiDraft);
+        }
         if (trace is not null)
         {
             trace.Mark(TracePoint.ShowRequested);
@@ -3376,6 +3955,10 @@ public partial class App : Application
         workbench.EnsureRevealedForUser();
         workbench.Show();
         if (workbench.WindowState == WindowState.Minimized) workbench.WindowState = WindowState.Normal;
+        if (!createdFresh)
+        {
+            ClampWindowToActiveMonitorWorkArea(workbench);
+        }
         workbench.Activate();
         if (trace is not null)
         {
@@ -3400,6 +3983,7 @@ public partial class App : Application
     private void OpenFloatingPanelFromWorkbench(string? sourceText)
     {
         if (_exitInProgress) return;
+        CancelIdleReclaim();
         var trimmed = sourceText?.Trim();
         if (!string.IsNullOrWhiteSpace(trimmed))
         {
@@ -3413,6 +3997,7 @@ public partial class App : Application
         {
             existing.RefreshRouteSelection();
             existing.Show();
+            ClampWindowToActiveMonitorWorkArea(existing);
             existing.Activate();
             _panelLastUsedUtc = DateTime.UtcNow;
             return;
@@ -3421,6 +4006,434 @@ public partial class App : Application
         fresh.SetSourceExpanded(true, focusEditor: true);
         fresh.Show();
         fresh.Activate();
+    }
+
+    // ================= Two-stage tray idle memory reclaim & monitor clamping =================
+
+    private int SoftIdleSeconds
+    {
+        get
+        {
+            if (_softIdleOverrideSeconds is { } overridden)
+            {
+                return overridden;
+            }
+            if (int.TryParse(Environment.GetEnvironmentVariable("POPGLOT_SOFT_IDLE_SECONDS"), out var parsed))
+            {
+                return Math.Clamp(parsed, 1, 3600);
+            }
+            return 25;
+        }
+    }
+
+    private int DeepIdleSeconds
+    {
+        get
+        {
+            if (_deepIdleOverrideSeconds is { } overridden)
+            {
+                return overridden;
+            }
+            if (int.TryParse(Environment.GetEnvironmentVariable("POPGLOT_DEEP_IDLE_SECONDS"), out var parsed))
+            {
+                return Math.Clamp(parsed, 2, 7200);
+            }
+            var lowMemoryMachine = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes <= 8L * 1024 * 1024 * 1024;
+            return lowMemoryMachine ? 60 : 120;
+        }
+    }
+
+    private bool AnyMainSurfaceVisible() =>
+        (_webWorkbench is { IsVisible: true }) ||
+        (_activePanel is { IsVisible: true, IsPrewarming: false }) ||
+        (_activeQuickSearch is { IsVisible: true, IsPrewarming: false }) ||
+        (_activeOverlay is { IsVisible: true }) ||
+        (_onboardingWindow is { IsVisible: true });
+
+    private void OnSurfaceVisibilityChanged(object? sender, DependencyPropertyChangedEventArgs e)
+    {
+        if (_exitInProgress)
+        {
+            return;
+        }
+
+        var isVisible = e.NewValue is true;
+        if (isVisible)
+        {
+            if ((sender is TranslationPanelWindow panel && panel.IsPrewarming) ||
+                (sender is QuickSearchWindow qs && qs.IsPrewarming))
+            {
+                return;
+            }
+            CancelIdleReclaim();
+            return;
+        }
+
+        try
+        {
+            switch (sender)
+            {
+                case WebWorkbenchWindow wb when !wb.ForceClose && !_webWorkbenchUnavailable:
+                    wb.OnHiddenToTray();
+                    break;
+                case TranslationPanelWindow panel when !panel.IsPrewarming && !panel.ForceClose && !panel.IsClosing:
+                    panel.OnHiddenToTray();
+                    break;
+                case QuickSearchWindow qs when !qs.IsPrewarming && !qs.ForceClose:
+                    qs.OnHiddenToTray();
+                    break;
+            }
+        }
+        catch (Exception ex)
+        {
+            DiagnosticsLog.Log(ex, DiagnosticsLog.DiagnosticsStage.Tray);
+        }
+
+        EvaluateIdleReclaimSchedule();
+    }
+
+    private void CancelIdleReclaim()
+    {
+        _idleReclaimTimer?.Stop();
+        _idleReclaimStage = IdleReclaimStage.None;
+    }
+
+    private void StopIdleReclaimTimer()
+    {
+        if (_idleReclaimTimer is not null)
+        {
+            _idleReclaimTimer.Stop();
+            _idleReclaimTimer.Tick -= OnIdleReclaimTimerTick;
+            _idleReclaimTimer = null;
+        }
+        _idleReclaimStage = IdleReclaimStage.None;
+    }
+
+    private void ScheduleInitialBackgroundIdleTrim(TimeSpan? delay = null)
+    {
+        if (_exitInProgress || SuppressStartupForTests || AnyMainSurfaceVisible())
+        {
+            return;
+        }
+        var wait = delay ?? TimeSpan.FromSeconds(Math.Min(10, SoftIdleSeconds));
+        _idleReclaimStage = IdleReclaimStage.InitialBackgroundTrim;
+        ArmIdleReclaimTimer(wait);
+    }
+
+    private void EvaluateIdleReclaimSchedule()
+    {
+        if (_exitInProgress || SuppressStartupForTests || _idleReclaimRunning)
+        {
+            return;
+        }
+        if (AnyMainSurfaceVisible())
+        {
+            CancelIdleReclaim();
+            return;
+        }
+        if (_idleReclaimStage is IdleReclaimStage.SoftPending
+            or IdleReclaimStage.DeepPending
+            or IdleReclaimStage.DeepCompleted)
+        {
+            return;
+        }
+
+        _idleReclaimStage = IdleReclaimStage.SoftPending;
+        ArmIdleReclaimTimer(TimeSpan.FromSeconds(SoftIdleSeconds));
+    }
+
+    private void ArmIdleReclaimTimer(TimeSpan interval)
+    {
+        if (_idleReclaimTimer is null)
+        {
+            _idleReclaimTimer = new System.Windows.Threading.DispatcherTimer(
+                System.Windows.Threading.DispatcherPriority.Background,
+                Dispatcher);
+            _idleReclaimTimer.Tick += OnIdleReclaimTimerTick;
+        }
+        _idleReclaimTimer.Stop();
+        _idleReclaimTimer.Interval = interval < TimeSpan.FromMilliseconds(250)
+            ? TimeSpan.FromMilliseconds(250)
+            : interval;
+        _idleReclaimTimer.Start();
+    }
+
+    private void OnIdleReclaimTimerTick(object? sender, EventArgs e)
+    {
+        _idleReclaimTimer?.Stop();
+        if (_exitInProgress || _idleReclaimRunning || AnyMainSurfaceVisible())
+        {
+            if (AnyMainSurfaceVisible())
+            {
+                _idleReclaimStage = IdleReclaimStage.None;
+            }
+            return;
+        }
+
+        var stage = _idleReclaimStage;
+        switch (stage)
+        {
+            case IdleReclaimStage.InitialBackgroundTrim:
+                _ = ExecuteInitialBackgroundTrimAsync();
+                break;
+            case IdleReclaimStage.SoftPending:
+                _ = ExecuteSoftIdleReclaimAsync();
+                break;
+            case IdleReclaimStage.DeepPending:
+                _ = ExecuteDeepIdleReclaimAsync();
+                break;
+        }
+    }
+
+    private async Task ExecuteInitialBackgroundTrimAsync()
+    {
+        if (_idleReclaimRunning || _exitInProgress || AnyMainSurfaceVisible())
+        {
+            return;
+        }
+        _idleReclaimRunning = true;
+        try
+        {
+            FreeTranslateService.TrimIdleCache();
+            CoreBridge.TrimIdleResources();
+            await Task.Run(CompactAndTrimMemory);
+            if (!_exitInProgress && !AnyMainSurfaceVisible())
+            {
+                _idleReclaimStage = IdleReclaimStage.DeepCompleted;
+            }
+        }
+        catch (Exception ex)
+        {
+            DiagnosticsLog.Log(ex, DiagnosticsLog.DiagnosticsStage.Tray);
+        }
+        finally
+        {
+            _idleReclaimRunning = false;
+        }
+    }
+
+    private async Task ExecuteSoftIdleReclaimAsync()
+    {
+        if (_idleReclaimRunning || _exitInProgress || AnyMainSurfaceVisible())
+        {
+            return;
+        }
+        _idleReclaimRunning = true;
+        try
+        {
+            if (_webWorkbench is { IsVisible: false } wb && !_webWorkbenchUnavailable)
+            {
+                try { await wb.SuspendForIdleAsync(); }
+                catch (Exception ex) { DiagnosticsLog.Log(ex, DiagnosticsLog.DiagnosticsStage.Tray); }
+            }
+            if (_activePanel is { IsVisible: false, IsPrewarming: false } panel)
+            {
+                try
+                {
+                    panel.ReleaseIdleScreenshotResources();
+                    await panel.SuspendForIdleAsync();
+                }
+                catch (Exception ex) { DiagnosticsLog.Log(ex, DiagnosticsLog.DiagnosticsStage.Tray); }
+            }
+            if (_activeQuickSearch is { IsVisible: false, IsPrewarming: false } qs)
+            {
+                try { await qs.SuspendForIdleAsync(); }
+                catch (Exception ex) { DiagnosticsLog.Log(ex, DiagnosticsLog.DiagnosticsStage.Tray); }
+            }
+
+            if (_exitInProgress || AnyMainSurfaceVisible())
+            {
+                _idleReclaimStage = IdleReclaimStage.None;
+                return;
+            }
+
+            FreeTranslateService.TrimIdleCache();
+            CoreBridge.TrimIdleResources();
+            await Task.Run(CompactAndTrimMemory);
+
+            if (_exitInProgress || AnyMainSurfaceVisible())
+            {
+                _idleReclaimStage = IdleReclaimStage.None;
+                return;
+            }
+
+            var remainingSec = Math.Max(1, DeepIdleSeconds - SoftIdleSeconds);
+            _idleReclaimStage = IdleReclaimStage.DeepPending;
+            ArmIdleReclaimTimer(TimeSpan.FromSeconds(remainingSec));
+        }
+        catch (Exception ex)
+        {
+            DiagnosticsLog.Log(ex, DiagnosticsLog.DiagnosticsStage.Tray);
+            _idleReclaimStage = IdleReclaimStage.None;
+        }
+        finally
+        {
+            _idleReclaimRunning = false;
+        }
+    }
+
+    private async Task ExecuteDeepIdleReclaimAsync()
+    {
+        if (_idleReclaimRunning || _exitInProgress || AnyMainSurfaceVisible())
+        {
+            return;
+        }
+        _idleReclaimRunning = true;
+        try
+        {
+            if (_webWorkbench is { IsVisible: false } wb)
+            {
+                try
+                {
+                    _savedWorkbenchDraft = wb.CaptureIdleDraft();
+                }
+                catch (Exception ex)
+                {
+                    DiagnosticsLog.Log(ex, DiagnosticsLog.DiagnosticsStage.Tray);
+                }
+                try
+                {
+                    wb.ForceClose = true;
+                    wb.Close();
+                    if (ReferenceEquals(_webWorkbench, wb))
+                    {
+                        _webWorkbench = null;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    DiagnosticsLog.Log(ex, DiagnosticsLog.DiagnosticsStage.Tray);
+                }
+            }
+
+            if (_activePanel is { IsVisible: false, IsPrewarming: false } panel)
+            {
+                try
+                {
+                    var snapshot = panel.CreateSessionSnapshot();
+                    if (snapshot is not null && !SharedSessionStore.TryStore(snapshot, out var rejection))
+                    {
+                        LogSessionStoreRejection(rejection);
+                    }
+                    panel.ReleaseIdleScreenshotResources();
+                    panel.TeardownWebUiForDeepIdle();
+                }
+                catch (Exception ex)
+                {
+                    DiagnosticsLog.Log(ex, DiagnosticsLog.DiagnosticsStage.Tray);
+                }
+            }
+
+            if (_activeQuickSearch is { IsVisible: false, IsPrewarming: false } qs)
+            {
+                try
+                {
+                    qs.TeardownWebUiForDeepIdle();
+                }
+                catch (Exception ex)
+                {
+                    DiagnosticsLog.Log(ex, DiagnosticsLog.DiagnosticsStage.Tray);
+                }
+            }
+
+            if (_exitInProgress || AnyMainSurfaceVisible())
+            {
+                _idleReclaimStage = IdleReclaimStage.None;
+                return;
+            }
+
+            var ocrThreshold = TimeSpan.FromSeconds(DeepIdleSeconds);
+            await Task.Run(() =>
+            {
+                LocalPaddleOcrService.UnloadIfIdle(ocrThreshold);
+                FreeTranslateService.TrimIdleCache();
+                CoreBridge.TrimIdleResources();
+                CompactAndTrimMemory();
+            });
+
+            if (!_exitInProgress && !AnyMainSurfaceVisible())
+            {
+                _idleReclaimStage = IdleReclaimStage.DeepCompleted;
+                _idleReclaimTimer?.Stop();
+            }
+        }
+        catch (Exception ex)
+        {
+            DiagnosticsLog.Log(ex, DiagnosticsLog.DiagnosticsStage.Tray);
+            _idleReclaimStage = IdleReclaimStage.None;
+        }
+        finally
+        {
+            _idleReclaimRunning = false;
+        }
+    }
+
+    private void OnDisplaySettingsChanged(object? sender, EventArgs e)
+    {
+        if (_exitInProgress)
+        {
+            return;
+        }
+        _ = Dispatcher.BeginInvoke(() =>
+        {
+            if (_exitInProgress)
+            {
+                return;
+            }
+            if (_webWorkbench is { IsVisible: true })
+            {
+                ClampWindowToActiveMonitorWorkArea(_webWorkbench);
+            }
+            if (_activePanel is { IsVisible: true, IsPrewarming: false })
+            {
+                ClampWindowToActiveMonitorWorkArea(_activePanel);
+            }
+            if (_activeQuickSearch is { IsVisible: true, IsPrewarming: false })
+            {
+                ClampWindowToActiveMonitorWorkArea(_activeQuickSearch);
+            }
+        });
+    }
+
+    private static void ClampWindowToActiveMonitorWorkArea(Window? window)
+    {
+        if (window is null || !window.IsLoaded || window.WindowState == WindowState.Maximized)
+        {
+            return;
+        }
+        try
+        {
+            var handle = new WindowInteropHelper(window).Handle;
+            if (handle == 0 || !NativeMethods.GetWindowRect(handle, out var rect))
+            {
+                return;
+            }
+            var width = rect.Right - rect.Left;
+            var height = rect.Bottom - rect.Top;
+            if (width <= 0 || height <= 0)
+            {
+                return;
+            }
+            var center = new Point(rect.Left + (width / 2.0), rect.Top + (height / 2.0));
+            var workPixels = ScreenGeometry.WorkAreaForPixel(center);
+            var scale = ScreenGeometry.ScaleOfMonitorAtPixel(center);
+            var minPixels = new Size(
+                ScreenGeometry.DipToPixel(double.IsFinite(window.MinWidth) ? window.MinWidth : 0, scale.X),
+                ScreenGeometry.DipToPixel(double.IsFinite(window.MinHeight) ? window.MinHeight : 0, scale.Y));
+            var currentPixels = new Rect(rect.Left, rect.Top, width, height);
+            var clampedPixels = WindowPositioner.ClampToWorkArea(currentPixels, workPixels, minPixels);
+            if (Math.Abs(clampedPixels.Left - currentPixels.Left) > 1.0 ||
+                Math.Abs(clampedPixels.Top - currentPixels.Top) > 1.0 ||
+                Math.Abs(clampedPixels.Width - currentPixels.Width) > 1.0 ||
+                Math.Abs(clampedPixels.Height - currentPixels.Height) > 1.0)
+            {
+                ScreenGeometry.ResizeToPixels(window, clampedPixels);
+            }
+        }
+        catch
+        {
+            // Best-effort clamp must never prevent showing a window.
+        }
     }
 
     private void CreateTrayIcon()
@@ -3661,6 +4674,7 @@ public partial class App : Application
 
         // Stop producers first. The durable queues are drained only after no
         // window can enqueue another history/vocabulary mutation.
+        StopIdleReclaimTimer();
         UninstallSelectionTriggers();
         DestroyActivePanel();
         _webWorkbench?.Close();
@@ -3715,9 +4729,13 @@ public partial class App : Application
             DiagnosticsLog.Flush();
             InteractionTraceCollector.Flush(TimeSpan.FromSeconds(1));
         }
-        _signalListener?.Cancel();
-        _signalListener?.Dispose();
-        _showSignal?.Dispose();
+        StopIdleReclaimTimer();
+        StopShowWindowListener();
+        if (_displaySettingsSubscribed)
+        {
+            Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+            _displaySettingsSubscribed = false;
+        }
         UninstallSelectionTriggers();
         _hotkeys?.Dispose();
         TtsService.Stop();
@@ -3777,6 +4795,9 @@ public partial class App : Application
     private Point _lastLeftUpPoint;
     private long _lastLeftUpTick;
     private long _lastExternalClipboardUpdateTick;
+    private nint _lastExternalClipboardForegroundHwnd;
+    private uint _lastExternalClipboardOwnerPid;
+    private Task<string?>? _lastExternalClipboardHashTask;
     private bool _doubleCopyInFlight;
 
     private Services.LowLevelHookHost EnsureHookHost()
@@ -4017,6 +5038,7 @@ public partial class App : Application
 
     private void ShowFloatingTrigger(Point cursorPixels, nint sourceWindow)
     {
+        EnsureSoftwareRenderMode();
         DismissFloatingTrigger(immediate: true);
         _lastSelectionSourceWindow = sourceWindow;
         var trigger = new FloatingTriggerWindow(cursorPixels, () =>
@@ -4149,6 +5171,11 @@ public partial class App : Application
         return (style & WsCaption) != WsCaption;
     }
 
+    private static readonly Lock ProcessNameCacheGate = new();
+    private static readonly Dictionary<uint, (bool Excluded, long ExpiresAtTick)> ExcludedProcessCache = new();
+    private const int MaxProcessNameCacheEntries = 32;
+    private const long ProcessNameCacheTtlMs = 10_000;
+
     private static bool IsExcludedTerminalProcess(nint hwnd)
     {
         _ = NativeMethods.GetWindowThreadProcessId(hwnd, out var pid);
@@ -4156,15 +5183,67 @@ public partial class App : Application
         {
             return false;
         }
-        try
+
+        var now = Environment.TickCount64;
+        lock (ProcessNameCacheGate)
         {
-            using var process = Process.GetProcessById((int)pid);
-            return ExcludedTriggerProcesses.Contains(process.ProcessName);
+            if (ExcludedProcessCache.TryGetValue(pid, out var cached) && now < cached.ExpiresAtTick)
+            {
+                return cached.Excluded;
+            }
         }
-        catch
+
+        var excluded = false;
+        var handle = NativeMethods.OpenProcess(NativeMethods.ProcessQueryLimitedInformation, false, pid);
+        if (handle != 0)
         {
-            return false;
+            try
+            {
+                unsafe
+                {
+                    char* buffer = stackalloc char[512];
+                    uint length = 512;
+                    if (NativeMethods.QueryFullProcessImageNameW(handle, 0, buffer, ref length) && length > 0)
+                    {
+                        var fullPath = new ReadOnlySpan<char>(buffer, (int)length);
+                        var fileName = Path.GetFileNameWithoutExtension(fullPath);
+                        excluded = ExcludedTriggerProcesses
+                            .GetAlternateLookup<ReadOnlySpan<char>>()
+                            .Contains(fileName);
+                    }
+                }
+            }
+            catch
+            {
+                excluded = false;
+            }
+            finally
+            {
+                _ = NativeMethods.CloseHandle(handle);
+            }
         }
+
+        lock (ProcessNameCacheGate)
+        {
+            if (ExcludedProcessCache.Count >= MaxProcessNameCacheEntries)
+            {
+                ExcludedProcessCache.Clear();
+            }
+            ExcludedProcessCache[pid] = (excluded, now + ProcessNameCacheTtlMs);
+        }
+        return excluded;
+    }
+
+    private static async Task<string?> ComputeClipboardTextHashAsync()
+    {
+        var text = await WindowsSelectionClipboardAdapter.TryReadTextAsync().ConfigureAwait(false);
+        return string.IsNullOrWhiteSpace(text) ? null : HashClipboardText(text);
+    }
+
+    private static string HashClipboardText(string text)
+    {
+        var bytes = Encoding.UTF8.GetBytes(text);
+        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes));
     }
 
     private nint ClipboardListenerHook(nint hwnd, int msg, nint wParam, nint lParam, ref bool handled)
@@ -4196,6 +5275,11 @@ public partial class App : Application
         {
             return 0;
         }
+        uint clipOwnerPid = 0;
+        if (clipOwner != 0)
+        {
+            _ = NativeMethods.GetWindowThreadProcessId(clipOwner, out clipOwnerPid);
+        }
 
         var now = Environment.TickCount64;
         var elapsed = now - _lastExternalClipboardUpdateTick;
@@ -4204,30 +5288,63 @@ public partial class App : Application
             // Ignore duplicate clipboard format notifications from a single copy.
             return 0;
         }
-        if (_lastExternalClipboardUpdateTick > 0 && elapsed <= DoubleCopyMaxIntervalMs)
+        var sameForeground = fg == _lastExternalClipboardForegroundHwnd;
+        var ownerCompatible = _lastExternalClipboardOwnerPid == 0 ||
+                              clipOwnerPid == 0 ||
+                              clipOwnerPid == _lastExternalClipboardOwnerPid;
+        if (_lastExternalClipboardUpdateTick > 0 &&
+            elapsed <= DoubleCopyMaxIntervalMs &&
+            sameForeground &&
+            ownerCompatible)
         {
+            var firstHashTask = _lastExternalClipboardHashTask;
             _lastExternalClipboardUpdateTick = 0;
+            _lastExternalClipboardForegroundHwnd = 0;
+            _lastExternalClipboardOwnerPid = 0;
+            _lastExternalClipboardHashTask = null;
             _lastSelectionSourceWindow = fg;
-            _ = BeginDoubleCopyTranslationAsync(fg);
+            _ = BeginDoubleCopyTranslationAsync(fg, firstHashTask);
             return 0;
         }
         _lastExternalClipboardUpdateTick = now;
+        _lastExternalClipboardForegroundHwnd = fg;
+        _lastExternalClipboardOwnerPid = clipOwnerPid;
+        _lastExternalClipboardHashTask = ComputeClipboardTextHashAsync();
         return 0;
     }
 
-    private async Task BeginDoubleCopyTranslationAsync(nint targetWindow)
+    private async Task BeginDoubleCopyTranslationAsync(nint targetWindow, Task<string?>? firstHashTask)
     {
         if (_doubleCopyInFlight || !RuntimeGate.NewWorkAllowed)
         {
             return;
         }
         _doubleCopyInFlight = true;
+        Task? translationTask = null;
         try
         {
+            string? firstHash = null;
+            if (firstHashTask is not null)
+            {
+                try
+                {
+                    firstHash = await firstHashTask;
+                }
+                catch
+                {
+                    firstHash = null;
+                }
+            }
             var text = await WindowsSelectionClipboardAdapter.TryReadTextAsync();
             if (string.IsNullOrWhiteSpace(text) ||
                 Encoding.UTF8.GetByteCount(text) > ClipboardSelectionService.MaxSelectedCharacters ||
                 text.Contains('\0'))
+            {
+                return;
+            }
+            // Require identical non-empty text across both updates so a
+            // clipboard manager or rapid cross-app copy does not false-trigger.
+            if (firstHash is null || !string.Equals(HashClipboardText(text), firstHash, StringComparison.Ordinal))
             {
                 return;
             }
@@ -4236,7 +5353,7 @@ public partial class App : Application
             var panel = CreatePanel(CursorAnchorPixels(), trace);
             trace.Mark(TracePoint.ShowRequested);
             panel.Show();
-            await panel.StartSelectionAsync(
+            translationTask = panel.StartSelectionAsync(
                 new ClipboardSelectionService(new PreloadedSelectionClipboardAdapter(text)),
                 targetWindow,
                 trace);
@@ -4247,7 +5364,21 @@ public partial class App : Application
         }
         finally
         {
+            // Release gate immediately after panel handoff so another Ctrl+C+C
+            // can trigger while a network translation is still streaming.
             _doubleCopyInFlight = false;
+        }
+
+        if (translationTask is not null)
+        {
+            try
+            {
+                await translationTask;
+            }
+            catch (Exception ex)
+            {
+                DiagnosticsLog.Log(ex, DiagnosticsLog.DiagnosticsStage.Selection);
+            }
         }
     }
 
@@ -4321,6 +5452,26 @@ public partial class App : Application
         [return: MarshalAs(UnmanagedType.Bool)]
         internal static partial bool ClientToScreen(nint window, ref NativePoint point);
 
+        internal const uint ProcessQueryLimitedInformation = 0x1000;
+
+        [LibraryImport("kernel32.dll", SetLastError = true)]
+        internal static partial nint OpenProcess(
+            uint dwDesiredAccess,
+            [MarshalAs(UnmanagedType.Bool)] bool bInheritHandle,
+            uint dwProcessId);
+
+        [LibraryImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static partial bool CloseHandle(nint hObject);
+
+        [LibraryImport("kernel32.dll", EntryPoint = "QueryFullProcessImageNameW", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        internal static unsafe partial bool QueryFullProcessImageNameW(
+            nint hProcess,
+            uint dwFlags,
+            char* lpExeName,
+            ref uint lpdwSize);
+
         [LibraryImport("kernel32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
         internal static partial bool SetProcessWorkingSetSize(nint process, nint minimum, nint maximum);
@@ -4350,7 +5501,38 @@ public partial class App : Application
     }
 
     internal static bool TrimOnHideEnabled =>
-        Environment.GetEnvironmentVariable("POPGLOT_TRIM_ON_HIDE") == "1";
+        !string.Equals(
+            Environment.GetEnvironmentVariable("POPGLOT_TRIM_ON_HIDE"),
+            "0",
+            StringComparison.Ordinal);
+
+    internal static void CompactAndTrimMemory()
+    {
+        try
+        {
+            System.Runtime.GCSettings.LargeObjectHeapCompactionMode =
+                System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+            GC.Collect(
+                GC.MaxGeneration,
+                GCCollectionMode.Aggressive,
+                blocking: true,
+                compacting: true);
+            GC.WaitForPendingFinalizers();
+            GC.Collect(
+                GC.MaxGeneration,
+                GCCollectionMode.Aggressive,
+                blocking: true,
+                compacting: true);
+        }
+        catch (Exception)
+        {
+            // Best effort only; GC compaction failure must never affect UX.
+        }
+        if (TrimOnHideEnabled)
+        {
+            TrimWorkingSet();
+        }
+    }
 
     internal static void TrimWorkingSet()
     {

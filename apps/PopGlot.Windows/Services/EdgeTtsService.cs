@@ -20,14 +20,32 @@ internal static class EdgeTtsService
 
     private const int MaxSourceCharacters = 5_000;
     private const int MaxAudioBytes = 8 * 1024 * 1024;
+    internal static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(10);
+    internal static readonly TimeSpan ReceiveIdleTimeout = TimeSpan.FromSeconds(12);
+    internal static readonly TimeSpan TotalTimeout = TimeSpan.FromSeconds(25);
 
     /// <summary>Test seam: supplies a fake transport so synthesis is verifiable offline.</summary>
     internal static Func<Uri, CancellationToken, Task<WebSocket>>? WebSocketFactory { get; set; }
 
-    public static async Task<string> SynthesizeToMp3FileAsync(
+    public static Task<string> SynthesizeToMp3FileAsync(
         string text,
         string? preferredVoice = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        SynthesizeToMp3FileAsync(
+            text,
+            preferredVoice,
+            cancellationToken,
+            ConnectTimeout,
+            ReceiveIdleTimeout,
+            TotalTimeout);
+
+    internal static async Task<string> SynthesizeToMp3FileAsync(
+        string text,
+        string? preferredVoice,
+        CancellationToken cancellationToken,
+        TimeSpan connectTimeout,
+        TimeSpan receiveIdleTimeout,
+        TimeSpan totalTimeout)
     {
         ArgumentNullException.ThrowIfNull(text);
         var trimmed = text.Trim();
@@ -48,70 +66,100 @@ internal static class EdgeTtsService
         var connectionId = Guid.NewGuid().ToString("N");
         var uri = new Uri($"{Endpoint}?TrustedClientToken={TrustedToken}&ConnectionId={connectionId}");
 
-        using var ws = WebSocketFactory is { } factory
-            ? await factory(uri, cancellationToken)
-            : await ConnectAsync(uri, cancellationToken);
+        using var totalCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        totalCts.CancelAfter(totalTimeout);
+        var totalToken = totalCts.Token;
 
-        // 1. Send speech.config
-        var dateHeader = DateTime.UtcNow.ToString("r");
-        var configMessage =
-            $"X-Timestamp:{dateHeader}\r\n" +
-            "Content-Type:application/json; charset=utf-8\r\n" +
-            "Path:speech.config\r\n\r\n" +
-            "{\"context\":{\"synthesis\":{\"audio\":{\"metadataoptions\":{\"sentenceBoundaryEnabled\":\"false\",\"wordBoundaryEnabled\":\"false\"},\"outputFormat\":\"audio-24khz-48kbitrate-mono-mp3\"}}}}";
+        WebSocket ws;
+        using (var connectCts = CancellationTokenSource.CreateLinkedTokenSource(totalToken))
+        {
+            connectCts.CancelAfter(connectTimeout);
+            try
+            {
+                ws = WebSocketFactory is { } factory
+                    ? await factory(uri, connectCts.Token).ConfigureAwait(false)
+                    : await ConnectAsync(uri, connectCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested &&
+                                                     (connectCts.IsCancellationRequested || totalCts.IsCancellationRequested))
+            {
+                throw new TimeoutException("云端语音服务连接超时。");
+            }
+        }
 
-        await SendTextMessageAsync(ws, configMessage, cancellationToken);
-
-        // 2. Send SSML request
-        var requestId = Guid.NewGuid().ToString("N");
-        var escapedText = new XText(trimmed).ToString();
-        var ssml =
-            $"<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='{locale}'>" +
-            $"<voice name='{voice}'><prosody rate='0%' pitch='0%'>{escapedText}</prosody></voice></speak>";
-
-        var ssmlMessage =
-            $"X-RequestId:{requestId}\r\n" +
-            $"X-Timestamp:{dateHeader}\r\n" +
-            "Content-Type:application/ssml+xml\r\n" +
-            $"Path:ssml\r\n\r\n{ssml}";
-
-        await SendTextMessageAsync(ws, ssmlMessage, cancellationToken);
-
-        // 3. Receive messages, assembling fragments per protocol message.
+        using var ownedWs = ws;
         using var audioStream = new MemoryStream();
         var turnEnded = false;
-        while (ws.State == WebSocketState.Open && !cancellationToken.IsCancellationRequested)
+
+        try
         {
-            var (messageType, payload) = await ReceiveMessageAsync(ws, cancellationToken);
-            if (messageType == WebSocketMessageType.Close)
+            // 1. Send speech.config
+            var dateHeader = DateTime.UtcNow.ToString("r");
+            var configMessage =
+                $"X-Timestamp:{dateHeader}\r\n" +
+                "Content-Type:application/json; charset=utf-8\r\n" +
+                "Path:speech.config\r\n\r\n" +
+                "{\"context\":{\"synthesis\":{\"audio\":{\"metadataoptions\":{\"sentenceBoundaryEnabled\":\"false\",\"wordBoundaryEnabled\":\"false\"},\"outputFormat\":\"audio-24khz-48kbitrate-mono-mp3\"}}}}";
+
+            await SendTextMessageAsync(ownedWs, configMessage, totalToken).ConfigureAwait(false);
+
+            // 2. Send SSML request
+            var requestId = Guid.NewGuid().ToString("N");
+            var escapedText = new XText(trimmed).ToString();
+            var ssml =
+                $"<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='{locale}'>" +
+                $"<voice name='{voice}'><prosody rate='0%' pitch='0%'>{escapedText}</prosody></voice></speak>";
+
+            var ssmlMessage =
+                $"X-RequestId:{requestId}\r\n" +
+                $"X-Timestamp:{dateHeader}\r\n" +
+                "Content-Type:application/ssml+xml\r\n" +
+                $"Path:ssml\r\n\r\n{ssml}";
+
+            await SendTextMessageAsync(ownedWs, ssmlMessage, totalToken).ConfigureAwait(false);
+
+            // 3. Receive messages, assembling fragments per protocol message.
+            while (ownedWs.State == WebSocketState.Open && !totalToken.IsCancellationRequested)
             {
-                break;
-            }
-            if (messageType == WebSocketMessageType.Text)
-            {
-                var textPayload = Encoding.UTF8.GetString(payload);
-                if (textPayload.Contains("Path:turn.end", StringComparison.Ordinal))
+                var (messageType, payload) = await ReceiveMessageAsync(
+                    ownedWs, receiveIdleTimeout, cancellationToken, totalToken).ConfigureAwait(false);
+                if (messageType == WebSocketMessageType.Close)
                 {
-                    turnEnded = true;
                     break;
                 }
-                continue;
-            }
-
-            // Binary frame: 2-byte big-endian header length, then headers, then audio.
-            if (payload.Length >= 2)
-            {
-                var headerLength = (payload[0] << 8) | payload[1];
-                var payloadOffset = 2 + headerLength;
-                if (payload.Length > payloadOffset)
+                if (messageType == WebSocketMessageType.Text)
                 {
-                    if (audioStream.Length + (payload.Length - payloadOffset) > MaxAudioBytes)
+                    var textPayload = Encoding.UTF8.GetString(payload);
+                    if (textPayload.Contains("Path:turn.end", StringComparison.Ordinal))
                     {
-                        throw new InvalidOperationException("云端朗读音频超过大小上限，已中止。");
+                        turnEnded = true;
+                        break;
                     }
-                    audioStream.Write(payload, payloadOffset, payload.Length - payloadOffset);
+                    continue;
+                }
+
+                // Binary frame: 2-byte big-endian header length, then headers, then audio.
+                if (payload.Length >= 2)
+                {
+                    var headerLength = (payload[0] << 8) | payload[1];
+                    var payloadOffset = 2 + headerLength;
+                    if (payload.Length > payloadOffset)
+                    {
+                        if (audioStream.Length + (payload.Length - payloadOffset) > MaxAudioBytes)
+                        {
+                            throw new InvalidOperationException("云端朗读音频超过大小上限，已中止。");
+                        }
+                        audioStream.Write(payload, payloadOffset, payload.Length - payloadOffset);
+                    }
                 }
             }
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested &&
+                                                 totalCts.IsCancellationRequested)
+        {
+            // Surface internal timeouts as TimeoutException (never OperationCanceledException)
+            // so TtsService falls back cleanly to offline Windows speech synthesis.
+            throw new TimeoutException("云端语音合成超时。");
         }
 
         if (!turnEnded)
@@ -119,9 +167,15 @@ internal static class EdgeTtsService
             // A connection that died (or was closed by the service) before the
             // turn finished must not present truncated audio as success.
             audioStream.SetLength(0);
-            throw cancellationToken.IsCancellationRequested
-                ? new OperationCanceledException(cancellationToken)
-                : new InvalidOperationException("云端朗读连接在完成前中断，未获得完整音频。");
+            if (cancellationToken.IsCancellationRequested)
+            {
+                throw new OperationCanceledException(cancellationToken);
+            }
+            if (totalCts.IsCancellationRequested)
+            {
+                throw new TimeoutException("云端语音合成超时。");
+            }
+            throw new InvalidOperationException("云端朗读连接在完成前中断，未获得完整音频。");
         }
 
         if (audioStream.Length == 0)
@@ -130,8 +184,36 @@ internal static class EdgeTtsService
         }
 
         var tempPath = Path.Combine(Path.GetTempPath(), $"popglot-edgetts-{Guid.NewGuid():N}.mp3");
-        await File.WriteAllBytesAsync(tempPath, audioStream.ToArray(), cancellationToken);
-        return tempPath;
+        try
+        {
+            await File.WriteAllBytesAsync(tempPath, audioStream.ToArray(), totalToken).ConfigureAwait(false);
+            return tempPath;
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested &&
+                                                 totalCts.IsCancellationRequested)
+        {
+            TryDeleteTempFile(tempPath);
+            throw new TimeoutException("云端语音保存临时音频超时。");
+        }
+        catch
+        {
+            TryDeleteTempFile(tempPath);
+            throw;
+        }
+    }
+
+    private static void TryDeleteTempFile(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+        }
     }
 
     private static async Task<WebSocket> ConnectAsync(Uri uri, CancellationToken cancellationToken)
@@ -180,7 +262,10 @@ internal static class EdgeTtsService
     /// EndOfMessage, and a text marker like turn.end may be split anywhere.
     /// </summary>
     private static async Task<(WebSocketMessageType Type, byte[] Payload)> ReceiveMessageAsync(
-        WebSocket ws, CancellationToken ct)
+        WebSocket ws,
+        TimeSpan idleTimeout,
+        CancellationToken callerToken,
+        CancellationToken totalToken)
     {
         using var message = new MemoryStream();
         var buffer = new byte[16 * 1024];
@@ -188,7 +273,18 @@ internal static class EdgeTtsService
         bool endOfMessage;
         do
         {
-            var result = await ws.ReceiveAsync(buffer, ct);
+            using var idleCts = CancellationTokenSource.CreateLinkedTokenSource(totalToken);
+            idleCts.CancelAfter(idleTimeout);
+            WebSocketReceiveResult result;
+            try
+            {
+                result = await ws.ReceiveAsync(buffer, idleCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!callerToken.IsCancellationRequested &&
+                                                     (idleCts.IsCancellationRequested || totalToken.IsCancellationRequested))
+            {
+                throw new TimeoutException("云端语音接收数据超时。");
+            }
             type = result.MessageType;
             endOfMessage = result.EndOfMessage;
             if (type == WebSocketMessageType.Close)

@@ -144,11 +144,16 @@ internal sealed partial class LowLevelHookHost : IDisposable
         var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         lock (_stateGate)
         {
+            if (_disposed)
+            {
+                return false;
+            }
             _pendingApply.Add(completion);
         }
-        if (!NativeMethods.PostThreadMessageW(_threadId, WmAppApplyState, 0, 0))
+        var threadId = Volatile.Read(ref _threadId);
+        if (threadId == 0 || !NativeMethods.PostThreadMessageW(threadId, WmAppApplyState, 0, 0))
         {
-            // Thread died between the liveness check and the post.
+            // Thread died or disposed between the liveness check and the post.
             lock (_stateGate)
             {
                 _pendingApply.Remove(completion);
@@ -160,18 +165,27 @@ internal sealed partial class LowLevelHookHost : IDisposable
 
     private bool EnsureThreadStarted()
     {
+        if (_disposed)
+        {
+            return false;
+        }
+
         var thread = _thread;
         if (thread is { IsAlive: true })
         {
-            return _threadReady.Wait(ApplyTimeout) && _threadStartError is null;
+            return !_disposed && _threadReady.Wait(ApplyTimeout) && _threadStartError is null && !_disposed;
         }
 
         lock (_stateGate)
         {
+            if (_disposed)
+            {
+                return false;
+            }
             thread = _thread;
             if (thread is { IsAlive: true })
             {
-                return _threadReady.Wait(ApplyTimeout) && _threadStartError is null;
+                return _threadReady.Wait(ApplyTimeout) && _threadStartError is null && !_disposed;
             }
             _threadStartError = null;
             _threadReady.Reset();
@@ -183,7 +197,7 @@ internal sealed partial class LowLevelHookHost : IDisposable
             _thread = candidate;
             candidate.Start();
         }
-        return _threadReady.Wait(ApplyTimeout) && _threadStartError is null;
+        return _threadReady.Wait(ApplyTimeout) && _threadStartError is null && !_disposed;
     }
 
     // ---------------------------------------------------------------- hook thread
@@ -201,6 +215,10 @@ internal sealed partial class LowLevelHookHost : IDisposable
             // ERROR_INVALID_THREAD_ID.
             _ = NativeMethods.PeekMessageW(out _, 0, 0, 0, PmNoRemove);
             Volatile.Write(ref _threadId, NativeMethods.GetCurrentThreadId());
+            // Dekker fence paired with Dispose(): guarantees either Dispose()
+            // observes non-zero _threadId and posts WM_QUIT, OR we observe
+            // _disposed == true right below and exit before GetMessageW.
+            Thread.MemoryBarrier();
             _mouseProc = LowLevelMouseCallback;
             _keyboardProc = LowLevelKeyboardCallback;
         }
@@ -212,8 +230,17 @@ internal sealed partial class LowLevelHookHost : IDisposable
         }
         _threadReady.Set();
 
+        if (_disposed)
+        {
+            RemoveHook(ref _mouseHook);
+            RemoveHook(ref _keyboardHook);
+            FailPendingApplies();
+            Volatile.Write(ref _threadId, 0);
+            return;
+        }
+
         // Hooks require a message loop on the installing thread; WM_QUIT ends it.
-        while (true)
+        while (!_disposed)
         {
             var result = NativeMethods.GetMessageW(out var message, 0, 0, 0);
             if (result == 0 || result == -1)
@@ -238,9 +265,11 @@ internal sealed partial class LowLevelHookHost : IDisposable
 
     private void ApplyPendingState()
     {
+        var wantMouse = !_disposed && _mouseEnabled;
+        var wantKeyboard = !_disposed && _keyboardEnabled;
         var ok = true;
-        ok &= ApplyHook(ref _mouseHook, WhMouseLl, _mouseProc, _mouseEnabled);
-        ok &= ApplyHook(ref _keyboardHook, WhKeyboardLl, _keyboardProc, _keyboardEnabled);
+        ok &= ApplyHook(ref _mouseHook, WhMouseLl, _mouseProc, wantMouse);
+        ok &= ApplyHook(ref _keyboardHook, WhKeyboardLl, _keyboardProc, wantKeyboard);
 
         List<TaskCompletionSource<bool>> toComplete;
         lock (_stateGate)
@@ -386,26 +415,44 @@ internal sealed partial class LowLevelHookHost : IDisposable
 
     public void Dispose()
     {
-        if (_disposed)
+        Thread? thread;
+        lock (_stateGate)
         {
-            return;
+            if (_disposed)
+            {
+                return;
+            }
+            _disposed = true;
+            _triggerArmed = false;
+            _mouseEnabled = false;
+            _keyboardEnabled = false;
+            OnMouseButton = null;
+            OnDismissInput = null;
+            thread = _thread;
         }
-        _disposed = true;
-        _triggerArmed = false;
-        _mouseEnabled = false;
-        _keyboardEnabled = false;
-        OnMouseButton = null;
-        OnDismissInput = null;
 
-        var thread = _thread;
-        var threadId = Volatile.Read(ref _threadId);
-        if (thread is { IsAlive: true } && threadId != 0)
+        // Dekker fence paired with HookThreadMain(): see comment there.
+        Thread.MemoryBarrier();
+
+        if (thread is { IsAlive: true })
         {
-            _ = NativeMethods.PostThreadMessageW(threadId, WmQuit, 0, 0);
+            var threadId = Volatile.Read(ref _threadId);
+            if (threadId != 0)
+            {
+                _ = NativeMethods.PostThreadMessageW(threadId, WmQuit, 0, 0);
+            }
             // A callback that disposes from the hook thread itself cannot join
             // itself; the thread's own epilogue unhooks in that case.
+            // Even when threadId was 0 (thread still starting), join so its
+            // early-exit path completes before Dispose() returns.
             if (thread != Thread.CurrentThread && !thread.Join(ShutdownJoinTimeout))
             {
+                var lateThreadId = Volatile.Read(ref _threadId);
+                if (lateThreadId != 0 && lateThreadId != threadId)
+                {
+                    _ = NativeMethods.PostThreadMessageW(lateThreadId, WmQuit, 0, 0);
+                    _ = thread.Join(TimeSpan.FromMilliseconds(500));
+                }
                 // Last resort: remove the hooks from here so no callback can
                 // reach a disposed host even if the thread is wedged.
                 // UnhookWindowsHookEx is legal from any thread.

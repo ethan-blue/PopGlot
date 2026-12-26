@@ -487,6 +487,8 @@ internal sealed partial class WindowsSelectionClipboardAdapter : ISelectionClipb
 
         ClipboardSnapshot? snapshot = null;
         var restoreScheduled = false;
+        var wroteClipboard = false;
+        uint writtenSequence = 0;
         BeginInternalClipboardOperation();
         try
         {
@@ -506,7 +508,8 @@ internal sealed partial class WindowsSelectionClipboardAdapter : ISelectionClipb
             {
                 return false;
             }
-            var writtenSequence = NativeMethods.GetClipboardSequenceNumber();
+            wroteClipboard = true;
+            writtenSequence = NativeMethods.GetClipboardSequenceNumber();
 
             if (NativeMethods.IsIconic(targetWindow))
             {
@@ -581,9 +584,10 @@ internal sealed partial class WindowsSelectionClipboardAdapter : ISelectionClipb
             {
                 try
                 {
-                    await RestoreCoreAsync(
+                    _ = await RestoreOnFailedWriteBackAsync(
+                        wroteClipboard,
                         NativeMethods.GetClipboardSequenceNumber,
-                        NativeMethods.GetClipboardSequenceNumber(),
+                        writtenSequence,
                         action => RunInStaAsync(() =>
                         {
                             action();
@@ -605,6 +609,28 @@ internal sealed partial class WindowsSelectionClipboardAdapter : ISelectionClipb
                 EndInternalClipboardOperation();
             }
         }
+    }
+
+    /// <summary>
+    /// Failed write-back recovery guard: restores the captured clipboard snapshot
+    /// ONLY if we actually overwrote the clipboard AND nobody else has modified
+    /// it since <paramref name="writtenSequence"/>.
+    /// </summary>
+    internal static async Task<bool> RestoreOnFailedWriteBackAsync(
+        bool wroteClipboard,
+        Func<uint> getSequence,
+        uint writtenSequence,
+        Func<Action, Task> runInStaAsync,
+        Action restoreAction)
+    {
+        if (!wroteClipboard || getSequence() != writtenSequence)
+        {
+            return false;
+        }
+
+        await RestoreCoreAsync(getSequence, writtenSequence, runInStaAsync, restoreAction)
+            .ConfigureAwait(false);
+        return true;
     }
 
     internal static int InputStructureSize => Marshal.SizeOf<NativeInput>();

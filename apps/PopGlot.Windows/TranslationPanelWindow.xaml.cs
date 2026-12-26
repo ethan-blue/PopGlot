@@ -235,6 +235,7 @@ public partial class TranslationPanelWindow : Window
     internal void PrepareForReuse(Rect anchorPixels, Func<string, Task<bool>>? replaceInSourceWindow)
     {
         _reveal.FinishPrewarm();
+        ResetWebUiFailureForReuse();
         CancelOperation();
         CancelSummary();
         ClearComparisonState();
@@ -393,6 +394,10 @@ public partial class TranslationPanelWindow : Window
     {
         Dispatcher.BeginInvoke(() =>
         {
+            if (_closing)
+            {
+                return;
+            }
             if (isSpeaking)
             {
                 // Dynamic reference: a static FindResource brush goes stale
@@ -627,6 +632,31 @@ public partial class TranslationPanelWindow : Window
         _screenshot = null;
         _screenshotBitmap?.Dispose();
         _screenshotBitmap = null;
+    }
+
+    /// <summary>
+    /// Stage 1 soft-idle memory hygiene: releases cached screenshot bytes and
+    /// GDI+ Bitmap, and breaks any retry closure still capturing screenshot data
+    /// so hidden reusable panels never retain multi-megabyte images while idle.
+    /// </summary>
+    internal void ReleaseIdleScreenshotResources()
+    {
+        if (_closing)
+        {
+            return;
+        }
+
+        var hadScreenshot = HasScreenshotSource || _sourceKind is "截图" or "固定区域" or "取字";
+        ClearScreenshotSources();
+        if (hadScreenshot)
+        {
+            var text = (!string.IsNullOrWhiteSpace(_translationSource)
+                ? _translationSource
+                : SourceInputBox?.Text)?.Trim();
+            _retry = !string.IsNullOrEmpty(text)
+                ? (token, ep) => TranslateTextAsync(text, token, ep, forceRefresh: true)
+                : null;
+        }
     }
 
     private void SetScreenshotBytes(byte[]? image)

@@ -1,4 +1,5 @@
 using System.IO;
+using System.Security.Cryptography;
 using System.Text.Json;
 
 namespace PopGlot.Windows.Services;
@@ -47,6 +48,9 @@ internal static class GlossaryStore
 
     internal static int Revision => Volatile.Read(ref _revision);
 
+    /// <summary>Path of the most recent corrupt glossary.json backup, if any.</summary>
+    internal static string? LastQuarantinePath { get; private set; }
+
     internal static string FilePath => Path.Combine(StoragePaths.CoreConfigDirectory, "glossary.json");
 
     internal static void InvalidateCacheForTests()
@@ -57,6 +61,7 @@ internal static class GlossaryStore
             _cachedLastWriteUtc = default;
             _cachedLength = long.MinValue;
             _cachedEntries = null;
+            LastQuarantinePath = null;
             DisposeWatcherUnlocked();
             MarkDirty();
             Interlocked.Increment(ref _revision);
@@ -155,7 +160,7 @@ internal static class GlossaryStore
     /// is never clobbered from a stale snapshot. Non-strict reads (the UI
     /// render / prompt hot path) trust the watcher-assisted snapshot.
     /// </summary>
-    internal static IReadOnlyList<GlossaryEntry> ReadEntries(bool strict)
+    internal static IReadOnlyList<GlossaryEntry> ReadEntries(bool strict, bool recoverCorrupt = false)
     {
         lock (Gate)
         {
@@ -224,10 +229,63 @@ internal static class GlossaryStore
                 Interlocked.Increment(ref _revision);
                 return normalized;
             }
-            catch (Exception ex) when (!strict && (ex is IOException or UnauthorizedAccessException or JsonException))
+            catch (JsonException)
+            {
+                QuarantineCorruptFileLocked(path);
+                if (!strict || recoverCorrupt)
+                {
+                    return [];
+                }
+                throw;
+            }
+            catch (Exception ex) when (!strict && (ex is IOException or UnauthorizedAccessException))
             {
                 return [];
             }
+        }
+    }
+
+    private static void QuarantineCorruptFileLocked(string path)
+    {
+        try
+        {
+            if (!File.Exists(path))
+            {
+                return;
+            }
+            byte[] originalHash;
+            using (var original = File.OpenRead(path))
+            {
+                originalHash = SHA256.HashData(original);
+            }
+            var directory = Path.GetDirectoryName(path) ?? ".";
+            var prefix = Path.GetFileName(path) + ".corrupt-";
+            foreach (var existing in Directory.EnumerateFiles(directory, prefix + "*"))
+            {
+                try
+                {
+                    using var candidate = File.OpenRead(existing);
+                    if (SHA256.HashData(candidate).AsSpan().SequenceEqual(originalHash))
+                    {
+                        LastQuarantinePath = existing;
+                        return;
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                }
+            }
+            var basePath = $"{path}.corrupt-{DateTimeOffset.UtcNow:yyyyMMddHHmmssfff}";
+            var quarantinePath = basePath;
+            for (var suffix = 2; File.Exists(quarantinePath); suffix++)
+            {
+                quarantinePath = $"{basePath}-{suffix}";
+            }
+            File.Copy(path, quarantinePath, overwrite: false);
+            LastQuarantinePath = quarantinePath;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
         }
     }
 
@@ -237,7 +295,7 @@ internal static class GlossaryStore
         lock (Gate)
         {
             var path = FilePath;
-            ReadEntries(strict: true);
+            ReadEntries(strict: true, recoverCorrupt: true);
             var normalized = NormalizeEntries(entries).AsReadOnly();
             var json = JsonSerializer.Serialize(normalized, JsonOptions);
             AtomicFileWriter.WriteText(path, json);

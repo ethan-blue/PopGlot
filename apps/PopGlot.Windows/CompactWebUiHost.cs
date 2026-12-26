@@ -93,12 +93,44 @@ internal static partial class CompactWebUiHost
         {
             if (!EnvironmentTasks.TryGetValue(key, out var task) || task.IsFaulted || task.IsCanceled)
             {
-                task = CreateEnvironmentCoreAsync(userDataFolder);
+                task = CreateEnvironmentCoreAsync(key, userDataFolder);
                 EnvironmentTasks[key] = task;
             }
             return task;
         }
     }
+
+    internal static void EvictCurrentEnvironment(CoreWebView2Environment? expected = null)
+    {
+        var userDataFolder = Path.Combine(StoragePaths.CoreConfigDirectory, "WebUi");
+        EvictEnvironment((Environment.CurrentManagedThreadId, userDataFolder), expected);
+    }
+
+    private static void EvictEnvironment((int ThreadId, string UserDataFolder) key, CoreWebView2Environment? expected)
+    {
+        lock (EnvGate)
+        {
+            if (!EnvironmentTasks.TryGetValue(key, out var existing))
+            {
+                return;
+            }
+            if (expected is null ||
+                existing.IsFaulted ||
+                existing.IsCanceled ||
+                (existing.IsCompletedSuccessfully && ReferenceEquals(existing.Result, expected)))
+            {
+                EnvironmentTasks.Remove(key);
+            }
+        }
+    }
+
+    internal static bool IsSurfaceProcessFailure(CoreWebView2ProcessFailedKind kind) =>
+        kind is CoreWebView2ProcessFailedKind.BrowserProcessExited
+            or CoreWebView2ProcessFailedKind.RenderProcessExited
+            or CoreWebView2ProcessFailedKind.RenderProcessUnresponsive
+            or CoreWebView2ProcessFailedKind.FrameRenderProcessExited
+            or CoreWebView2ProcessFailedKind.GpuProcessExited
+            or CoreWebView2ProcessFailedKind.UnknownProcessExited;
 
     /// <summary>
     /// Pre-warms the shared WebView2 environment in the background without creating any
@@ -128,10 +160,39 @@ internal static partial class CompactWebUiHost
         }
     }
 
-    private static async Task<CoreWebView2Environment> CreateEnvironmentCoreAsync(string userDataFolder)
+    private static async Task<CoreWebView2Environment> CreateEnvironmentCoreAsync(
+        (int ThreadId, string UserDataFolder) key,
+        string userDataFolder)
     {
         Directory.CreateDirectory(userDataFolder);
-        return await CoreWebView2Environment.CreateAsync(userDataFolder: userDataFolder).ConfigureAwait(true);
+        var browserArgs = "--process-per-site --num-raster-threads=1 --disable-background-networking --disable-component-update --disable-domain-reliability --disable-sync --metrics-recording-only --no-pings";
+        if (string.Equals(Environment.GetEnvironmentVariable("POPGLOT_WEBVIEW_DISABLE_GPU"), "1", StringComparison.Ordinal))
+        {
+            browserArgs += " --disable-gpu";
+        }
+
+        var options = new CoreWebView2EnvironmentOptions
+        {
+            AdditionalBrowserArguments = browserArgs,
+        };
+        try { options.AllowSingleSignOnUsingOSPrimaryAccount = false; } catch { }
+        try { options.AreBrowserExtensionsEnabled = false; } catch { }
+        try { options.EnableTrackingPrevention = false; } catch { }
+
+        var environment = await CoreWebView2Environment.CreateAsync(
+            browserExecutableFolder: null,
+            userDataFolder: userDataFolder,
+            options: options).ConfigureAwait(true);
+
+        try
+        {
+            environment.BrowserProcessExited += (_, _) => EvictEnvironment(key, environment);
+        }
+        catch
+        {
+            // Older runtimes may not expose BrowserProcessExited.
+        }
+        return environment;
     }
 
     internal static WebView2 CreateConfiguredWebView(bool focusable)
@@ -195,7 +256,20 @@ internal static partial class CompactWebUiHost
                 return false;
             }
 
-            await view.EnsureCoreWebView2Async(environment);
+            try
+            {
+                await view.EnsureCoreWebView2Async(environment);
+            }
+            catch (Exception ex) when (ex is COMException or InvalidOperationException && !cancellationToken.IsCancellationRequested)
+            {
+                EvictCurrentEnvironment(environment);
+                environment = await GetEnvironmentAsync();
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    return false;
+                }
+                await view.EnsureCoreWebView2Async(environment);
+            }
             if (cancellationToken.IsCancellationRequested)
             {
                 return false;
@@ -292,8 +366,11 @@ internal static partial class CompactWebUiHost
 
             core.ProcessFailed += (_, args) =>
             {
-                if (args.ProcessFailedKind is CoreWebView2ProcessFailedKind.BrowserProcessExited
-                    or CoreWebView2ProcessFailedKind.RenderProcessExited)
+                if (args.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited)
+                {
+                    EvictCurrentEnvironment(environment);
+                }
+                if (IsSurfaceProcessFailure(args.ProcessFailedKind))
                     ReportFailure();
             };
 
@@ -312,7 +389,7 @@ internal static partial class CompactWebUiHost
         }
     }
 
-    internal static bool PostSnapshot<T>(WebView2? view, T snapshot)
+    internal static bool PostSnapshot<T>(WebView2? view, T snapshot, bool allowResume = false)
     {
         if (view?.CoreWebView2 is not { } core)
         {
@@ -322,6 +399,10 @@ internal static partial class CompactWebUiHost
         {
             if (core.IsSuspended)
             {
+                if (!allowResume)
+                {
+                    return false;
+                }
                 core.Resume();
             }
             var json = JsonSerializer.Serialize(snapshot, BridgeJsonOptions);
@@ -331,6 +412,113 @@ internal static partial class CompactWebUiHost
         catch
         {
             // Ignore transient disposal races on window teardown.
+            return false;
+        }
+    }
+
+    internal static void SetMemoryUsageTargetLevel(WebView2? view, CoreWebView2MemoryUsageTargetLevel level)
+    {
+        try
+        {
+            if (view?.CoreWebView2 is { } core && core.MemoryUsageTargetLevel != level)
+            {
+                core.MemoryUsageTargetLevel = level;
+            }
+        }
+        catch
+        {
+            // Ignore on older runtimes or during disposal.
+        }
+    }
+
+    internal static void ResumeFromIdle(WebView2? view, bool makeVisible = true)
+    {
+        if (view is null)
+        {
+            return;
+        }
+        try
+        {
+            if (makeVisible && view.Visibility != Visibility.Visible)
+            {
+                view.Visibility = Visibility.Visible;
+            }
+            if (view.CoreWebView2 is { } core)
+            {
+                if (core.MemoryUsageTargetLevel != CoreWebView2MemoryUsageTargetLevel.Normal)
+                {
+                    core.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Normal;
+                }
+                if (core.IsSuspended)
+                {
+                    core.Resume();
+                }
+            }
+        }
+        catch
+        {
+            // Ignore transient disposal races.
+        }
+    }
+
+    internal static async Task<bool> TrySuspendViewForIdleAsync(
+        Window owner,
+        WebView2? view,
+        Func<bool>? isReadyToSuspend = null)
+    {
+        if (view is null)
+        {
+            return false;
+        }
+        if (!owner.Dispatcher.CheckAccess())
+        {
+            var task = await owner.Dispatcher.InvokeAsync(() => TrySuspendViewForIdleAsync(owner, view, isReadyToSuspend));
+            return await task;
+        }
+
+        if (owner.IsVisible || (isReadyToSuspend is not null && !isReadyToSuspend()))
+        {
+            return false;
+        }
+
+        CoreWebView2? core;
+        try
+        {
+            core = view.CoreWebView2;
+        }
+        catch
+        {
+            return false;
+        }
+        if (core is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            if (core.MemoryUsageTargetLevel != CoreWebView2MemoryUsageTargetLevel.Low)
+            {
+                core.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Low;
+            }
+            if (view.Visibility != Visibility.Hidden)
+            {
+                view.Visibility = Visibility.Hidden;
+            }
+            if (core.IsSuspended)
+            {
+                return true;
+            }
+            var suspended = await core.TrySuspendAsync();
+            if (owner.IsVisible)
+            {
+                ResumeFromIdle(view, makeVisible: true);
+                return false;
+            }
+            return suspended;
+        }
+        catch (Exception ex) when (ex is COMException or InvalidOperationException or ObjectDisposedException)
+        {
             return false;
         }
     }

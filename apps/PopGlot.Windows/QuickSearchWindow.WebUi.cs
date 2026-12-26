@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
+using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
 using PopGlot.Windows.Services;
 
@@ -24,6 +25,13 @@ public partial class QuickSearchWindow
     private bool _webUiReady;
     private bool _webUiPageReady;
     private bool _webUiFailed;
+    private bool _webUiTornDownForIdle;
+    private bool _webUiThemeDirtyWhileHidden;
+    private bool _webUiSnapshotDirtyWhileHidden;
+    private int _webUiRecoveryAttempts;
+    private long _lastWebUiFailureTicks;
+    private const int MaxWebUiRecoveryAttempts = 3;
+    private const long WebUiRecoveryCooldownMs = 60_000;
     private bool _suppressWebUiHeightAdjust;
     private bool _webUiStreamLayerActive;
     private bool _webUiSnapshotQueued;
@@ -86,6 +94,12 @@ public partial class QuickSearchWindow
 
     private void OnWebUiThemeChanged()
     {
+        if (!IsVisible && !IsPrewarming)
+        {
+            _webUiThemeDirtyWhileHidden = true;
+            _chrome.Invalidate();
+            return;
+        }
         if (_webView is not null)
         {
             CompactWebUiHost.SyncPreferredColorScheme(_webView);
@@ -101,7 +115,82 @@ public partial class QuickSearchWindow
         }
         _webView.Focusable = true;
         _webView.Focus();
-        CompactWebUiHost.PostSnapshot(_webView, new { type = "focusInput", selectAll = true });
+        CompactWebUiHost.PostSnapshot(_webView, new { type = "focusInput", selectAll = true }, allowResume: true);
+    }
+
+    private bool CanRetryWebUiRecovery()
+    {
+        if (!_webUiFailed) return false;
+        var now = Environment.TickCount64;
+        if (_webUiRecoveryAttempts >= MaxWebUiRecoveryAttempts)
+        {
+            if (now - _lastWebUiFailureTicks < WebUiRecoveryCooldownMs)
+            {
+                return false;
+            }
+            _webUiRecoveryAttempts = 0;
+        }
+        return true;
+    }
+
+    internal void ResetWebUiFailureForReuse()
+    {
+        if (_isClosed || !_webUiEnabled) return;
+        if (!Dispatcher.CheckAccess())
+        {
+            _ = Dispatcher.BeginInvoke(ResetWebUiFailureForReuse);
+            return;
+        }
+        if (_isClosed || !_webUiFailed || !CanRetryWebUiRecovery()) return;
+        _webUiFailed = false;
+        _webUiTornDownForIdle = false;
+        _chrome.Invalidate();
+        if (WebUiHostContainer is { } host)
+        {
+            host.Child = null;
+            host.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    internal void OnHiddenToTray()
+    {
+        if (_isClosed || !_webUiEnabled) return;
+        if (!Dispatcher.CheckAccess())
+        {
+            _ = Dispatcher.BeginInvoke(OnHiddenToTray);
+            return;
+        }
+        if (_isClosed || IsVisible || IsPrewarming || _webView is null) return;
+        if (_webUiPageReady)
+        {
+            CompactWebUiHost.PostSnapshot(_webView, new { type = "closePopover" }, allowResume: false);
+            CompactWebUiHost.PostSnapshot(_webView, new { type = "resetForHide" }, allowResume: false);
+        }
+        CompactWebUiHost.SetMemoryUsageTargetLevel(_webView, CoreWebView2MemoryUsageTargetLevel.Low);
+    }
+
+    internal Task SuspendForIdleAsync() =>
+        CompactWebUiHost.TrySuspendViewForIdleAsync(
+            this,
+            _webView,
+            () => !_isClosed && _webUiEnabled && _webUiReady && _webUiPageReady && !IsPrewarming);
+
+    internal void TeardownWebUiForDeepIdle()
+    {
+        if (_isClosed || !_webUiEnabled) return;
+        if (!Dispatcher.CheckAccess())
+        {
+            _ = Dispatcher.BeginInvoke(TeardownWebUiForDeepIdle);
+            return;
+        }
+        if (_isClosed || IsVisible || IsPrewarming || _webUiInitializing || _webView is null) return;
+        _webUiTornDownForIdle = true;
+        _webUiThemeDirtyWhileHidden = false;
+        _webUiSnapshotDirtyWhileHidden = false;
+        _webUiSnapshotQueued = false;
+        _webUiStreamLayerActive = false;
+        _chrome.Invalidate();
+        DisposeWebUi();
     }
 
     private void OnWebUiVisibilityChanged(bool isVisible)
@@ -116,7 +205,41 @@ public partial class QuickSearchWindow
             SetWebUiPopoverOpen(false);
             if (_webUiPageReady && _webView is not null)
             {
-                CompactWebUiHost.PostSnapshot(_webView, new { type = "closePopover" });
+                CompactWebUiHost.PostSnapshot(_webView, new { type = "closePopover" }, allowResume: false);
+                CompactWebUiHost.PostSnapshot(_webView, new { type = "resetForHide" }, allowResume: false);
+                CompactWebUiHost.SetMemoryUsageTargetLevel(_webView, CoreWebView2MemoryUsageTargetLevel.Low);
+            }
+            return;
+        }
+
+        if (_webUiFailed && CanRetryWebUiRecovery())
+        {
+            ResetWebUiFailureForReuse();
+        }
+        if (_webUiTornDownForIdle || (_webView is null && IsLoaded && !_webUiInitializing && !_webUiFailed))
+        {
+            _webUiTornDownForIdle = false;
+            if (Application.Current is App && !App.SuppressStartupForTests &&
+                WebUiHostContainer is { Child: null } host)
+            {
+                CompactWebUiHost.ShowSurfaceStatus(host, "正在打开极速查词…");
+            }
+            _ = EnsureWebUiInitializedAsync();
+            return;
+        }
+        if (_webUiPageReady && _webView is not null)
+        {
+            CompactWebUiHost.ResumeFromIdle(_webView, makeVisible: true);
+            if (_webUiThemeDirtyWhileHidden)
+            {
+                _webUiThemeDirtyWhileHidden = false;
+                CompactWebUiHost.SyncPreferredColorScheme(_webView);
+                _webUiSnapshotDirtyWhileHidden = true;
+            }
+            if (_webUiSnapshotDirtyWhileHidden)
+            {
+                _webUiSnapshotDirtyWhileHidden = false;
+                PushWebUiSnapshot();
             }
         }
     }
@@ -209,6 +332,7 @@ public partial class QuickSearchWindow
                 loading.Children.Add(createdView);
             else
                 WebUiHostContainer.Child = createdView;
+            WebUiHostContainer.Visibility = Visibility.Visible;
 
             var ok = await CompactWebUiHost.InitializeSurfaceAsync(
                 createdView,
@@ -261,9 +385,12 @@ public partial class QuickSearchWindow
     private void ShowWebUiFailure()
     {
         _reveal.FinishPrewarm();
+        _webUiRecoveryAttempts++;
+        _lastWebUiFailureTicks = Environment.TickCount64;
         _webUiFailed = true;
         _webUiReady = false;
         _webUiPageReady = false;
+        _webUiTornDownForIdle = false;
         _webUiStreamLayerActive = false;
         if (WebUiHostContainer is { } host)
             CompactWebUiHost.ShowSurfaceStatus(host, "无法打开极速查词。请检查 Microsoft Edge WebView2 Runtime。");
@@ -308,7 +435,12 @@ public partial class QuickSearchWindow
         {
             return;
         }
-        if (!CompactWebUiHost.PostSnapshot(_webView, BuildWebUiSnapshot()))
+        if (!IsVisible && !IsPrewarming && !_reveal.Pending)
+        {
+            _webUiSnapshotDirtyWhileHidden = true;
+            return;
+        }
+        if (!CompactWebUiHost.PostSnapshot(_webView, BuildWebUiSnapshot(), allowResume: true))
         {
             _chrome.Invalidate();
         }
@@ -320,6 +452,11 @@ public partial class QuickSearchWindow
         {
             return;
         }
+        if (!IsVisible && !IsPrewarming)
+        {
+            _webUiSnapshotDirtyWhileHidden = true;
+            return;
+        }
         if (_webUiSnapshotQueued)
         {
             FlushQueuedWebUiSnapshot();
@@ -328,7 +465,7 @@ public partial class QuickSearchWindow
         {
             type = "streamDelta",
             text,
-        });
+        }, allowResume: true);
     }
 
     private void PostWebUiToast(string message)
@@ -337,7 +474,11 @@ public partial class QuickSearchWindow
         {
             return;
         }
-        CompactWebUiHost.PostSnapshot(_webView, new { type = "toast", message });
+        if (!IsVisible && !IsPrewarming)
+        {
+            return;
+        }
+        CompactWebUiHost.PostSnapshot(_webView, new { type = "toast", message }, allowResume: true);
     }
 
     private object BuildWebUiSnapshot()
@@ -574,6 +715,10 @@ public partial class QuickSearchWindow
             case "ready":
                 _webUiReady = true;
                 _webUiPageReady = true;
+                _webUiFailed = false;
+                _webUiTornDownForIdle = false;
+                _webUiRecoveryAttempts = 0;
+                _lastWebUiFailureTicks = 0;
                 if (_webView is not null) _webView.Visibility = Visibility.Visible;
                 if (WebUiHostContainer?.Child is Grid loading && loading.Children[0] is TextBlock status)
                     loading.Children.Remove(status);
@@ -1025,12 +1170,16 @@ public partial class QuickSearchWindow
             case "settings":
             case "workbench":
             case "library":
+            case "engines":
+            case "theme":
                 if (Application.Current is App app)
                 {
                     var mapped = action switch
                     {
                         "settings" => InterfaceAction.Settings,
                         "library" => InterfaceAction.Library,
+                        "engines" => InterfaceAction.Engines,
+                        "theme" => InterfaceAction.Theme,
                         _ => InterfaceAction.Workbench,
                     };
                     app.NavigateFromShortcut(mapped);

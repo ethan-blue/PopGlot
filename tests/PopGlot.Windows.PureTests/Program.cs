@@ -201,6 +201,15 @@ internal static partial class Program
         Run("review 12/13: Volcengine maps Latin auto to auto and echo guard uses dominant script", ReviewItems_12_13_VolcengineLatinAutoAndMixedEchoGuard);
         await RunAsync("review 17: incremental stream drain/coalescing avoids full-text copies across parallel lanes", ReviewItem_17_IncrementalStreamBufferCoalescerAndParallelLatencyAsync);
         Run("review 18: ReadingModeState summary cache enforces count and byte LRU bounds", ReviewItem_18_BoundedLruSummaryCacheAndMemoryStability);
+        // Reliability & storage hardening regression suite (Phase 2)
+        Run("reliability: ProfileManager quarantines corrupt config and blocks writes while locked", () => ReliabilityRegressionTests.ProfileManagerCorruptQuarantineAndLockNoWipe(root));
+        Run("reliability: CustomTranslationApi refuses mutations on lock and quarantines corrupt JSON", () => ReliabilityRegressionTests.CustomTranslationApiStrictMutationGuardAndCorruptQuarantine(root));
+        Run("reliability: GlossaryStore quarantines corrupt JSON, keeps Upsert fail-closed, and recovers on full Save", () => ReliabilityRegressionTests.GlossaryStoreCorruptQuarantineAndRecovery(root));
+        Run("reliability: VocabularyStore single-pass UTF-8, commit-on-success, timeout compensation, and leak-free RetryLoad", () => ReliabilityRegressionTests.VocabularyStoreSinglePassUtf8NoFakeStarAndRetryLoad(root));
+        await RunAsync("reliability: clipboard write-back failure only restores when written and sequence matches", ReliabilityRegressionTests.ClipboardWriteBackRestoreGuardOnFailureAsync);
+        Run("reliability: UserDataBackupService default prompt applier matches across classes", ReliabilityRegressionTests.UserDataBackupDefaultPromptApplierEqualityAcrossClasses);
+        await RunAsync("reliability: EdgeTtsService and ModelCatalogService timeouts surface TimeoutException", ReliabilityRegressionTests.EdgeTtsAndModelCatalogTimeoutsThrowTimeoutExceptionAsync);
+        Run("reliability: LowLevelHookHost rapid start/dispose race shuts down thread cleanly", ReliabilityRegressionTests.LowLevelHookHostRapidStartDisposeRace);
 
         Console.WriteLine($"\nPopGlot pure tests: {_passed} passed, {_failed} failed, " +
                           $"{Interlocked.Read(ref refusedSends)} send attempts refused.");
